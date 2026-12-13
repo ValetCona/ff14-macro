@@ -1,0 +1,1 @@
+{"description":"FF14マクロ検討/探索ツール","name":"ff14-macro","private":true,"scripts":{"build":"mkdir -p dist && cp -r public/. dist/"},"version":"0.0.0"}
