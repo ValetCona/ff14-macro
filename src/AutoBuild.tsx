@@ -288,15 +288,21 @@ export function AutoBuild({
   // ガイド (spotlight tutorial, started only from the ガイド button):
   // while it runs, the tab is switched to a trial setup — round-number
   // stats (CP 600 / 作業精度 5500 / 加工精度 5000, food and medicine
-  // off; owned by App as a local override), the one trial recipe
-  // （お試しレシピ（IL770新式装備）), 個別マクロ, 手数最小, and the
-  // lightest search （深掘りモード / 積極評価 off, applied as a local
-  // override so the saved preferences are never touched). Ending the
-  // guide (finish, やめる, or Escape) restores the settings that were
-  // in place before it started — except any stat field the user
-  // rewrote during the guide, which App writes through to the real
-  // (saved) stats as it is edited, so it stays usable afterwards.
+  // on; owned by App as a local override), the one trial recipe
+  // （お試しレシピ（IL770新式装備）), 個別マクロ, 手数最小, Meister /
+  // コスモステディハンド off, and the lightest search （深掘りモード /
+  // 積極評価 off, applied as a local override so the saved preferences
+  // are never touched). Every step is pre-filled so a reader can
+  // follow by pressing 次へ alone; the only step that requires an
+  // operation is 自動構築を実行する, whose 次へ stays disabled until a
+  // search has actually run to completion during the guide
+  // (guideRunDone). Editing values along the way is still allowed.
+  // Ending the guide (finish, やめる, or Escape) restores the settings
+  // that were in place before it started — except any stat field the
+  // user rewrote during the guide, which App writes through to the
+  // real (saved) stats as it is edited, so it stays usable afterwards.
   const [guideStep, setGuideStep] = useState<number | null>(null);
+  const [guideRunDone, setGuideRunDone] = useState(false);
   const guideSnapshotRef = useRef<{
     rows: RowDraft[];
     mode: "shared" | "individual";
@@ -339,7 +345,10 @@ export function AutoBuild({
     setRows([trialRow]);
     setMode("individual");
     setObjective("steps");
+    setAllowMeister(false);
+    if (cosmic) onCosmicChange(false);
     setMaxSteps(30);
+    setGuideRunDone(false);
     setSelectedSetId(null);
     setSetName("");
     setDirty(false);
@@ -688,6 +697,9 @@ export function AutoBuild({
     setSearching(true);
     setSearchingRowKey(targetRowKey ?? null);
     cancelRef.current = false;
+    // Set only when the search runs to the end (not cancelled, no
+    // error): that is what unblocks the guide's 自動構築 step.
+    let runFinished = false;
     const maxStepsValue = Math.min(
       60,
       Math.max(5, Math.trunc(maxSteps) || 30),
@@ -895,6 +907,7 @@ export function AutoBuild({
           );
         }
       }
+      runFinished = true;
     } catch (e) {
       setError(
         `自動構築中にエラーが発生しました：${e instanceof Error ? e.message : String(e)}`,
@@ -903,62 +916,90 @@ export function AutoBuild({
       setSearching(false);
       setSearchingRowKey(null);
       setProgressInfo(null);
+      if (runFinished && guideActive) setGuideRunDone(true);
     }
   };
 
   const guideSteps: GuideStep[] = [
     {
       target: '[data-guide="auto-stats"]',
-      title: "ステータスを入れる",
+      title: "ステータス（素）",
       body: (
-        <p>
-          ゲーム内のステータス画面の値（食事・薬品を使っていない状態）を「最大CP（素）」「作業精度（素）」「加工精度（素）」に入れてください。ガイド中はお試しの値が入っていますが、自分の値に書き換えればガイド終了後もそのまま使えます。
-        </p>
+        <>
+          <p>ゲーム内のステータス画面の値を入れる欄です。</p>
+          <p className="mt-1">
+            ガイド中はお試しの値（600／5500／5000）が入っています。自分の値に書き換えれば、ガイド終了後もそのまま使えます。
+          </p>
+        </>
       ),
     },
     {
       target: '[data-guide="auto-food-medicine"]',
-      title: "食事・薬品をオンにする",
+      title: "食事・薬品",
       body: (
-        <p>
-          製作時に使う食事・薬品をオンにしてください。自動構築は下に表示される実効ステータス（食事・薬品込み）で行います。ガイドのお試しレシピは食事・薬品を両方オンにしないとマクロが見つからないので、ここで両方オンにしてください。オンにした状態はガイド終了後も残ります。
-        </p>
+        <>
+          <p>製作時に使う食事・薬品のオン／オフです。</p>
+          <p className="mt-1">
+            自動構築は実効ステータス（食事・薬品込み）で行います。効果量（％・上限）は下の「食事・薬品の効果量を編集」から変更できます。
+          </p>
+          <p className="mt-1">
+            ガイド中はお試しレシピが成立するよう両方オンにしています（ガイド終了後は元の設定に戻ります）。
+          </p>
+        </>
       ),
     },
     {
       target: '[data-guide="mode"]',
-      title: "モードを選ぶ",
+      title: "自動構築モード",
       body: (
-        <p>
-          基本は「個別マクロ」です。「共用マクロ」は登録した複数レシピを1つのマクロで完成させる上級者向けのモードで、ガイド中は個別マクロになっています。
-        </p>
+        <>
+          <p>基本は「個別マクロ」（レシピごとに別々のマクロを探す）です。</p>
+          <p className="mt-1">
+            「共用マクロ」は登録した複数レシピを1つのマクロで完成させる上級者向けのモードです。
+          </p>
+          <p className="mt-1">ガイド中は個別マクロになっています。</p>
+        </>
       ),
     },
     {
       target: '[data-guide="recipe"]',
-      title: "レシピの数値を入れる",
+      title: "レシピの数値",
       body: (
-        <p>
-          ゲーム内のレシピ画面の値をそのまま入れます。製作難易度はレシピのレベルと★の数（「高難易度レシピ」の表記があれば「＋」付き）で選び、耐久・必要工数・最大品質を写してください。初期品質はHQ素材で付く分です（使わない場合は0）。ガイド中はお試しレシピ（IL770新式装備）を表示しています。
-        </p>
+        <>
+          <p>ゲーム内のレシピ画面の値を入れる欄です。</p>
+          <p className="mt-1">
+            製作難易度はレシピのレベルと★の数（「高難易度レシピ」の表記があれば「＋」付き）で選び、耐久・必要工数・最大品質を写します。初期品質はHQ素材で付く分です（使わない場合は0）。
+          </p>
+          <p className="mt-1">
+            ガイド中はお試しレシピ（IL770新式装備、耐久70・必要工数10040・最大品質21200・初期品質10600）が入っています。
+          </p>
+        </>
       ),
     },
     {
       target: '[data-guide="skills"]',
-      title: "使えるスキルを伝える",
+      title: "使えるスキル",
       body: (
-        <p>
-          マイスタークラスで製作する場合は「マイスター専用スキルを許可」をオンにしてください。「コスモステディハンド使用可」は、コンテンツアクション2が使えるコスモエクスプローラーのレシピの場合だけオンにします。
-        </p>
+        <>
+          <p>製作条件に合わせてオン／オフします。</p>
+          <p className="mt-1">
+            マイスタークラスで製作する場合は「マイスター専用スキルを許可」をオンにします。「コスモステディハンド使用可」は、コンテンツアクション2が使えるコスモエクスプローラーのレシピの場合だけオンにします。
+          </p>
+          <p className="mt-1">ガイド中はどちらもオフです。</p>
+        </>
       ),
     },
     {
       target: '[data-guide="objective"]',
       title: "目的と最大手数",
       body: (
-        <p>
-          基本は「手数最小」です。ほかにも、到達品質を最大にする「品質の余裕最大」、マクロの実行時間が最も短い手順を探す「実行時間最小」があります。最大手数の既定30手はマクロ2本分です。
-        </p>
+        <>
+          <p>基本は「手数最小」です。</p>
+          <p className="mt-1">
+            ほかにも、到達品質を最大にする「品質の余裕最大」、マクロの実行時間が最も短い手順を探す「実行時間最小」があります。最大手数の既定30手はマクロ2本分です。
+          </p>
+          <p className="mt-1">ガイド中は手数最小・30手になっています。</p>
+        </>
       ),
     },
     {
@@ -966,11 +1007,12 @@ export function AutoBuild({
       title: "探索の強さ（軽量化設定）",
       body: (
         <>
-          <p>
-            「深掘りモード」は途中で残す候補を大幅に増やして短い手順を見つけやすくする設定で、時間はおおむね10倍前後かかります。「積極評価」は手数を減らすことを優先した評価でも探索し、短い方を採用する設定です。
+          <p>探索の精度と時間のバランスを調整する設定です。</p>
+          <p className="mt-1">
+            「深掘りモード」は途中で残す候補を大幅に増やして短い手順を見つけやすくする設定で、時間はおおむね10倍前後かかります。「積極評価」は手数を減らすことを優先した評価でも探索し、短い方を採用する設定です。どちらも既定はオン（結果優先）です。遅い場合はまず深掘りモードを切り、それでも遅ければ積極評価も切ってください。
           </p>
           <p className="mt-1">
-            どちらも既定はオン（結果優先）です。遅い場合はまず深掘りモードを切り、それでも遅ければ積極評価も切ってください。ガイド中はお試しのため両方オフの最軽量設定になっていて、ガイドを終えると元の設定に戻ります。
+            ガイド中はお試しのため両方オフの最軽量設定になっていて、ガイドを終えると元の設定に戻ります。
           </p>
         </>
       ),
@@ -978,19 +1020,34 @@ export function AutoBuild({
     {
       target: '[data-guide="run"]',
       title: "自動構築を実行する",
+      nextDisabled: searching || !guideRunDone,
+      nextHint: searching
+        ? "探索中です。終わるまでお待ちください。"
+        : guideRunDone
+          ? "実行できました。「次へ」で結果の見方へ進みます。"
+          : "「自動構築する」を押してください。実行が終わるまで「次へ」は進めません。",
       body: (
-        <p>
-          「自動構築する」を押すと、条件を満たすスキル手順を探します。見つからない場合も、手順が存在しないことの証明にはなりません。ガイド中でもこのまま実行できます。
-        </p>
+        <>
+          <p>「自動構築する」を押してください。</p>
+          <p className="mt-1">
+            条件を満たすスキル手順を探します。見つからない場合も、手順が存在しないことの証明にはなりません。
+          </p>
+        </>
       ),
     },
     {
       target: "#auto-macro-text",
-      title: "結果をコピーする",
+      title: "結果とコピペ欄",
       body: (
-        <p>
-          見つかった手順はこのコピペ欄に表示されます。1マクロ15行までに分割されているので、「コピー」してゲーム内のマクロに貼り付けてください。自分で手順を調整したい場合は、結果の「手動構築タブへ送る」を使います。
-        </p>
+        <>
+          <p>見つかった手順はこのコピペ欄に表示されます。</p>
+          <p className="mt-1">
+            1マクロ15行までに分割されているので、「コピー」してゲーム内のマクロに貼り付けます。自分で手順を調整したい場合は、結果の「手動構築タブへ送る」を使います。
+          </p>
+          <p className="mt-1">
+            手順が見つからなかった場合は、ステータスや食事・薬品、最大手数を見直して再実行してください（「戻る」で自動構築のステップに戻れます）。
+          </p>
+        </>
       ),
     },
   ];

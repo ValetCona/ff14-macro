@@ -419,7 +419,8 @@ export function App() {
   );
   // While the guide runs, the auto tab's ステータス section shows
   // trial stats — round numbers (CP 600 / 作業精度 5500 / 加工精度
-  // 5000, food and medicine off) that read as an example rather than
+  // 5000, food and medicine on so the trial recipe is solvable by
+  // pressing 次へ alone) that read as an example rather than
   // someone's real gear. This is a local override only, and ending
   // the guide drops it: fields the user never touched revert to the
   // real stats. A field the user does rewrite during the guide is
@@ -442,8 +443,8 @@ export function App() {
             cp: 600,
             craftsmanship: 5500,
             control: 5000,
-            foodOn: false,
-            medicineOn: false,
+            foodOn: true,
+            medicineOn: true,
           })
         : null,
     );
