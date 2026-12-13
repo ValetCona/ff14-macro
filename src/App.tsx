@@ -1,0 +1,2805 @@
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, SELECTED_MACRO_KEY, type ApiResponse } from "./api";
+import { FIELDS } from "./fields";
+import {
+reverseRequirements,
+simulate,
+type BuffState,
+type ReverseResult,
+type SimResult,
+type StepResult,
+} from "./calc";
+import { AutoBuild, type LoadToManualPayload } from "./AutoBuild";
+import { LogicDoc } from "./LogicDoc";
+import { buildMacroChunks, MacroTextSection } from "./MacroText";
+import { copyText } from "./clipboard";
+import { Note } from "./Note";
+import { DifficultiesEditor, SkillsEditor } from "./Masters";
+import { BackupSection } from "./Backup";
+import fcLogo from "./assets/fc-logo.svg";
+
+// Display-only annotations for the difficulty dropdown (master labels are
+// unchanged): which entry to pick for Cosmic Exploration recipes, verified
+// against in-game efficiency predictions. The coefficient depends on the
+// 「高難易度レシピ」 marking, not on the star count.
+const DIFFICULTY_NOTES: Record<string, string> = {
+  "100★★": "コスモエクスプローラー通常（高難易度表記なし）",
+  "100＋": "コスモエクスプローラー高難易度",
+  "100★★★★＋": "コスモエクスプローラー高難易度かつ★4（EX+高難易度）",
+};
+
+type State = ApiResponse<typeof api, "getState">;
+type Macro = State["macros"][number];
+type Profile = State["profile"];
+type Effect = Profile["food"];
+
+// Editable copy of the stat profile; numeric effect fields may be empty
+// while typing (treated as 0 when saving / calculating).
+interface EffectDraft {
+  name: string;
+  cpPercent: number | null;
+  cpCap: number | null;
+  craftsmanshipPercent: number | null;
+  craftsmanshipCap: number | null;
+  controlPercent: number | null;
+  controlCap: number | null;
+}
+
+interface ProfileDraft {
+  baseCp: number;
+  baseCraftsmanship: number;
+  baseControl: number;
+  food: EffectDraft;
+  medicine: EffectDraft;
+  foodOn: boolean;
+  medicineOn: boolean;
+  // マクロ分割SE: append an /echo <se.7> line to each macro chunk.
+  macroSplitSeOn: boolean;
+  // Auto-build 軽量化オプション: 深掘りモード / 積極評価 toggles,
+  // both default on; turning them off lightens the search.
+  deepSearchOn: boolean;
+  aggressiveEvalOn: boolean;
+  // Shared-macro grouping strategy: "mid" (default, 中規模優先） runs
+  // only the mid-size-first cover, "legacy" （大規模優先） only the
+  // largest-first cover, "both" runs both and adopts fewer groups.
+  groupingStrategy: "mid" | "legacy" | "both";
+}
+
+function toProfileDraft(p: Profile): ProfileDraft {
+  return {
+    baseCp: p.baseCp,
+    baseCraftsmanship: p.baseCraftsmanship,
+    baseControl: p.baseControl,
+    food: { ...p.food },
+    medicine: { ...p.medicine },
+    foodOn: p.foodOn,
+    medicineOn: p.medicineOn,
+    macroSplitSeOn: p.macroSplitSeOn,
+    deepSearchOn: p.deepSearchOn,
+    aggressiveEvalOn: p.aggressiveEvalOn,
+    groupingStrategy: p.groupingStrategy,
+  };
+}
+
+function effectFromDraft(e: EffectDraft): Effect {
+  return {
+    name: e.name,
+    cpPercent: e.cpPercent ?? 0,
+    cpCap: Math.trunc(e.cpCap ?? 0),
+    craftsmanshipPercent: e.craftsmanshipPercent ?? 0,
+    craftsmanshipCap: Math.trunc(e.craftsmanshipCap ?? 0),
+    controlPercent: e.controlPercent ?? 0,
+    controlCap: Math.trunc(e.controlCap ?? 0),
+  };
+}
+
+function fromProfileDraft(p: ProfileDraft): Profile {
+  return {
+    baseCp: Math.trunc(p.baseCp),
+    baseCraftsmanship: Math.trunc(p.baseCraftsmanship),
+    baseControl: Math.trunc(p.baseControl),
+    food: effectFromDraft(p.food),
+    medicine: effectFromDraft(p.medicine),
+    foodOn: p.foodOn,
+    medicineOn: p.medicineOn,
+    macroSplitSeOn: p.macroSplitSeOn,
+    deepSearchOn: p.deepSearchOn,
+    aggressiveEvalOn: p.aggressiveEvalOn,
+    groupingStrategy: p.groupingStrategy,
+  };
+}
+
+interface Stats {
+  cp: number;
+  craftsmanship: number;
+  control: number;
+}
+
+// Food/medicine bonus: percent of the base stat, floored, capped.
+// Food and medicine are each computed from the base stat and summed
+// (verified: base CP620/加工5058 + アリペブレHQ + 魔匠の薬液HQ
+// = CP747 / 加工5173).
+function statBonus(base: number, percent: number | null, cap: number | null): number {
+  if (!base || !percent || !cap) return 0;
+  return Math.min(cap, Math.floor((base * percent) / 100));
+}
+
+function effectBonuses(effect: EffectDraft, base: Stats): Stats {
+  return {
+    cp: statBonus(base.cp, effect.cpPercent, effect.cpCap),
+    craftsmanship: statBonus(
+      base.craftsmanship,
+      effect.craftsmanshipPercent,
+      effect.craftsmanshipCap,
+    ),
+    control: statBonus(base.control, effect.controlPercent, effect.controlCap),
+  };
+}
+
+/** "CP+100／加工精度+115" from actual bonuses, or the formula when the
+ *  base stat is not entered yet. */
+function bonusText(effect: EffectDraft, bonuses: Stats): string {
+  const parts: string[] = [];
+  if (bonuses.cp > 0) parts.push(`CP+${bonuses.cp}`);
+  if (bonuses.craftsmanship > 0) parts.push(`作業精度+${bonuses.craftsmanship}`);
+  if (bonuses.control > 0) parts.push(`加工精度+${bonuses.control}`);
+  if (parts.length > 0) return parts.join("／");
+  const formula: string[] = [];
+  if (effect.cpPercent) formula.push(`CP+${effect.cpPercent}%（上限${effect.cpCap ?? 0}）`);
+  if (effect.craftsmanshipPercent)
+    formula.push(`作業精度+${effect.craftsmanshipPercent}%（上限${effect.craftsmanshipCap ?? 0}）`);
+  if (effect.controlPercent)
+    formula.push(`加工精度+${effect.controlPercent}%（上限${effect.controlCap ?? 0}）`);
+  return formula.length > 0 ? formula.join("／") : "効果なし";
+}
+
+interface Draft {
+  id: number | null;
+  name: string;
+  recipeLevel: string;
+  cp: number | null;
+  craftsmanship: number | null;
+  control: number | null;
+  durabilityMax: number | null;
+  requiredProgress: number | null;
+  requiredQuality: number | null;
+  initialQuality: number | null;
+  cosmicSteadyHandAllowed: boolean;
+  // cp / craftsmanship / control are base (素) stats; food/medicine
+  // bonuses are added for calculation when these are on.
+  foodOn: boolean;
+  medicineOn: boolean;
+  steps: string[];
+}
+
+// A new macro starts from the saved base stats and the last food/medicine
+// toggle state; everything else is blank.
+function blankDraft(profile?: Profile): Draft {
+  return {
+    id: null,
+    name: "",
+    recipeLevel: "",
+    cp: profile?.baseCp || null,
+    craftsmanship: profile?.baseCraftsmanship || null,
+    control: profile?.baseControl || null,
+    durabilityMax: null,
+    requiredProgress: null,
+    requiredQuality: null,
+    initialQuality: null,
+    cosmicSteadyHandAllowed: false,
+    foodOn: profile?.foodOn ?? false,
+    medicineOn: profile?.medicineOn ?? false,
+    steps: [],
+  };
+}
+
+function toDraft(m: Macro): Draft {
+  return {
+    id: m.id,
+    name: m.name,
+    recipeLevel: m.recipeLevel,
+    cp: m.cp || null,
+    craftsmanship: m.craftsmanship || null,
+    control: m.control || null,
+    durabilityMax: m.durabilityMax || null,
+    requiredProgress: m.requiredProgress,
+    requiredQuality: m.requiredQuality,
+    initialQuality: m.initialQuality,
+    cosmicSteadyHandAllowed: m.cosmicSteadyHandAllowed,
+    foodOn: m.foodOn,
+    medicineOn: m.medicineOn,
+    steps: [...m.steps],
+  };
+}
+
+/** Normalized values sent to saveMacro (and mirrored into the list). */
+function macroSaveValues(d: Draft) {
+  return {
+    name: d.name.trim() || "無題マクロ",
+    recipeLevel: d.recipeLevel,
+    cp: Math.trunc(d.cp ?? 0) || 0,
+    craftsmanship: Math.trunc(d.craftsmanship ?? 0) || 0,
+    control: Math.trunc(d.control ?? 0) || 0,
+    durabilityMax: Math.max(0, Math.trunc(d.durabilityMax ?? 0) || 0),
+    requiredProgress: d.requiredProgress,
+    requiredQuality: d.requiredQuality,
+    initialQuality: d.initialQuality,
+    cosmicSteadyHandAllowed: d.cosmicSteadyHandAllowed,
+    foodOn: d.foodOn,
+    medicineOn: d.medicineOn,
+    steps: [...d.steps],
+  };
+}
+
+const inputCls =
+  "w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)] num";
+const btnCls =
+  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] disabled:opacity-50";
+const smallBtnCls =
+  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] disabled:opacity-40";
+
+/** Plain-text 必要能力値 for sharing. Headed by the macro name and the
+ *  recipe specs (no labels, no ※ footnotes — kept terse at the user's
+ *  request) so the shared text stands on its own; 必要耐久値 is left
+ *  out (the recipe's 初期耐久 is what a reader needs). */
+function reverseTextLines(
+  reverse: ReverseResult,
+  header: {
+    macroName: string;
+    durabilityMax: number | null;
+    requiredProgress: number | null;
+    requiredQuality: number | null;
+    initialQuality: number | null;
+  },
+): string[] {
+  const spec = (label: string, value: string | number | null) =>
+    `${label} ${value === null || value === "" ? "未入力" : value}`;
+  const lines = [
+    header.macroName.trim() || "無題マクロ",
+    [
+      spec("初期耐久", header.durabilityMax),
+      spec("必要工数", header.requiredProgress),
+      spec("最大品質", header.requiredQuality),
+      spec("初期品質", header.initialQuality ?? 0),
+    ].join("／"),
+    "",
+    "必要能力値",
+    `CP：${reverse.cpRequired}`,
+  ];
+  if (reverse.craftsmanship) {
+    const c = reverse.craftsmanship;
+    const impossible = c.max !== null && c.max < c.min;
+    lines.push(
+      `作業精度：${c.min}${
+        c.max !== null && !impossible ? `～${c.max}` : "以上"
+      }` + `（作業アクション効率：100 → 工数：${c.unitAtMin}進む）`,
+    );
+  }
+  if (reverse.control) {
+    lines.push(
+      `加工精度：${reverse.control.min}` +
+        `（加工アクション効率：100 → 品質：${reverse.control.unitAtMin}上昇）`,
+    );
+    lines.push(`必要初期品質：${reverse.control.initialQualityNeeded}`);
+  }
+  return lines;
+}
+
+/** Lodestone diary template: the same reverse-calculated requirements
+ *  in diary markup, ready to paste into a Lodestone blog post, in the
+ *  format of the user's own macro posts. 作業精度 uses the lower bound
+ *  of the range. The macro commands are the same chunks as the macro
+ *  text area (マクロ分割SE reflected), blank-line separated inside
+ *  [hb]...[/hb]. Sections whose reverse value is unavailable (recipe
+ *  difficulty / required progress / max quality not entered) are
+ *  omitted rather than filled with placeholders. */
+function lodestoneTextLines(
+  reverse: ReverseResult,
+  macroName: string,
+  macroChunks: string[][],
+): string[] {
+  const lines = [
+    `[size=18][b]${macroName.trim() || "無題マクロ"}[/b][/size]`,
+    "",
+    "[b]必要能力値[/b]",
+    `[color=#9900FF]CP：[b]${reverse.cpRequired}[/b][/color]`,
+  ];
+  if (reverse.craftsmanship) {
+    const c = reverse.craftsmanship;
+    lines.push(
+      `[color=#009900]作業精度：[b]${c.min}[/b][/color]` +
+        `（作業アクション効率：100 → 工数：[b]${c.unitAtMin}[/b]進む）`,
+    );
+  }
+  if (reverse.control) {
+    lines.push(
+      `[color=#0066FF]加工精度：[b]${reverse.control.min}[/b][/color]` +
+        `（加工アクション効率：100 → 品質：[b]${reverse.control.unitAtMin}[/b]上昇）`,
+      "",
+      "[b]必要初期品質[/b]",
+      `[color=#FF00FF][b]${reverse.control.initialQualityNeeded}[/b][/color]`,
+    );
+  }
+  lines.push("", "[b]マクロコマンド[/b]");
+  const macroBody = macroChunks.map((chunk) => chunk.join("\n")).join("\n\n");
+  lines.push(`[hb]${macroBody}[/hb]`);
+  return lines;
+}
+
+function fmt(n: number): string {
+  return Number.isInteger(n) ? String(n) : String(Math.round(n * 10) / 10);
+}
+
+/** Buff chips with full in-game names; the number is the remaining
+ *  turns. */
+function buffChips(b: BuffState): { label: string; title: string }[] {
+  const chips: { label: string; title: string }[] = [];
+  if (b.muscle > 0) chips.push({ label: `確信${b.muscle}`, title: "確信の残りターン" });
+  if (b.veneration > 0)
+    chips.push({
+      label: `ヴェネレーション${b.veneration}`,
+      title: "ヴェネレーションの残りターン",
+    });
+  if (b.innovation > 0)
+    chips.push({
+      label: `イノベーション${b.innovation}`,
+      title: "イノベーションの残りターン",
+    });
+  if (b.greatStrides > 0)
+    chips.push({
+      label: `グレートストライド${b.greatStrides}`,
+      title: "グレートストライドの残りターン",
+    });
+  if (b.manipulation > 0)
+    chips.push({
+      label: `マニピュレーション${b.manipulation}`,
+      title: "マニピュレーションの残りターン",
+    });
+  if (b.wasteNot > 0)
+    chips.push({
+      label: `倹約／長期倹約${b.wasteNot}`,
+      title: "倹約／長期倹約の残りターン",
+    });
+  if (b.trainedPerfection)
+    chips.push({
+      label: "匠の絶技",
+      title: "匠の絶技：次の耐久消費が0",
+    });
+  if (b.heartAndSoul)
+    chips.push({ label: "一心不乱", title: "一心不乱：秘訣／集中加工／集中作業が状態に関わらず使用可能" });
+  if (b.finalAppraisal > 0)
+    chips.push({ label: `最終確認${b.finalAppraisal}`, title: "最終確認の残りターン" });
+  if (b.cosmicSteadyHand > 0)
+    chips.push({
+      label: `コスモステディハンド${b.cosmicSteadyHand}`,
+      title: "コスモステディハンドの残りターン（アクションが確実に成功）",
+    });
+  if (b.expedience)
+    chips.push({
+      label: "匠の好機",
+      title: "匠の好機：ヘイスティタッチがデアリングタッチに変化",
+    });
+  return chips;
+}
+
+export function App() {
+  const queryClient = useQueryClient();
+  const state = useQuery({ queryKey: ["state"], queryFn: () => api.getState({}) });
+  const [tab, setTab] = useState<
+    "manual" | "auto" | "skills" | "difficulties" | "logic"
+  >("manual");
+  // The auto-build tab mounts on first visit (so its initial recipe row
+  // carries the manual recipe at that moment) and then stays mounted
+  // hidden, keeping rows / results / copy area across tab switches.
+  const [visitedAuto, setVisitedAuto] = useState(false);
+  // Bumped after a backup import so the auto-build tab drops its local
+  // rows / results, which belong to the replaced data.
+  const [autoBuildKey, setAutoBuildKey] = useState(0);
+  // ガイド start button at the top of the auto tab (above the
+  // ステータス section, the guide's first target): AutoBuild owns the
+  // guide state and registers its starter here. The button is filled
+  // with the accent (ochre) color so a first-time user notices it,
+  // but stays inline at the tab top instead of a floating corner
+  // button that is always in the way.
+  const guideStartRef = useRef<(() => void) | null>(null);
+  const [guideDisabled, setGuideDisabled] = useState(true);
+  const registerGuideStart = useCallback(
+    (start: (() => void) | null) => {
+      guideStartRef.current = start;
+    },
+    [],
+  );
+  // While the guide runs, the auto tab's ステータス section shows
+  // trial stats — round numbers (CP 600 / 作業精度 5500 / 加工精度
+  // 5000, food and medicine off) that read as an example rather than
+  // someone's real gear. This is a local override only, and ending
+  // the guide drops it: fields the user never touched revert to the
+  // real stats. A field the user does rewrite during the guide is
+  // also written through to the draft + saved profile right away
+  // (the normal auto-tab save path, see the StatsSection handlers
+  // below), so their own values stay in place after the guide and
+  // can be used as-is, while untouched trial values never leak into
+  // the saved stats.
+  const [guideTrialStats, setGuideTrialStats] = useState<{
+    cp: number | null;
+    craftsmanship: number | null;
+    control: number | null;
+    foodOn: boolean;
+    medicineOn: boolean;
+  } | null>(null);
+  const handleGuideActiveChange = useCallback((active: boolean) => {
+    setGuideTrialStats((prev) =>
+      active
+        ? (prev ?? {
+            cp: 600,
+            craftsmanship: 5500,
+            control: 5000,
+            foodOn: false,
+            medicineOn: false,
+          })
+        : null,
+    );
+  }, []);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [saveStatus, setSaveStatus] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showPalette, setShowPalette] = useState(false);
+  const [reverseCopyNotice, setReverseCopyNotice] = useState("");
+  const reverseTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [lodestoneCopyNotice, setLodestoneCopyNotice] = useState("");
+  const lodestoneTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // Manual-tab save model mirrors the recipe sets in the auto tab:
+  // edits are not autosaved; 上書き保存 writes back to the loaded
+  // macro, 別名で新規保存 / 名前を付けて新規保存 creates a new one.
+  // `dirty` tracks unsaved edits, and the revision counter tells a
+  // save completion whether further edits happened while saving.
+  const [dirty, setDirty] = useState(false);
+  const editRevisionRef = useRef(0);
+  // Pending action that would discard unsaved edits, awaiting the
+  // inline confirmation (same guard as 「新規セット」 in the auto tab).
+  const [confirmDiscard, setConfirmDiscard] = useState<
+    | { kind: "new" }
+    | { kind: "select"; id: number }
+    | { kind: "loadToManual"; payload: LoadToManualPayload }
+    | null
+  >(null);
+  // 素ステータス＋食事・薬品設定（このブラウザに保存）
+  const [profile, setProfile] = useState<ProfileDraft | null>(null);
+  const [profileStatus, setProfileStatus] = useState("");
+  const profileDirtyRef = useRef(false);
+
+  const data = state.data;
+  const profileDraft: ProfileDraft | null =
+    profile ?? (data ? toProfileDraft(data.profile) : null);
+
+  // Load the selected (or first) macro into the draft once data arrives,
+  // without clobbering in-progress edits on refetch.
+  useEffect(() => {
+    if (!data || draft !== null) return;
+    const savedId = Number(localStorage.getItem(SELECTED_MACRO_KEY));
+    const macro = data.macros.find((m) => m.id === savedId);
+    setDraft(macro ? toDraft(macro) : blankDraft(data.profile));
+  }, [data, draft]);
+
+  // Load the stat profile once; afterwards the local copy is the source
+  // (refetches must not clobber in-progress edits).
+  useEffect(() => {
+    if (!data || profile !== null) return;
+    setProfile(toProfileDraft(data.profile));
+  }, [data, profile]);
+
+  // Profile edits save on blur (StatsSection), after a short debounce
+  // while typing, and when the page is left (pagehide /
+  // visibilitychange / beforeunload), so a confirmed value is never
+  // lost to a closed tab and a half-typed value is not the only copy.
+  // The write itself is synchronous (localStorage), so flushing
+  // during page teardown is safe.
+  const profileRef = useRef<ProfileDraft | null>(null);
+  useEffect(() => {
+    profileRef.current = profileDraft;
+  }, [profileDraft]);
+
+  const flushProfileSave = useCallback(() => {
+    const current = profileRef.current;
+    if (!current || !profileDirtyRef.current) return;
+    profileDirtyRef.current = false;
+    api.saveStatProfile(fromProfileDraft(current)).then(
+      () => setProfileStatus("設定を保存済み"),
+      (e: unknown) => {
+        profileDirtyRef.current = true;
+        setProfileStatus(
+          `設定の保存エラー: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      },
+    );
+  }, []);
+
+  // Autosave profile edits (debounced).
+  useEffect(() => {
+    if (!profile || !profileDirtyRef.current) return;
+    setProfileStatus("設定を編集中…");
+    const timer = setTimeout(flushProfileSave, 700);
+    return () => clearTimeout(timer);
+  }, [profile, flushProfileSave]);
+
+  // Flush on page leave.
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushProfileSave();
+    };
+    window.addEventListener("pagehide", flushProfileSave);
+    window.addEventListener("beforeunload", flushProfileSave);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flushProfileSave);
+      window.removeEventListener("beforeunload", flushProfileSave);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [flushProfileSave]);
+
+  const updateProfile = (patch: Partial<ProfileDraft>) => {
+    profileDirtyRef.current = true;
+    setProfile((prev) => {
+      const base = prev ?? (data ? toProfileDraft(data.profile) : null);
+      return base ? { ...base, ...patch } : prev;
+    });
+  };
+
+  const markDirty = () => {
+    editRevisionRef.current += 1;
+    setDirty(true);
+    setSaveStatus("");
+  };
+
+  // Explicit save, like the recipe sets: overwrite=true writes back
+  // to the loaded macro （上書き保存）; overwrite=false creates a new
+  // macro （別名で新規保存 / 名前を付けて新規保存）, which then becomes
+  // the loaded macro. The stat profile above keeps its autosave.
+  const save = useMutation({
+    mutationFn: (vars: {
+      draft: Draft;
+      overwrite: boolean;
+      revision: number;
+    }) =>
+      api.saveMacro({
+        id: vars.overwrite ? vars.draft.id : null,
+        ...macroSaveValues(vars.draft),
+      }),
+    onMutate: (vars) => {
+      setSaveStatus(
+        vars.overwrite ? "マクロを上書き保存中…" : "マクロを新規保存中…",
+      );
+    },
+    onSuccess: ({ id }, vars) => {
+      const values = macroSaveValues(vars.draft);
+      // Reflect the saved macro in the list right away instead of
+      // waiting for the state refetch.
+      queryClient.setQueryData<State>(["state"], (prev) =>
+        prev
+          ? {
+              ...prev,
+              macros: prev.macros.some((m) => m.id === id)
+                ? prev.macros.map((m) =>
+                    m.id === id
+                      ? { id, ...values, updatedAt: new Date().toISOString() }
+                      : m,
+                  )
+                : [
+                    ...prev.macros,
+                    { id, ...values, updatedAt: new Date().toISOString() },
+                  ],
+            }
+          : prev,
+      );
+      localStorage.setItem(SELECTED_MACRO_KEY, String(id));
+      const savedMessage = vars.overwrite
+        ? "マクロを上書き保存しました"
+        : "マクロを新規保存しました";
+      if (editRevisionRef.current === vars.revision) {
+        setDirty(false);
+        setDraft((prev) =>
+          prev ? { ...prev, id, name: values.name } : prev,
+        );
+        // A pending discard confirmation is moot once saved, except a
+        // queued auto-build result still waiting to be loaded.
+        setConfirmDiscard((prev) =>
+          prev?.kind === "loadToManual" ? prev : null,
+        );
+        setSaveStatus(savedMessage);
+      } else {
+        // Edited while saving: those edits are not saved yet, and
+        // the draft now belongs to the row just written.
+        setDraft((prev) => (prev ? { ...prev, id } : prev));
+        setSaveStatus(`${savedMessage}（その後の編集は未保存です）`);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["state"] });
+    },
+    onError: (e) => setSaveStatus(`マクロの保存エラー: ${e.message}`),
+  });
+
+  const deleteMacro = useMutation({
+    mutationFn: (vars: { id: number; revision: number }) =>
+      api.deleteMacro({ id: vars.id }),
+    onMutate: () => setSaveStatus("マクロを削除中…"),
+    onSuccess: async (_data, vars) => {
+      setConfirmDelete(false);
+      const fresh = await api.getState({});
+      queryClient.setQueryData(["state"], fresh);
+      if (editRevisionRef.current !== vars.revision) {
+        // Edited while deleting: keep the edits as an unsaved new
+        // macro instead of discarding them.
+        setDraft((prev) => (prev ? { ...prev, id: null } : prev));
+        setDirty(true);
+        setSaveStatus(
+          "マクロを削除しました（編集中の内容は未保存の新規マクロとして残しています）",
+        );
+        return;
+      }
+      const next = fresh.macros[0];
+      if (next) {
+        localStorage.setItem(SELECTED_MACRO_KEY, String(next.id));
+      } else {
+        localStorage.removeItem(SELECTED_MACRO_KEY);
+      }
+      setDraft(next ? toDraft(next) : blankDraft(fresh.profile));
+      setDirty(false);
+      setConfirmDiscard(null);
+      setSaveStatus("マクロを削除しました");
+    },
+    onError: (e) => setSaveStatus(`マクロの削除エラー: ${e.message}`),
+  });
+
+  const macroMutationPending = save.isPending || deleteMacro.isPending;
+
+  const update = (patch: Partial<Draft>) => {
+    markDirty();
+    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  // Editing a base stat also updates the saved profile, so the next
+  // visit / new macro starts from the same stats. Opening an existing
+  // macro does not touch the profile.
+  const updateBaseStat = (
+    patch: Partial<Pick<Draft, "cp" | "craftsmanship" | "control">>,
+  ) => {
+    update(patch);
+    const profilePatch: Partial<ProfileDraft> = {};
+    if ("cp" in patch) profilePatch.baseCp = Math.trunc(patch.cp ?? 0);
+    if ("craftsmanship" in patch)
+      profilePatch.baseCraftsmanship = Math.trunc(patch.craftsmanship ?? 0);
+    if ("control" in patch)
+      profilePatch.baseControl = Math.trunc(patch.control ?? 0);
+    if (Object.keys(profilePatch).length > 0) updateProfile(profilePatch);
+  };
+
+  // Toggling food/medicine applies to this macro (saved with it) and
+  // becomes the default for new macros.
+  const updateFoodOn = (on: boolean) => {
+    update({ foodOn: on });
+    updateProfile({ foodOn: on });
+  };
+  const updateMedicineOn = (on: boolean) => {
+    update({ medicineOn: on });
+    updateProfile({ medicineOn: on });
+  };
+
+  // Common settings edited from the auto-build tab (base stats, food /
+  // medicine toggles, コスモステディハンド) are shared with the manual
+  // tab through the draft + profile, but do not by themselves dirty
+  // the macro being edited: exploring in the auto tab must not mark
+  // the saved macro as having unsaved changes. The new values show
+  // in the manual tab and are saved with it on the next manual save
+  // (base stats and food / medicine defaults are saved to the
+  // profile right away, as usual).
+  const syncDraft = (patch: Partial<Draft>) => {
+    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+  const autoUpdateBaseStat = (
+    patch: Partial<Pick<Draft, "cp" | "craftsmanship" | "control">>,
+  ) => {
+    syncDraft(patch);
+    const profilePatch: Partial<ProfileDraft> = {};
+    if ("cp" in patch) profilePatch.baseCp = Math.trunc(patch.cp ?? 0);
+    if ("craftsmanship" in patch)
+      profilePatch.baseCraftsmanship = Math.trunc(patch.craftsmanship ?? 0);
+    if ("control" in patch)
+      profilePatch.baseControl = Math.trunc(patch.control ?? 0);
+    if (Object.keys(profilePatch).length > 0) updateProfile(profilePatch);
+  };
+  const autoUpdateFoodOn = (on: boolean) => {
+    syncDraft({ foodOn: on });
+    updateProfile({ foodOn: on });
+  };
+  const autoUpdateMedicineOn = (on: boolean) => {
+    syncDraft({ medicineOn: on });
+    updateProfile({ medicineOn: on });
+  };
+  const autoUpdateCosmic = (on: boolean) => {
+    syncDraft({ cosmicSteadyHandAllowed: on });
+  };
+
+  const difficulty = useMemo(
+    () => data?.difficulties.find((d) => d.label === draft?.recipeLevel),
+    [data, draft?.recipeLevel],
+  );
+
+  // Effective stats = base stats + food/medicine bonuses (when on).
+  // All calculation (simulate / reverse / search) uses these.
+  const baseStats: Stats = {
+    cp: draft?.cp || 0,
+    craftsmanship: draft?.craftsmanship || 0,
+    control: draft?.control || 0,
+  };
+  const foodBonus: Stats = profileDraft
+    ? effectBonuses(profileDraft.food, baseStats)
+    : { cp: 0, craftsmanship: 0, control: 0 };
+  const medicineBonus: Stats = profileDraft
+    ? effectBonuses(profileDraft.medicine, baseStats)
+    : { cp: 0, craftsmanship: 0, control: 0 };
+  const effStats: Stats = {
+    cp:
+      baseStats.cp +
+      (draft?.foodOn ? foodBonus.cp : 0) +
+      (draft?.medicineOn ? medicineBonus.cp : 0),
+    craftsmanship:
+      baseStats.craftsmanship +
+      (draft?.foodOn ? foodBonus.craftsmanship : 0) +
+      (draft?.medicineOn ? medicineBonus.craftsmanship : 0),
+    control:
+      baseStats.control +
+      (draft?.foodOn ? foodBonus.control : 0) +
+      (draft?.medicineOn ? medicineBonus.control : 0),
+  };
+
+  // Guide trial stats (see guideTrialStats above): bonuses and the
+  // effective values the auto-build search uses while the guide runs.
+  const trialBaseStats: Stats = {
+    cp: guideTrialStats?.cp || 0,
+    craftsmanship: guideTrialStats?.craftsmanship || 0,
+    control: guideTrialStats?.control || 0,
+  };
+  const trialFoodBonus: Stats = profileDraft
+    ? effectBonuses(profileDraft.food, trialBaseStats)
+    : { cp: 0, craftsmanship: 0, control: 0 };
+  const trialMedicineBonus: Stats = profileDraft
+    ? effectBonuses(profileDraft.medicine, trialBaseStats)
+    : { cp: 0, craftsmanship: 0, control: 0 };
+  const trialEffStats: Stats = {
+    cp:
+      trialBaseStats.cp +
+      (guideTrialStats?.foodOn ? trialFoodBonus.cp : 0) +
+      (guideTrialStats?.medicineOn ? trialMedicineBonus.cp : 0),
+    craftsmanship:
+      trialBaseStats.craftsmanship +
+      (guideTrialStats?.foodOn ? trialFoodBonus.craftsmanship : 0) +
+      (guideTrialStats?.medicineOn ? trialMedicineBonus.craftsmanship : 0),
+    control:
+      trialBaseStats.control +
+      (guideTrialStats?.foodOn ? trialFoodBonus.control : 0) +
+      (guideTrialStats?.medicineOn ? trialMedicineBonus.control : 0),
+  };
+
+  const params = useMemo(
+    () =>
+      draft
+        ? {
+            cp: effStats.cp,
+            craftsmanship: effStats.craftsmanship,
+            control: effStats.control,
+            durabilityMax: draft.durabilityMax || null,
+            requiredProgress: draft.requiredProgress,
+            requiredQuality: draft.requiredQuality,
+            cosmicSteadyHandAllowed: draft.cosmicSteadyHandAllowed,
+          }
+        : null,
+    // effStats is derived from draft + profileDraft each render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [draft, effStats.cp, effStats.craftsmanship, effStats.control],
+  );
+
+  const sim = useMemo(() => {
+    if (!data || !draft || !params) return null;
+    return simulate(params, difficulty, data.skills, draft.steps);
+  }, [data, draft, params, difficulty]);
+
+
+  const requiredDurability = sim?.requiredDurability ?? null;
+  const completingStep = sim?.steps.find((s) => s.completedHere) ?? null;
+  // Completion is judged before the durability cost, so the completing
+  // action may take remaining durability to 0 or below without failing.
+  const completedBelowZero =
+    completingStep !== null &&
+    completingStep.durabilityAfterCost !== null &&
+    completingStep.durabilityAfterCost <= 0;
+
+  const reverse = useMemo(() => {
+    if (!data || !draft || !params) return null;
+    if (!draft.steps.some((s) => s !== "")) return null;
+    return reverseRequirements(params, difficulty, data.skills, draft.steps, {
+      initialQuality: draft.initialQuality,
+    });
+  }, [data, draft, params, difficulty]);
+
+  if (state.isPending) {
+    return (
+      <div className="min-h-screen bg-[var(--bg)] px-4 py-10 text-[var(--text)]">
+        読み込み中…
+      </div>
+    );
+  }
+  if (state.error || !data) {
+    return (
+      <div className="min-h-screen bg-[var(--bg)] px-4 py-10 text-[var(--text)]">
+        <p>読み込めませんでした。</p>
+        <button type="button" className={btnCls} onClick={() => state.refetch()}>
+          再試行
+        </button>
+      </div>
+    );
+  }
+
+  const skillGroups = new Map<string, typeof data.skills>();
+  for (const s of data.skills) {
+    const list = skillGroups.get(s.category) ?? [];
+    list.push(s);
+    skillGroups.set(s.category, list);
+  }
+  const resultByIndex = new Map<number, StepResult>(
+    (sim?.steps ?? []).map((s) => [s.index, s]),
+  );
+
+  // The macro currently loaded in the editor, if any. The initial
+  // blank state and the state after 「新規」 are an unsaved new macro:
+  // there is no overwrite target yet, so only 名前を付けて新規保存 is
+  // offered. Saving a new macro (or loading one) makes it the loaded
+  // macro, and from then on 上書き保存 writes back to it.
+  const loadedMacro =
+    draft?.id != null ? data.macros.find((m) => m.id === draft.id) : undefined;
+
+  const saveCurrentMacro = (overwrite: boolean) => {
+    if (!draft) return;
+    save.mutate({
+      draft,
+      overwrite,
+      revision: editRevisionRef.current,
+    });
+  };
+
+  const doSelectMacro = (macro: Macro) => {
+    localStorage.setItem(SELECTED_MACRO_KEY, String(macro.id));
+    setSaveStatus("");
+    setConfirmDelete(false);
+    setConfirmDiscard(null);
+    setDirty(false);
+    setDraft(toDraft(macro));
+  };
+
+  const selectMacro = (id: number) => {
+    const macro = data.macros.find((m) => m.id === id);
+    if (!macro || macro.id === draft?.id) return;
+    // Guard against losing unsaved edits.
+    if (dirty) {
+      setConfirmDiscard({ kind: "select", id: macro.id });
+      return;
+    }
+    doSelectMacro(macro);
+  };
+
+  const doNewMacro = () => {
+    setConfirmDelete(false);
+    setConfirmDiscard(null);
+    setSaveStatus("");
+    setDirty(false);
+    setDraft(
+      blankDraft(profileDraft ? fromProfileDraft(profileDraft) : data.profile),
+    );
+  };
+
+  const newMacro = (duplicate: boolean) => {
+    if (duplicate) {
+      if (!draft) return;
+      // The copy carries the current edits (saved or not) as an
+      // unsaved new macro; the loaded macro itself is untouched.
+      editRevisionRef.current += 1;
+      setDirty(true);
+      setConfirmDelete(false);
+      setConfirmDiscard(null);
+      setSaveStatus("");
+      setDraft({
+        ...draft,
+        id: null,
+        name: draft.name ? `${draft.name} コピー`.slice(0, 80) : "",
+        steps: [...draft.steps],
+      });
+      return;
+    }
+    if (dirty) {
+      setConfirmDiscard({ kind: "new" });
+      return;
+    }
+    doNewMacro();
+  };
+
+  const scrollManualTop = () => {
+    requestAnimationFrame(() => {
+      window.scrollTo({
+        top: 0,
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
+          .matches
+          ? "auto"
+          : "smooth",
+      });
+    });
+  };
+
+  // Send an auto-build result to the manual tab as an unsaved new
+  // macro for hand editing, carrying the recipe settings it was
+  // searched with. Stats / food / medicine / コスモステディハンド are
+  // the current common settings.
+  const doLoadToManual = (payload: LoadToManualPayload) => {
+    if (!draft) return;
+    editRevisionRef.current += 1;
+    setDirty(true);
+    setConfirmDelete(false);
+    setConfirmDiscard(null);
+    setSaveStatus("自動構築の結果を読み込みました（未保存）");
+    setDraft({
+      ...draft,
+      id: null,
+      name: payload.name.trim().slice(0, 80),
+      recipeLevel: payload.recipe.recipeLevel,
+      durabilityMax: payload.recipe.durabilityMax,
+      requiredProgress: payload.recipe.requiredProgress,
+      requiredQuality: payload.recipe.requiredQuality,
+      initialQuality: payload.recipe.initialQuality,
+      steps: [...payload.steps],
+    });
+    setTab("manual");
+    scrollManualTop();
+  };
+
+  const loadToManual = (payload: LoadToManualPayload) => {
+    if (!draft) return;
+    if (dirty || macroMutationPending) {
+      // Ask before discarding unsaved edits (or wait out the save /
+      // delete in flight) in the manual tab.
+      setConfirmDiscard({ kind: "loadToManual", payload });
+      setTab("manual");
+      scrollManualTop();
+      return;
+    }
+    doLoadToManual(payload);
+  };
+
+  const applyConfirmDiscard = () => {
+    if (!confirmDiscard) return;
+    if (confirmDiscard.kind === "new") {
+      doNewMacro();
+    } else if (confirmDiscard.kind === "select") {
+      const macro = data.macros.find((m) => m.id === confirmDiscard.id);
+      if (macro) doSelectMacro(macro);
+      else setConfirmDiscard(null);
+    } else {
+      doLoadToManual(confirmDiscard.payload);
+    }
+  };
+
+  const macroSplitSeOn = profileDraft?.macroSplitSeOn ?? false;
+  // 軽量化オプション default on until the saved profile loads.
+  const deepSearchOn = profileDraft?.deepSearchOn ?? true;
+  const aggressiveEvalOn = profileDraft?.aggressiveEvalOn ?? true;
+  const groupingStrategy = profileDraft?.groupingStrategy ?? "mid";
+
+  // Presentation text for sharing: macro name + recipe specs + the
+  // reverse-calculated requirements (no 必要耐久値).
+  const reverseLines =
+    reverse && draft
+      ? reverseTextLines(reverse, {
+          macroName: draft.name,
+          durabilityMax: draft.durabilityMax,
+          requiredProgress: draft.requiredProgress,
+          requiredQuality: draft.requiredQuality,
+          initialQuality: draft.initialQuality,
+        })
+      : [];
+
+  // Lodestone diary version of the presentation text, macro commands
+  // included (same chunks as the macro text area, split SE reflected).
+  const lodestoneLines =
+    reverse && draft
+      ? lodestoneTextLines(
+          reverse,
+          draft.name,
+          buildMacroChunks(draft.steps, data.skills, macroSplitSeOn),
+        )
+      : [];
+
+  // Craftsmanship reverse range: min～max allows 末尾はみ出し
+  // (completing in the tail progress run, remaining lines whiff);
+  // above max the item completes during the quality phase. exactMax
+  // is the no-wasted-lines bound inside that range.
+  const craftRev = reverse?.craftsmanship ?? null;
+  const craftImpossible =
+    craftRev !== null && craftRev.max !== null && craftRev.max < craftRev.min;
+  const craftRangeLabel = craftRev
+    ? `${craftRev.min}${
+        craftRev.max !== null && !craftImpossible
+          ? `～${craftRev.max}`
+          : "以上"
+      }`
+    : "";
+  const craftRangeNote = (() => {
+    if (!craftRev || craftImpossible) return "";
+    const parts: string[] = [];
+    if (
+      craftRev.exactMax !== null &&
+      (craftRev.max === null || craftRev.exactMax < craftRev.max)
+    ) {
+      parts.push(
+        craftRev.exactMax >= craftRev.min
+          ? `${craftRev.exactMax + 1}${
+              craftRev.max !== null ? `～${craftRev.max}` : "以上"
+            }は末尾はみ出し（空振り）で完成`
+          : "末尾はみ出し（空振り）で完成",
+      );
+    }
+    if (craftRev.max !== null) {
+      parts.push(`${craftRev.max + 1}以上は品質作業の途中で完成`);
+    }
+    return parts.join("／");
+  })();
+  const craftStatus: { text: string; className: string } | null =
+    craftRev && draft?.craftsmanship !== null && draft?.craftsmanship !== undefined
+      ? effStats.craftsmanship < craftRev.min
+        ? {
+            text: `現在（実効）${effStats.craftsmanship} は下限未満`,
+            className: "ml-2 font-bold text-[var(--bad)]",
+          }
+        : craftRev.max !== null && effStats.craftsmanship > craftRev.max
+          ? {
+              text: `現在（実効）${effStats.craftsmanship} は上限超過（品質作業の途中で完成）`,
+              className: "ml-2 font-bold text-[var(--bad)]",
+            }
+          : craftRev.exactMax !== null &&
+              effStats.craftsmanship > craftRev.exactMax
+            ? {
+                text:
+                  craftRev.currentWastedSteps !== null
+                    ? `現在（実効）${effStats.craftsmanship} は末尾はみ出しで完成（空振り${craftRev.currentWastedSteps}回）`
+                    : `現在（実効）${effStats.craftsmanship} は末尾はみ出しの範囲内`,
+                className: "ml-2 font-bold text-[var(--warn)]",
+              }
+            : {
+                text: `現在（実効）${effStats.craftsmanship} は範囲内`,
+                className: "ml-2 text-[var(--good)]",
+              }
+      : null;
+
+  const copyPresentationText = async (
+    lines: string[],
+    textarea: HTMLTextAreaElement | null,
+    setNotice: (notice: string) => void,
+    copiedMessage: string,
+  ) => {
+    const result = await copyText(lines.join("\n"), textarea);
+    setNotice(
+      result === "copied"
+        ? copiedMessage
+        : "全選択しました。Ctrl+C（⌘+C）でコピーしてください",
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <main className="mx-auto max-w-5xl px-3 pb-16 sm:px-4">
+        <nav aria-label="画面切り替え" className="flex flex-wrap gap-1 pt-3">
+          {(
+            [
+              ["manual", "手動構築"],
+              ["auto", "自動構築"],
+              ["skills", "スキルマスタ"],
+              ["difficulties", "製作難易度マスタ"],
+              ["logic", "計算ロジック解説"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={tab === key}
+              onClick={() => {
+                if (key === "auto") setVisitedAuto(true);
+                setTab(key);
+              }}
+              className={`rounded-t-lg px-2 py-2 text-xs font-bold sm:px-3 sm:text-sm ${
+                tab === key
+                  ? "bg-[var(--surface)] text-[var(--accent)]"
+                  : "text-[var(--dim)]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="rounded-b-lg rounded-tr-lg bg-[var(--surface)] p-3 shadow-sm sm:p-4">
+          {tab === "skills" && <SkillsEditor initial={data.skills} />}
+          {tab === "difficulties" && (
+            <DifficultiesEditor initial={data.difficulties} />
+          )}
+          {tab === "logic" && <LogicDoc />}
+
+          {draft && sim && (
+            <div hidden={tab !== "manual"}>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="sr-only" htmlFor="macro-select">
+                  保存済みマクロ
+                </label>
+                <select
+                  id="macro-select"
+                  className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs"
+                  disabled={macroMutationPending}
+                  value={loadedMacro ? loadedMacro.id : ""}
+                  onChange={(e) => selectMacro(Number(e.target.value))}
+                >
+                  {!loadedMacro && <option value="">（未保存のマクロ）</option>}
+                  {data.macros.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className={btnCls}
+                  disabled={macroMutationPending}
+                  onClick={() => newMacro(false)}
+                >
+                  新規
+                </button>
+                <button
+                  type="button"
+                  className={btnCls}
+                  disabled={macroMutationPending}
+                  onClick={() => newMacro(true)}
+                >
+                  複製
+                </button>
+                {loadedMacro &&
+                  (confirmDelete ? (
+                    <>
+                      <span className="text-sm text-[var(--bad)]">
+                        {deleteMacro.isPending
+                          ? "マクロを削除中…"
+                          : "マクロを削除しますか？"}
+                      </span>
+                      <button
+                        type="button"
+                        className={btnCls}
+                        disabled={macroMutationPending}
+                        onClick={() =>
+                          deleteMacro.mutate({
+                            id: loadedMacro.id,
+                            revision: editRevisionRef.current,
+                          })
+                        }
+                      >
+                        {deleteMacro.isPending ? "削除中…" : "削除する"}
+                      </button>
+                      <button
+                        type="button"
+                        className={btnCls}
+                        disabled={macroMutationPending}
+                        onClick={() => setConfirmDelete(false)}
+                      >
+                        やめる
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className={btnCls}
+                      disabled={macroMutationPending}
+                      onClick={() => setConfirmDelete(true)}
+                    >
+                      削除
+                    </button>
+                  ))}
+              </div>
+
+              {confirmDiscard &&
+                (dirty || confirmDiscard.kind === "loadToManual") && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span className="text-sm text-[var(--bad)]">
+                      {dirty
+                        ? confirmDiscard.kind === "new"
+                          ? "未保存の変更があります。破棄して新規マクロにしますか？"
+                          : confirmDiscard.kind === "select"
+                            ? "未保存の変更があります。破棄して別のマクロを読み込みますか？"
+                            : "未保存の変更があります。破棄して自動構築の結果を読み込みますか？"
+                        : "自動構築の結果を新規マクロとして読み込みますか？"}
+                    </span>
+                    <button
+                      type="button"
+                      className={btnCls}
+                      disabled={macroMutationPending}
+                      onClick={applyConfirmDiscard}
+                    >
+                      {confirmDiscard.kind === "new"
+                        ? "破棄して新規マクロ"
+                        : dirty
+                          ? "破棄して読み込む"
+                          : "読み込む"}
+                    </button>
+                    <button
+                      type="button"
+                      className={btnCls}
+                      disabled={macroMutationPending}
+                      onClick={() => setConfirmDiscard(null)}
+                    >
+                      やめる
+                    </button>
+                  </div>
+                )}
+
+              <p className="mt-2 text-xs text-[var(--dim)]">
+                {loadedMacro
+                  ? dirty
+                    ? `読み込み中：「${loadedMacro.name}」— 未保存の変更があります`
+                    : `読み込み中：「${loadedMacro.name}」`
+                  : "未保存の新規マクロです。"}
+              </p>
+
+              <div className="mt-3">
+                <label
+                  htmlFor="macro-name"
+                  className="mb-1 block text-xs text-[var(--dim)]"
+                >
+                  マクロ名
+                </label>
+                <input
+                  id="macro-name"
+                  {...FIELDS.saveMacro.name}
+                  className={inputCls}
+                  value={draft.name}
+                  placeholder="例：新式用マクロ"
+                  onChange={(e) => update({ name: e.target.value })}
+                />
+              </div>
+
+              <div className="mt-2 flex flex-wrap gap-2">
+                {loadedMacro ? (
+                  <>
+                    <button
+                      type="button"
+                      className={btnCls}
+                      disabled={macroMutationPending}
+                      onClick={() => saveCurrentMacro(true)}
+                    >
+                      {save.isPending && save.variables?.overwrite
+                        ? "上書き保存中…"
+                        : `上書き保存${dirty ? "（未保存の変更あり）" : ""}`}
+                    </button>
+                    <button
+                      type="button"
+                      className={btnCls}
+                      disabled={macroMutationPending}
+                      onClick={() => saveCurrentMacro(false)}
+                    >
+                      {save.isPending && !save.variables?.overwrite
+                        ? "新規保存中…"
+                        : "別名で新規保存"}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className={btnCls}
+                    disabled={macroMutationPending}
+                    onClick={() => saveCurrentMacro(false)}
+                  >
+                    {save.isPending ? "新規保存中…" : "名前を付けて新規保存"}
+                  </button>
+                )}
+                <span role="status" className="self-center text-xs text-[var(--dim)]">
+                  {saveStatus}
+                </span>
+              </div>
+
+              <div className="mt-4 space-y-3">
+                <StatsSection
+                  idPrefix="manual"
+                  commonNote="（自動構築と共通）"
+                  cp={draft.cp}
+                  craftsmanship={draft.craftsmanship}
+                  control={draft.control}
+                  foodOn={draft.foodOn}
+                  medicineOn={draft.medicineOn}
+                  profileDraft={profileDraft}
+                  foodBonus={foodBonus}
+                  medicineBonus={medicineBonus}
+                  effStats={effStats}
+                  profileStatus={profileStatus}
+                  onBaseStat={updateBaseStat}
+                  onStatsBlur={flushProfileSave}
+                  onFoodOn={updateFoodOn}
+                  onMedicineOn={updateMedicineOn}
+                  onProfileChange={updateProfile}
+                />
+
+                <section
+                  aria-label="レシピ"
+                  className="rounded-lg border border-[var(--border)] p-3"
+                >
+                  <h2 className="mb-2 text-sm font-bold">レシピ</h2>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                    <div>
+                      <label htmlFor="recipe-level" className="mb-1 block text-xs text-[var(--dim)]">
+                        製作難易度
+                      </label>
+                      <select
+                        id="recipe-level"
+                        className={inputCls}
+                        value={draft.recipeLevel}
+                        onChange={(e) => update({ recipeLevel: e.target.value })}
+                      >
+                        <option value="">（未選択）</option>
+                        {draft.recipeLevel !== "" &&
+                          !data.difficulties.some((d) => d.label === draft.recipeLevel) && (
+                            <option value={draft.recipeLevel}>{draft.recipeLevel}</option>
+                          )}
+                        {data.difficulties.map((d) => (
+                          <option key={d.id} value={d.label}>
+                            {DIFFICULTY_NOTES[d.label]
+                              ? `${d.label}（${DIFFICULTY_NOTES[d.label]}）`
+                              : d.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <NumField
+                      id="durability-max"
+                      label="初期耐久（最大値）"
+                      value={draft.durabilityMax}
+                      onChange={(v) => update({ durabilityMax: v })}
+                    />
+                    <NumField
+                      id="required-progress"
+                      label="必要工数（任意）"
+                      value={draft.requiredProgress}
+                      placeholder="未入力"
+                      onChange={(v) => update({ requiredProgress: v })}
+                    />
+                    <NumField
+                      id="required-quality"
+                      label="最大品質（任意）"
+                      value={draft.requiredQuality}
+                      placeholder="未入力"
+                      onChange={(v) => update({ requiredQuality: v })}
+                    />
+                    <NumField
+                      id="initial-quality"
+                      label="想定初期品質（任意）"
+                      value={draft.initialQuality}
+                      placeholder="0"
+                      onChange={(v) => update({ initialQuality: v })}
+                    />
+                  </div>
+                  <Note label="コスモエクスプローラーの製作難易度の選び方" className="mt-1">
+                    通常レシピ（「高難易度レシピ」表記なし。
+                    ★の数によらず通常係数）→「100★★」／高難易度レシピ→「100＋」／
+                    高難易度かつ★4（EX+高難易度）→「100★★★★＋」
+                  </Note>
+                </section>
+
+                <section
+                  aria-label="コスモエクスプローラー"
+                  className="rounded-lg border border-[var(--border)] p-3"
+                >
+                  <h2 className="mb-2 text-sm font-bold">コスモエクスプローラー</h2>
+                  <div className="flex items-start gap-2">
+                    <input
+                      id="cosmic-steady-hand"
+                      type="checkbox"
+                      className="mt-1"
+                      checked={draft.cosmicSteadyHandAllowed}
+                      onChange={(e) =>
+                        update({ cosmicSteadyHandAllowed: e.target.checked })
+                      }
+                    />
+                    <div className="text-sm">
+                      <label htmlFor="cosmic-steady-hand" className="font-bold">
+                        コスモステディハンド使用可
+                      </label>
+                      <Note label="コスモステディハンドの仕様">
+                        コスモエクスプローラーでコンテンツアクション2が使えるレシピの場合にオン。
+                        CP消費なし・ターン経過あり・1製作1回までで、3ターンの間アクションが確実に成功します
+                        （ヘイスティタッチ／デアリングタッチ／突貫作業が確定成功になります）。
+                        ミラクルマテリアルは計算に含めていません。
+                      </Note>
+                    </div>
+                  </div>
+                </section>
+
+                <section
+                  aria-label="実効ステータスとアクション効率"
+                  className="rounded-lg bg-[var(--surface-alt)] p-3"
+                >
+                  <h2 className="mb-2 text-sm font-bold">実効ステータスとアクション効率</h2>
+                  <div className="grid gap-2 text-sm sm:grid-cols-2">
+                    <div className="num">
+                      <span className="text-[var(--dim)]">実効ステータス：</span>
+                      <strong>CP {effStats.cp}</strong>
+                      {effStats.cp > baseStats.cp && (
+                        <span className="text-[var(--dim)]">
+                          （+{effStats.cp - baseStats.cp}）
+                        </span>
+                      )}
+                      ／<strong>作業精度 {effStats.craftsmanship}</strong>
+                      {effStats.craftsmanship > baseStats.craftsmanship && (
+                        <span className="text-[var(--dim)]">
+                          （+{effStats.craftsmanship - baseStats.craftsmanship}）
+                        </span>
+                      )}
+                      ／<strong>加工精度 {effStats.control}</strong>
+                      {effStats.control > baseStats.control && (
+                        <span className="text-[var(--dim)]">
+                          （+{effStats.control - baseStats.control}）
+                        </span>
+                      )}
+                    </div>
+                    <div className="num">
+                      {difficulty ? (
+                        <>
+                          {/* Two lines, as in the in-game display. */}
+                          <div>
+                            <strong>
+                              作業アクション効率：100 → 工数：{sim.progressUnit}進む
+                            </strong>
+                          </div>
+                          <div>
+                            <strong>
+                              加工アクション効率：100 → 品質：{sim.qualityUnit}上昇
+                            </strong>
+                          </div>
+                        </>
+                      ) : (
+                        <span className="text-[var(--dim)]">
+                          製作難易度を選択するとアクション効率が表示されます
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </section>
+              </div>
+
+              {/* Sticky status bar: the single place for the macro
+                  totals, the required durability, the judgment
+                  badges and the buff state after the last step (the
+                  old summary above duplicated all of it). Sticky so
+                  hand-adding skills from the palette or editing
+                  steps updates the numbers in view; the reverse
+                  calculation is folded at the very bottom. */}
+              <ManualStatusBar
+                sim={sim}
+                stepCount={draft.steps.filter((s) => s !== "").length}
+                requiredProgress={draft.requiredProgress}
+                requiredQuality={draft.requiredQuality}
+                initialQuality={draft.initialQuality ?? 0}
+                durabilityMax={draft.durabilityMax}
+                cpMax={effStats.cp}
+                completedBelowZero={completedBelowZero}
+              />
+
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold">
+                  手順（{draft.steps.filter((s) => s !== "").length}手）
+                </h2>
+                <button
+                  type="button"
+                  className={btnCls}
+                  aria-expanded={showPalette}
+                  onClick={() => setShowPalette((v) => !v)}
+                >
+                  {showPalette ? "スキル一覧を閉じる" : "スキル一覧から追加"}
+                </button>
+                <button
+                  type="button"
+                  className={btnCls}
+                  onClick={() => update({ steps: [...draft.steps, ""] })}
+                >
+                  空行を追加
+                </button>
+              </div>
+
+              {showPalette && (
+                <div className="mt-2 rounded-lg border border-[var(--border)] p-3">
+                  {[...skillGroups.entries()].map(([category, skills]) => (
+                    <div key={category} className="mb-2 last:mb-0">
+                      <div className="mb-1 text-xs font-bold text-[var(--dim)]">
+                        {category}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {skills.map((s) => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            aria-label={`${s.name}を末尾に追加`}
+                            className="rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm"
+                            onClick={() => update({ steps: [...draft.steps, s.name] })}
+                          >
+                            {s.name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <ol className="mt-2">
+                {draft.steps.map((stepName, i) => {
+                  const r = resultByIndex.get(i);
+                  return (
+                    <li
+                      key={i}
+                      className={`border-b border-[var(--border)] py-2 ${
+                        r?.failed ? "bg-[var(--bad-bg)]" : ""
+                      } ${r?.afterEnd ? "opacity-45" : ""}`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="num w-7 shrink-0 text-right text-sm text-[var(--dim)]">
+                          {i + 1}
+                        </span>
+                        <label className="sr-only" htmlFor={`step-${i}`}>
+                          {i + 1}手目のスキル
+                        </label>
+                        <select
+                          id={`step-${i}`}
+                          className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-56"
+                          value={stepName}
+                          onChange={(e) => {
+                            const steps = [...draft.steps];
+                            steps[i] = e.target.value;
+                            update({ steps });
+                          }}
+                        >
+                          <option value="">（なし）</option>
+                          {stepName !== "" &&
+                            !data.skills.some((s) => s.name === stepName) && (
+                              <option value={stepName}>{stepName}（スキルマスタに無い）</option>
+                            )}
+                          {[...skillGroups.entries()].map(([category, skills]) => (
+                            <optgroup key={category} label={category}>
+                              {skills.map((s) => (
+                                <option key={s.id} value={s.name}>
+                                  {s.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                        <div className="flex shrink-0 gap-1">
+                          <button
+                            type="button"
+                            aria-label={`${i + 1}手目を上へ移動`}
+                            className={smallBtnCls}
+                            disabled={i === 0}
+                            onClick={() => {
+                              const steps = [...draft.steps];
+                              const [moved] = steps.splice(i, 1);
+                              if (moved !== undefined) steps.splice(i - 1, 0, moved);
+                              update({ steps });
+                            }}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`${i + 1}手目を下へ移動`}
+                            className={smallBtnCls}
+                            disabled={i === draft.steps.length - 1}
+                            onClick={() => {
+                              const steps = [...draft.steps];
+                              const [moved] = steps.splice(i, 1);
+                              if (moved !== undefined) steps.splice(i + 1, 0, moved);
+                              update({ steps });
+                            }}
+                          >
+                            ↓
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`${i + 1}手目の下に空行を挿入`}
+                            className={smallBtnCls}
+                            onClick={() => {
+                              const steps = [...draft.steps];
+                              steps.splice(i + 1, 0, "");
+                              update({ steps });
+                            }}
+                          >
+                            ＋
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`${i + 1}手目を削除`}
+                            className={smallBtnCls}
+                            onClick={() =>
+                              update({ steps: draft.steps.filter((_, j) => j !== i) })
+                            }
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      </div>
+                      {r && (
+                        <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 pl-9 text-sm">
+                          <span className="num">
+                            <span className="text-[var(--dim)]">残CP </span>
+                            <strong className={r.cpRemaining < 0 ? "text-[var(--bad)]" : ""}>
+                              {r.cpRemaining}
+                            </strong>
+                            <span className="text-[var(--dim)]">
+                              {r.cpCost < 0
+                                ? `（+${-r.cpCost}回復）`
+                                : `（-${r.cpCost}）`}
+                            </span>
+                          </span>
+                          <span className="num">
+                            <span className="text-[var(--dim)]">工数 </span>
+                            <strong>{r.progressTotal}</strong>
+                            {r.progressGain > 0 && (
+                              <span className="text-[var(--dim)]">
+                                （+{r.progressGain}／効率{fmt(r.progressEff)}）
+                              </span>
+                            )}
+                          </span>
+                          <span className="num">
+                            <span className="text-[var(--dim)]">品質 </span>
+                            <strong>{r.qualityTotal}</strong>
+                            {r.qualityGain > 0 && (
+                              <span className="text-[var(--dim)]">
+                                （+{r.qualityGain}／効率{fmt(r.qualityEff)}）
+                              </span>
+                            )}
+                          </span>
+                          <span className="num">
+                            <span className="text-[var(--dim)]">耐久 </span>
+                            {r.durabilityAfter === null ||
+                            r.durabilityBefore === null ||
+                            r.durabilityAfterCost === null ? (
+                              <span className="text-[var(--dim)]">
+                                累計消費{fmt(r.cumulativeAfterCost)}
+                                {r.manipulationTick > 0 &&
+                                  `（マニピュレーション+${fmt(r.manipulationTick)}）`}
+                              </span>
+                            ) : (
+                              <>
+                                <strong className={r.failed ? "text-[var(--bad)]" : ""}>
+                                  {fmt(r.durabilityAfter)}
+                                </strong>
+                                <span className="text-[var(--dim)]">
+                                  （{fmt(r.durabilityBefore)}→
+                                  {fmt(r.durabilityAfterCost)}
+                                  {r.manipulationTick > 0 &&
+                                    ` マニピュレーション+${fmt(r.manipulationTick)}`}
+                                  ／累計消費{fmt(r.cumulativeAfterCost)}）
+                                </span>
+                              </>
+                            )}
+                          </span>
+                          {(r.innerBefore > 0 || r.innerAfter > 0) && (
+                            <span className="num">
+                              <span className="text-[var(--dim)]">インナークワイエット </span>
+                              <strong>{r.innerBefore}</strong>
+                              {r.innerAfter !== r.innerBefore && (
+                                <span className="text-[var(--dim)]">→{r.innerAfter}</span>
+                              )}
+                            </span>
+                          )}
+                          {buffChips(r.buffsBefore).map((chip) => (
+                            <span
+                              key={chip.label}
+                              title={chip.title}
+                              className="rounded-full bg-[var(--buff-bg)] px-2 py-0.5 text-xs font-bold text-[var(--buff)]"
+                            >
+                              {chip.label}
+                            </span>
+                          ))}
+                          {r.failed && (
+                            <span className="font-bold text-[var(--bad)]">
+                              消費直後に耐久0：製作失敗
+                            </span>
+                          )}
+                          {r.completedHere && (
+                            <span className="font-bold text-[var(--good)]">
+                              必要工数到達
+                              {r.durabilityAfterCost !== null &&
+                              r.durabilityAfterCost <= 0
+                                ? "（耐久0以下でも完成のため失敗にならない）"
+                                : r.cumulativeAfterCost >
+                                    sim.maxCumulativeConsumption
+                                  ? "（この手の耐久消費は必要耐久値に含めない）"
+                                  : ""}
+                            </span>
+                          )}
+                          {r.groundworkHalved && (
+                            <span className="rounded-full bg-[var(--warn-bg)] px-2 py-0.5 text-xs font-bold text-[var(--warn)]">
+                              下地作業：残り耐久が耐久消費に満たないため効率半減
+                            </span>
+                          )}
+                          {r.finalAppraisalCapped && (
+                            <span className="font-bold text-[var(--buff)]">
+                              最終確認で必要工数-1に制限
+                            </span>
+                          )}
+                          {r.warnings.map((w) => (
+                            <span
+                              key={w}
+                              className="rounded-full bg-[var(--warn-bg)] px-2 py-0.5 text-xs font-bold text-[var(--warn)]"
+                            >
+                              警告：{w}
+                            </span>
+                          ))}
+                          {!r.known && (
+                            <span className="font-bold text-[var(--warn)]">
+                              スキルマスタに無いスキル（0として計算）
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+              {draft.steps.length === 0 && (
+                <p className="py-6 text-center text-[var(--dim)]">
+                  手順がありません。
+                </p>
+              )}
+
+              <MacroTextSection
+                idPrefix="manual"
+                title="マクロテキスト"
+                steps={draft.steps}
+                skills={data.skills}
+                splitSeOn={macroSplitSeOn}
+                onSplitSeChange={(on) => updateProfile({ macroSplitSeOn: on })}
+                emptyText="手順を追加すると表示されます。"
+              />
+
+              {/* Reverse calculation: sharing-oriented ("what stats does
+                  this recipe + macro need"), so it sits below the macro
+                  text at the very bottom, folded by default. Always
+                  rendered (placeholder while there are no steps) so
+                  adding the first step does not suddenly insert a big
+                  block into the page. */}
+              <section
+                aria-label="必要能力値（逆算）"
+                className="mt-4 rounded-lg border border-[var(--border)] p-3"
+              >
+                <details>
+                  <summary className="cursor-pointer text-base font-bold">
+                    必要能力値（逆算）
+                  </summary>
+                  {reverse ? (
+                    <>
+                      <dl className="num mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+                        <dt className="text-[var(--dim)]">CP</dt>
+                        <dd>
+                          <strong>{reverse.cpRequired}</strong>
+                          {draft.cp !== null &&
+                            (effStats.cp >= reverse.cpRequired ? (
+                              <span className="ml-2 text-[var(--good)]">
+                                現在のCP（実効）{effStats.cp} で足ります
+                              </span>
+                            ) : (
+                              <span className="ml-2 font-bold text-[var(--bad)]">
+                                現在のCP（実効）{effStats.cp} では不足
+                              </span>
+                            ))}
+                        </dd>
+                        <dt className="text-[var(--dim)]">作業精度</dt>
+                        <dd>
+                          {reverse.craftsmanship ? (
+                            <>
+                              <strong>{craftRangeLabel}</strong>
+                              （作業アクション効率：100 → 工数：
+                              {reverse.craftsmanship.unitAtMin}進む）
+                              {craftRangeNote && `（${craftRangeNote}）`}
+                              {craftStatus && (
+                                <span className={craftStatus.className}>
+                                  {craftStatus.text}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-[var(--dim)]">
+                              製作難易度と必要工数を入力すると逆算します
+                            </span>
+                          )}
+                        </dd>
+                        <dt className="text-[var(--dim)]">加工精度</dt>
+                        <dd>
+                          {reverse.control ? (
+                            <>
+                              <strong>{reverse.control.min}</strong>
+                              （加工アクション効率：100 → 品質：
+                              {reverse.control.unitAtMin}上昇）
+                              {draft.control !== null &&
+                                (effStats.control >= reverse.control.min ? (
+                                  <span className="ml-2 text-[var(--good)]">
+                                    現在（実効）{effStats.control} で足ります
+                                  </span>
+                                ) : (
+                                  <span className="ml-2 font-bold text-[var(--warn)]">
+                                    現在（実効）{effStats.control} では不足
+                                  </span>
+                                ))}
+                            </>
+                          ) : (
+                            <span className="text-[var(--dim)]">
+                              製作難易度と最大品質を入力すると逆算します
+                            </span>
+                          )}
+                        </dd>
+                        {reverse.control && (
+                          <>
+                            <dt className="text-[var(--dim)]">必要初期品質</dt>
+                            <dd>
+                              <strong>{reverse.control.initialQualityNeeded}</strong>
+                              <span className="ml-2 text-[var(--dim)]">
+                                （想定初期品質 {draft.initialQuality ?? 0} で逆算）
+                              </span>
+                            </dd>
+                          </>
+                        )}
+                        {requiredDurability !== null && (
+                          <>
+                            <dt className="text-[var(--dim)]">必要耐久値</dt>
+                            <dd>
+                              <strong>{requiredDurability}</strong>
+                            </dd>
+                          </>
+                        )}
+                      </dl>
+                      {reverse.warnings.map((w) => (
+                        <p
+                          key={w}
+                          className="mt-2 rounded-md bg-[var(--warn-bg)] px-3 py-1 text-sm font-bold text-[var(--warn)]"
+                        >
+                          {w}
+                        </p>
+                      ))}
+                      <div className="mt-3">
+                        <div className="mb-1 flex items-center gap-2">
+                          <span className="text-sm font-bold">共有用テキスト</span>
+                          <button
+                            type="button"
+                            className={smallBtnCls}
+                            aria-label="共有用テキストをコピー"
+                            onClick={() =>
+                              void copyPresentationText(
+                                reverseLines,
+                                reverseTextareaRef.current,
+                                setReverseCopyNotice,
+                                "共有用テキストをコピーしました",
+                              )
+                            }
+                          >
+                            コピー
+                          </button>
+                        </div>
+                        <textarea
+                          ref={reverseTextareaRef}
+                          aria-label="必要能力値の共有用テキスト"
+                          onFocus={(e) => e.currentTarget.select()}
+                          className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+                          rows={reverseLines.length}
+                          readOnly
+                          value={reverseLines.join("\n")}
+                        />
+                        {reverseCopyNotice && (
+                          <p role="status" className="mt-1 text-sm text-[var(--dim)]">
+                            {reverseCopyNotice}
+                          </p>
+                        )}
+                      </div>
+                      <div className="mt-3">
+                        <div className="mb-1 flex items-center gap-2">
+                          <span className="text-sm font-bold">
+                            Lodestone日記用テキスト
+                          </span>
+                          <button
+                            type="button"
+                            className={smallBtnCls}
+                            aria-label="Lodestone日記用テキストをコピー"
+                            onClick={() =>
+                              void copyPresentationText(
+                                lodestoneLines,
+                                lodestoneTextareaRef.current,
+                                setLodestoneCopyNotice,
+                                "Lodestone日記用テキストをコピーしました",
+                              )
+                            }
+                          >
+                            コピー
+                          </button>
+                        </div>
+                        <textarea
+                          ref={lodestoneTextareaRef}
+                          aria-label="Lodestone日記用テキスト"
+                          onFocus={(e) => e.currentTarget.select()}
+                          className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+                          rows={lodestoneLines.join("\n").split("\n").length}
+                          readOnly
+                          value={lodestoneLines.join("\n")}
+                        />
+                        {lodestoneCopyNotice && (
+                          <p role="status" className="mt-1 text-sm text-[var(--dim)]">
+                            {lodestoneCopyNotice}
+                          </p>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="mt-2 text-sm text-[var(--dim)]">
+                      手順を入れると必要能力値を逆算します。
+                    </p>
+                  )}
+                </details>
+              </section>
+
+              <Note label="計算仕様の注釈" className="mt-6">
+                <p>
+                判定の順序は「工数・品質の上昇→完成判定→耐久の消費→失敗判定→ターンごとのバフ処理（残りターン減少・マニピュレーションの回復）」です。
+                その作業で完成になる場合は、耐久が0を割り込んでも製作失敗にはなりません（完成する手の耐久消費は必要耐久値にも含めません。完成判定には必要工数の入力が必要です）。
+                完成しない場合は、消費直後に残り耐久が0以下になった時点で製作失敗とします（マニピュレーションの回復で持ち直しても失敗のまま）。
+                </p>
+                <p className="mt-2">
+                下地作業は、実行時点の残り耐久が耐久消費（20）に満たない場合、作業効率が半減します（360→180）。
+                耐久は累計消費量で管理し、パーフェクトメンドは累計消費をゼロに、マスターズメンドとマニピュレーションの回復は累計消費を下限0まで減らします。
+                「必要耐久値」は、初期耐久がその値のときに失敗せず（完成できるマクロでは完成し）、それより小さい5刻みの値ではそうならない最小の値で、下地作業の半減も考慮して候補ごとにシミュレーションして求めます。
+                </p>
+                <p className="mt-2">
+                最終確認・一心不乱・クイックイノベーション・設計変更はターンが経過しないため、バフの残りターンは減りません。
+                最終確認は5ターン以内で最初に使った作業スキルで消費され、必要工数に届く場合は必要工数-1で止まります。
+                </p>
+                <p className="mt-2">
+                コスモステディハンドはマクロテキストでは「/ac コンテンツアクション2」と出力します。
+                </p>
+                <p className="mt-2">
+                スキル名・効果の確認には公式の
+                <a
+                  className="text-[var(--accent)] underline"
+                  href="https://jp.finalfantasyxiv.com/crafting_gathering_guide/goldsmith/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  クラフター・ギャザラーガイド「彫金師」
+                </a>
+                が使えます（リンク先は例として彫金師のページです）。
+                </p>
+              </Note>
+            </div>
+          )}
+
+          {draft && visitedAuto && (
+            <div hidden={tab !== "auto"}>
+              <div className="mb-2 flex justify-end">
+                <button
+                  type="button"
+                  className="rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] shadow-sm disabled:opacity-40"
+                  disabled={guideDisabled}
+                  onClick={() => {
+                    // Seed the trial stats before the guide starts so
+                    // its first step already shows the round numbers.
+                    handleGuideActiveChange(true);
+                    guideStartRef.current?.();
+                  }}
+                >
+                  ガイド
+                </button>
+              </div>
+              <StatsSection
+                idPrefix="auto"
+                commonNote={
+                  guideTrialStats
+                    ? "（ガイド中はお試しの値です）"
+                    : "（手動構築と共通）"
+                }
+                cp={guideTrialStats ? guideTrialStats.cp : draft.cp}
+                craftsmanship={
+                  guideTrialStats
+                    ? guideTrialStats.craftsmanship
+                    : draft.craftsmanship
+                }
+                control={
+                  guideTrialStats ? guideTrialStats.control : draft.control
+                }
+                foodOn={guideTrialStats ? guideTrialStats.foodOn : draft.foodOn}
+                medicineOn={
+                  guideTrialStats ? guideTrialStats.medicineOn : draft.medicineOn
+                }
+                profileDraft={profileDraft}
+                foodBonus={guideTrialStats ? trialFoodBonus : foodBonus}
+                medicineBonus={
+                  guideTrialStats ? trialMedicineBonus : medicineBonus
+                }
+                effStats={guideTrialStats ? trialEffStats : effStats}
+                showEffective
+                profileStatus={profileStatus}
+                onBaseStat={
+                  guideTrialStats
+                    ? (patch) => {
+                        setGuideTrialStats((prev) =>
+                          prev ? { ...prev, ...patch } : prev,
+                        );
+                        // Write the rewritten field through to the
+                        // real stats (draft + profile autosave) so it
+                        // survives the guide; untouched fields keep
+                        // their real values underneath the override.
+                        autoUpdateBaseStat(patch);
+                      }
+                    : autoUpdateBaseStat
+                }
+                onStatsBlur={flushProfileSave}
+                onFoodOn={
+                  guideTrialStats
+                    ? (on) => {
+                        setGuideTrialStats((prev) =>
+                          prev ? { ...prev, foodOn: on } : prev,
+                        );
+                        autoUpdateFoodOn(on);
+                      }
+                    : autoUpdateFoodOn
+                }
+                onMedicineOn={
+                  guideTrialStats
+                    ? (on) => {
+                        setGuideTrialStats((prev) =>
+                          prev ? { ...prev, medicineOn: on } : prev,
+                        );
+                        autoUpdateMedicineOn(on);
+                      }
+                    : autoUpdateMedicineOn
+                }
+                onProfileChange={updateProfile}
+              />
+              <AutoBuild
+                key={autoBuildKey}
+                difficulties={data.difficulties}
+                skills={data.skills}
+                stats={guideTrialStats ? trialEffStats : effStats}
+                recipeSets={data.recipeSets}
+                currentRecipe={{
+                  name: draft.name,
+                  recipeLevel: draft.recipeLevel,
+                  durabilityMax: draft.durabilityMax,
+                  requiredProgress: draft.requiredProgress,
+                  requiredQuality: draft.requiredQuality,
+                  initialQuality: draft.initialQuality,
+                }}
+                cosmic={draft.cosmicSteadyHandAllowed}
+                onCosmicChange={autoUpdateCosmic}
+                splitSeOn={macroSplitSeOn}
+                onSplitSeChange={(on) => updateProfile({ macroSplitSeOn: on })}
+                deepSearchOn={deepSearchOn}
+                onDeepSearchChange={(on) =>
+                  updateProfile({ deepSearchOn: on })
+                }
+                aggressiveEvalOn={aggressiveEvalOn}
+                onAggressiveEvalChange={(on) =>
+                  updateProfile({ aggressiveEvalOn: on })
+                }
+                groupingStrategy={groupingStrategy}
+                onGroupingStrategyChange={(strategy) =>
+                  updateProfile({ groupingStrategy: strategy })
+                }
+                onLoadToManual={loadToManual}
+                onRegisterGuideStart={registerGuideStart}
+                onGuideDisabledChange={setGuideDisabled}
+                onGuideActiveChange={handleGuideActiveChange}
+              />
+            </div>
+          )}
+        </div>
+
+        <BackupSection
+          data={data}
+          onImported={() => {
+            localStorage.removeItem(SELECTED_MACRO_KEY);
+            profileDirtyRef.current = false;
+            setProfile(null);
+            setDraft(null);
+            setDirty(false);
+            setConfirmDiscard(null);
+            setConfirmDelete(false);
+            setSaveStatus("");
+            setAutoBuildKey((k) => k + 1);
+            void queryClient.invalidateQueries({ queryKey: ["state"] });
+          }}
+        />
+
+        <footer className="flex justify-center pb-2 pt-8">
+          <img
+            src={fcLogo}
+            alt="フリーカンパニーロゴ"
+            className="w-44 max-w-[60vw] opacity-80 dark:invert dark:opacity-60"
+          />
+        </footer>
+      </main>
+    </div>
+  );
+}
+
+// Base stats + food/medicine settings, shown in both the manual and
+// auto-build tabs with shared state (handlers differ: manual edits save
+// with the macro, auto edits only sync). idPrefix keeps ids unique while
+// both tabs stay mounted.
+function StatsSection({
+  idPrefix,
+  commonNote,
+  cp,
+  craftsmanship,
+  control,
+  foodOn,
+  medicineOn,
+  profileDraft,
+  foodBonus,
+  medicineBonus,
+  effStats,
+  showEffective = false,
+  profileStatus,
+  onBaseStat,
+  onStatsBlur,
+  onFoodOn,
+  onMedicineOn,
+  onProfileChange,
+}: {
+  idPrefix: string;
+  commonNote: string;
+  cp: number | null;
+  craftsmanship: number | null;
+  control: number | null;
+  foodOn: boolean;
+  medicineOn: boolean;
+  profileDraft: ProfileDraft | null;
+  foodBonus: Stats;
+  medicineBonus: Stats;
+  effStats: Stats;
+  showEffective?: boolean;
+  profileStatus: string;
+  onBaseStat: (
+    patch: Partial<Pick<Draft, "cp" | "craftsmanship" | "control">>,
+  ) => void;
+  /** Leaving any field in the section saves the profile right away. */
+  onStatsBlur: () => void;
+  onFoodOn: (on: boolean) => void;
+  onMedicineOn: (on: boolean) => void;
+  onProfileChange: (patch: Partial<ProfileDraft>) => void;
+}) {
+  return (
+    <section
+      aria-label="ステータス"
+      className="rounded-lg border border-[var(--border)] p-3"
+      onBlur={onStatsBlur}
+    >
+      <h2 className="mb-2 text-sm font-bold">
+        ステータス
+        <span className="ml-1 text-xs font-normal text-[var(--dim)]">
+          {commonNote}
+        </span>
+      </h2>
+      {/* Guide step 1 spotlights only these three inputs; the
+          food/medicine area below is step 2's own target. */}
+      <div
+        data-guide={`${idPrefix}-stats`}
+        className="grid grid-cols-3 gap-2 sm:gap-3"
+      >
+        <NumField
+          id={`${idPrefix}-cp`}
+          label="最大CP（素）"
+          value={cp}
+          placeholder="例：600"
+          field={FIELDS.saveMacro.cp}
+          onChange={(v) => onBaseStat({ cp: v })}
+        />
+        <NumField
+          id={`${idPrefix}-craftsmanship`}
+          label="作業精度（素）"
+          value={craftsmanship}
+          placeholder="例：5500"
+          field={FIELDS.saveMacro.craftsmanship}
+          onChange={(v) => onBaseStat({ craftsmanship: v })}
+        />
+        <NumField
+          id={`${idPrefix}-control`}
+          label="加工精度（素）"
+          value={control}
+          placeholder="例：5000"
+          field={FIELDS.saveMacro.control}
+          onChange={(v) => onBaseStat({ control: v })}
+        />
+      </div>
+      {(cp === null || craftsmanship === null || control === null) && (
+        <p role="status" className="mt-2 text-xs text-[var(--warn)]">
+          最大CP・作業精度・加工精度（素）を入力してください。入力した値はこのブラウザに保存され、次回も引き継がれます。
+        </p>
+      )}
+      {profileDraft && (
+        <>
+          <div
+            data-guide={`${idPrefix}-food-medicine`}
+            className="mt-3 flex flex-wrap gap-x-6 gap-y-2"
+          >
+            <span className="flex items-start gap-2">
+              <input
+                id={`${idPrefix}-food-on`}
+                type="checkbox"
+                className="mt-1"
+                checked={foodOn}
+                onChange={(e) => onFoodOn(e.target.checked)}
+              />
+              <label htmlFor={`${idPrefix}-food-on`} className="text-sm">
+                <span className="font-bold">
+                  食事（{profileDraft.food.name || "名称未設定"}）
+                </span>
+                <span className="num block text-xs text-[var(--dim)]">
+                  {bonusText(profileDraft.food, foodBonus)}
+                </span>
+              </label>
+            </span>
+            <span className="flex items-start gap-2">
+              <input
+                id={`${idPrefix}-medicine-on`}
+                type="checkbox"
+                className="mt-1"
+                checked={medicineOn}
+                onChange={(e) => onMedicineOn(e.target.checked)}
+              />
+              <label htmlFor={`${idPrefix}-medicine-on`} className="text-sm">
+                <span className="font-bold">
+                  薬品（{profileDraft.medicine.name || "名称未設定"}）
+                </span>
+                <span className="num block text-xs text-[var(--dim)]">
+                  {bonusText(profileDraft.medicine, medicineBonus)}
+                </span>
+              </label>
+            </span>
+          </div>
+          {showEffective && (
+            <p className="num mt-2 text-sm">
+              <span className="text-[var(--dim)]">実効ステータス：</span>
+              <strong>CP {effStats.cp}</strong>／
+              <strong>作業精度 {effStats.craftsmanship}</strong>／
+              <strong>加工精度 {effStats.control}</strong>
+            </p>
+          )}
+          <Note label="保存仕様の注釈" className="mt-1">
+            素ステータスと食事・薬品の設定はこのブラウザに保存され、新規マクロにも引き継がれます。
+            食事・薬品の有無はマクロごとに保存されます。
+          </Note>
+          <details className="mt-2 rounded-md border border-[var(--border)]">
+            <summary className="cursor-pointer px-3 py-2 text-sm font-bold">
+              食事・薬品の効果量を編集（パッチ更新時）
+            </summary>
+            <div className="grid gap-4 px-3 pb-2 sm:grid-cols-2">
+              <EffectEditor
+                idPrefix={idPrefix}
+                title="食事"
+                kind="food"
+                effect={profileDraft.food}
+                onChange={(food) => onProfileChange({ food })}
+              />
+              <EffectEditor
+                idPrefix={idPrefix}
+                title="薬品"
+                kind="medicine"
+                effect={profileDraft.medicine}
+                onChange={(medicine) => onProfileChange({ medicine })}
+              />
+            </div>
+            <p className="px-3 pb-3 text-xs leading-relaxed text-[var(--dim)]">
+              効果は素ステータスに対する％加算（切り捨て、上限で頭打ち）で、食事と薬品はそれぞれ素ステータスから計算して合計します。
+              使わないステータスは％か上限を0にしてください。
+              変更は自動で保存されます。
+              {profileStatus && (
+                <span role="status" className="ml-2">
+                  {profileStatus}
+                </span>
+              )}
+            </p>
+          </details>
+        </>
+      )}
+    </section>
+  );
+}
+
+function NumField({
+  id,
+  label,
+  value,
+  placeholder,
+  field,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number | null;
+  placeholder?: string;
+  field?: Record<string, string | number | boolean | undefined>;
+  onChange: (v: number | null) => void;
+}) {
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1 block text-xs text-[var(--dim)]">
+        {label}
+      </label>
+      <input
+        id={id}
+        type="number"
+        inputMode="numeric"
+        {...field}
+        className={inputCls}
+        value={value === null || Number.isNaN(value) ? "" : value}
+        placeholder={placeholder}
+        onChange={(e) => {
+          const raw = e.target.value;
+          onChange(raw === "" ? null : Number(raw));
+        }}
+      />
+    </div>
+  );
+}
+
+function EffectEditor({
+  idPrefix,
+  title,
+  kind,
+  effect,
+  onChange,
+}: {
+  idPrefix: string;
+  title: string;
+  kind: "food" | "medicine";
+  effect: EffectDraft;
+  onChange: (e: EffectDraft) => void;
+}) {
+  const fields =
+    kind === "food"
+      ? FIELDS.saveStatProfile.food
+      : FIELDS.saveStatProfile.medicine;
+  const rows: {
+    label: string;
+    percentKey: "cpPercent" | "craftsmanshipPercent" | "controlPercent";
+    capKey: "cpCap" | "craftsmanshipCap" | "controlCap";
+  }[] = [
+    { label: "CP", percentKey: "cpPercent", capKey: "cpCap" },
+    { label: "作業精度", percentKey: "craftsmanshipPercent", capKey: "craftsmanshipCap" },
+    { label: "加工精度", percentKey: "controlPercent", capKey: "controlCap" },
+  ];
+  const parse = (raw: string): number | null => (raw === "" ? null : Number(raw));
+  return (
+    <fieldset>
+      <legend className="mb-1 text-sm font-bold">{title}</legend>
+      <label
+        htmlFor={`${idPrefix}-${title}-name`}
+        className="mb-1 block text-xs text-[var(--dim)]"
+      >
+        {title}の名称
+      </label>
+      {kind === "food" ? (
+        <input
+          id={`${idPrefix}-${title}-name`}
+          {...FIELDS.saveStatProfile.food.name}
+          className={inputCls}
+          value={effect.name}
+          placeholder={`${title}の名称`}
+          onChange={(e) => onChange({ ...effect, name: e.target.value })}
+        />
+      ) : (
+        <input
+          id={`${idPrefix}-${title}-name`}
+          {...FIELDS.saveStatProfile.medicine.name}
+          className={inputCls}
+          value={effect.name}
+          placeholder={`${title}の名称`}
+          onChange={(e) => onChange({ ...effect, name: e.target.value })}
+        />
+      )}
+      <div className="mt-2 grid grid-cols-[5rem_1fr_1fr] items-center gap-2 text-xs text-[var(--dim)]">
+        <span aria-hidden="true" />
+        <span>％</span>
+        <span>上限</span>
+        {rows.map((row) => (
+          <Fragment key={row.percentKey}>
+            <span className="text-sm text-[var(--text)]">
+              {row.label}
+            </span>
+            <input
+              aria-label={`${title} ${row.label} ％`}
+              type="number"
+              inputMode="decimal"
+              {...fields[row.percentKey]}
+              step="any"
+              className={inputCls}
+              value={effect[row.percentKey] ?? ""}
+              onChange={(e) =>
+                onChange({ ...effect, [row.percentKey]: parse(e.target.value) })
+              }
+            />
+            <input
+              aria-label={`${title} ${row.label} 上限`}
+              type="number"
+              inputMode="numeric"
+              {...fields[row.capKey]}
+              className={inputCls}
+              value={effect[row.capKey] ?? ""}
+              onChange={(e) =>
+                onChange({ ...effect, [row.capKey]: parse(e.target.value) })
+              }
+            />
+          </Fragment>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+/**
+ * Game-screen-style status bar for hand-building, and the single
+ * summary of the macro: remaining CP / progress / quality /
+ * remaining durability / required durability as bars, the judgment
+ * badges (durability sufficiency, completion step, warnings, …)
+ * that used to sit in a separate summary section above, and the
+ * buff state after the last step. Sticky at the top of the
+ * viewport while the palette and the step list scroll underneath,
+ * so adding a skill updates the numbers in place instead of
+ * requiring a scroll back up past the reverse calculation.
+ */
+function ManualStatusBar({
+  sim,
+  stepCount,
+  requiredProgress,
+  requiredQuality,
+  initialQuality,
+  durabilityMax,
+  cpMax,
+  completedBelowZero,
+}: {
+  sim: SimResult;
+  stepCount: number;
+  requiredProgress: number | null;
+  requiredQuality: number | null;
+  initialQuality: number;
+  durabilityMax: number | null;
+  cpMax: number;
+  completedBelowZero: boolean;
+}) {
+  const progressGoal =
+    requiredProgress !== null && requiredProgress > 0 ? requiredProgress : null;
+  const qualityGoal =
+    requiredQuality !== null && requiredQuality > 0 ? requiredQuality : null;
+  // Quality as the game shows it: assumed initial quality plus the gain.
+  const qualityNow = initialQuality + sim.totalQuality;
+  const durabilityGoal =
+    durabilityMax !== null && durabilityMax > 0 ? durabilityMax : null;
+  const lastStep = sim.steps[sim.steps.length - 1];
+  const cumulative = lastStep?.cumulativeAfter ?? 0;
+  const finalChips = buffChips(sim.finalBuffs);
+
+  const requiredDurability = sim.requiredDurability;
+  // Judgment badges, transplanted from the old summary section (same
+  // texts and order). They subsume the old one-line header status
+  // (fail / CP shortage / completion step), so that is gone.
+  const badges: { text: string; cls: string }[] = [];
+  if (sim.failStep !== null) {
+    badges.push({
+      text:
+        `初期耐久${durabilityMax}では${sim.failStep}手目で耐久0：製作失敗` +
+        (requiredDurability !== null
+          ? `（耐久最大値${requiredDurability}あれば成功）`
+          : ""),
+      cls: "bg-[var(--bad-bg)] text-[var(--bad)]",
+    });
+  } else if (durabilityGoal !== null) {
+    if (stepCount > 0) {
+      badges.push({
+        text:
+          `初期耐久${durabilityGoal}で耐久は足ります` +
+          (requiredDurability !== null &&
+          durabilityGoal > requiredDurability
+            ? `（${requiredDurability}でも可）`
+            : ""),
+        cls: "bg-[var(--buff-bg)] text-[var(--good)]",
+      });
+    }
+  } else if (requiredDurability !== null) {
+    badges.push({
+      text: "初期耐久が未入力のため、必要耐久値のみ計算しています",
+      cls: "bg-[var(--warn-bg)] text-[var(--warn)]",
+    });
+  }
+  for (const w of sim.warnings) {
+    badges.push({ text: w, cls: "bg-[var(--warn-bg)] text-[var(--warn)]" });
+  }
+  if (sim.cpShortStep !== null) {
+    badges.push({
+      text: `${sim.cpShortStep}手目でCP不足`,
+      cls: "bg-[var(--bad-bg)] text-[var(--bad)]",
+    });
+  }
+  if (sim.completeStep !== null) {
+    badges.push({
+      text:
+        `${sim.completeStep}手目で必要工数に到達` +
+        (completedBelowZero
+          ? "（完成判定が耐久消費より先のため、耐久0以下でも失敗になりません）"
+          : ""),
+      cls: "bg-[var(--buff-bg)] text-[var(--good)]",
+    });
+  }
+  if (
+    progressGoal !== null &&
+    sim.completeStep === null &&
+    stepCount > 0
+  ) {
+    badges.push({
+      text: `工数不足（あと${progressGoal - sim.totalProgress}）`,
+      cls: "bg-[var(--bad-bg)] text-[var(--bad)]",
+    });
+  }
+  if (
+    qualityGoal !== null &&
+    sim.totalQuality < qualityGoal &&
+    stepCount > 0
+  ) {
+    badges.push({
+      text: `必要初期品質: ${qualityGoal - sim.totalQuality}（HQ素材の投入で補えます）`,
+      cls: "bg-[var(--warn-bg)] text-[var(--warn)]",
+    });
+  }
+
+  return (
+    <section
+      aria-label="現在の状態（合計・判定・最終手の後のバフ状態）"
+      className="sticky top-2 z-30 mt-4 rounded-lg border border-[var(--accent)] bg-[var(--surface)] p-2.5 shadow-md"
+    >
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+        <span className="text-sm font-bold">
+          現在の状態
+          <span className="num ml-2 font-normal text-[var(--dim)]">
+            {stepCount}手
+          </span>
+        </span>
+      </div>
+      <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-5">
+        <StatusMetric
+          label="残りCP"
+          value={cpMax > 0 ? `${sim.cpRemaining} / ${cpMax}` : String(sim.cpRemaining)}
+          sub={
+            cpMax > 0
+              ? `使用${sim.totalCp}`
+              : "最大CP未入力"
+          }
+          percent={cpMax > 0 ? (sim.cpRemaining / cpMax) * 100 : null}
+          tone={sim.cpRemaining < 0 ? "bad" : "accent"}
+        />
+        <StatusMetric
+          label="工数"
+          value={
+            progressGoal !== null
+              ? `${sim.totalProgress} / ${progressGoal}`
+              : String(sim.totalProgress)
+          }
+          sub={
+            progressGoal === null
+              ? "必要工数未入力"
+              : sim.totalProgress >= progressGoal
+                ? "必要工数に到達"
+                : `あと${progressGoal - sim.totalProgress}`
+          }
+          percent={
+            progressGoal !== null
+              ? (sim.totalProgress / progressGoal) * 100
+              : null
+          }
+          tone={
+            progressGoal !== null && sim.totalProgress >= progressGoal
+              ? "good"
+              : "accent"
+          }
+        />
+        <StatusMetric
+          label="品質"
+          value={
+            qualityGoal !== null
+              ? `${qualityNow} / ${qualityGoal}`
+              : String(qualityNow)
+          }
+          sub={
+            qualityGoal === null
+              ? initialQuality > 0
+                ? `最大品質未入力（初期${initialQuality}込）`
+                : "最大品質未入力"
+              : qualityNow >= qualityGoal
+                ? initialQuality > 0
+                  ? `最大品質に到達（初期${initialQuality}込）`
+                  : "最大品質に到達"
+                : initialQuality > 0
+                  ? `あと${qualityGoal - qualityNow}（初期${initialQuality}込）`
+                  : `あと${qualityGoal - qualityNow}`
+          }
+          percent={
+            qualityGoal !== null ? (qualityNow / qualityGoal) * 100 : null
+          }
+          tone={
+            qualityGoal !== null && qualityNow >= qualityGoal ? "good" : "buff"
+          }
+        />
+        <StatusMetric
+          label="残り耐久"
+          value={
+            sim.finalDurability === null
+              ? "—"
+              : completedBelowZero && sim.finalDurability <= 0
+                ? "完成"
+                : durabilityGoal !== null
+                  ? `${fmt(sim.finalDurability)} / ${durabilityGoal}`
+                  : fmt(sim.finalDurability)
+          }
+          sub={
+            durabilityGoal === null
+              ? `初期未入力・累計消費${fmt(cumulative)}`
+              : sim.failStep !== null
+                ? `初期${durabilityGoal}では不足`
+                : completedBelowZero
+                  ? `初期${durabilityGoal}・0以下でも完成`
+                  : `初期${durabilityGoal}`
+          }
+          percent={
+            durabilityGoal !== null && sim.finalDurability !== null
+              ? (sim.finalDurability / durabilityGoal) * 100
+              : null
+          }
+          tone={
+            sim.failStep !== null
+              ? "bad"
+              : sim.finalDurability !== null && sim.finalDurability <= 10
+                ? "warn"
+                : "good"
+          }
+        />
+        <StatusMetric
+          className="col-span-2 sm:col-span-1"
+          label="必要耐久値"
+          value={
+            requiredDurability !== null ? String(requiredDurability) : "—"
+          }
+          sub={
+            requiredDurability !== null
+              ? `最大累計消費 ${fmt(sim.maxCumulativeConsumption)}` +
+                (requiredDurability !== sim.maxCumulativeConsumption + 5
+                  ? "（完成・下地作業の半減を考慮）"
+                  : "")
+              : "手順を入れると計算"
+          }
+          percent={
+            durabilityGoal !== null && requiredDurability !== null
+              ? (requiredDurability / durabilityGoal) * 100
+              : null
+          }
+          tone={
+            durabilityGoal !== null &&
+            requiredDurability !== null &&
+            requiredDurability > durabilityGoal
+              ? "bad"
+              : "accent"
+          }
+        />
+      </div>
+      {badges.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {badges.map((badge) => (
+            <span
+              key={badge.text}
+              className={`num rounded-full px-2.5 py-0.5 text-xs font-bold ${badge.cls}`}
+            >
+              {badge.text}
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--border)] pt-2">
+        <span className="text-xs font-bold text-[var(--dim)]">
+          最終手の後
+        </span>
+        <span
+          title="インナークワイエットのスタック数"
+          className="num rounded-full bg-[var(--buff-bg)] px-2 py-0.5 text-xs font-bold text-[var(--buff)]"
+        >
+          インナークワイエット{sim.finalInner}
+        </span>
+        {finalChips.map((chip) => (
+          <span
+            key={chip.label}
+            title={chip.title}
+            className="num rounded-full bg-[var(--buff-bg)] px-2 py-0.5 text-xs font-bold text-[var(--buff)]"
+          >
+            {chip.label}
+          </span>
+        ))}
+        {finalChips.length === 0 && sim.finalInner === 0 && (
+          <span className="text-xs text-[var(--dim)]">バフなし</span>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function StatusMetric({
+  label,
+  value,
+  sub,
+  percent,
+  tone,
+  className,
+}: {
+  label: string;
+  value: string;
+  sub: string;
+  /** Bar fill; null = goal not entered, bar stays empty. */
+  percent: number | null;
+  tone: "accent" | "good" | "warn" | "bad" | "buff";
+  /** Grid placement for the odd fifth metric on phone widths. */
+  className?: string;
+}) {
+  const barColor =
+    tone === "good"
+      ? "var(--good)"
+      : tone === "warn"
+        ? "var(--warn)"
+        : tone === "bad"
+          ? "var(--bad)"
+          : tone === "buff"
+            ? "var(--buff)"
+            : "var(--accent)";
+  const width =
+    percent === null ? 0 : Math.min(100, Math.max(0, percent));
+  return (
+    <div className={`min-w-0 ${className ?? ""}`}>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-xs text-[var(--dim)]">{label}</span>
+        <span
+          className={`num text-sm font-bold ${
+            tone === "bad" ? "text-[var(--bad)]" : ""
+          }`}
+        >
+          {value}
+        </span>
+      </div>
+      <div
+        aria-hidden="true"
+        className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]"
+      >
+        <div
+          className="h-full rounded-full"
+          style={{ width: `${width}%`, backgroundColor: barColor }}
+        />
+      </div>
+      <div className="num mt-0.5 text-xs leading-snug text-[var(--dim)]">
+        {sub}
+      </div>
+    </div>
+  );
+}
+
