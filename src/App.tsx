@@ -588,14 +588,23 @@ export function App() {
   // the share-loaded notice's in-page link.
   const reverseDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const reverseSectionRef = useRef<HTMLElement | null>(null);
-  // Brief glow on the reverse section right after the in-page jump,
+  // The copy-paste macro text section, also linked from the
+  // share-loaded notice (it sits near the bottom, so recipients
+  // arriving from a share link may not find it).
+  const macroTextSectionRef = useRef<HTMLElement | null>(null);
+  // Brief glow on the jump target right after the in-page jump,
   // so the eye lands on it once the smooth scroll arrives.
   const [reverseHighlighted, setReverseHighlighted] = useState(false);
   const reverseHighlightTimerRef = useRef<number | null>(null);
+  const [macroTextHighlighted, setMacroTextHighlighted] = useState(false);
+  const macroTextHighlightTimerRef = useRef<number | null>(null);
   useEffect(
     () => () => {
       if (reverseHighlightTimerRef.current !== null) {
         window.clearTimeout(reverseHighlightTimerRef.current);
+      }
+      if (macroTextHighlightTimerRef.current !== null) {
+        window.clearTimeout(macroTextHighlightTimerRef.current);
       }
     },
     [],
@@ -1386,26 +1395,27 @@ export function App() {
               }
       : null;
 
-  // In-page link from the share-loaded notice to the reverse
-  // calculation at the bottom of the manual tab: unfold the
-  // section first, then scroll it into view. The sticky
-  // 現在の状態 card follows the scroll and would cover the top of
-  // the section (reported 2026-12-15), so the scroll margin is set
-  // from the card's measured height at jump time — it grows when
-  // the metrics wrap on narrow screens, so a fixed margin would
-  // either hide the section on phones or overshoot on desktop.
-  // The section also glows briefly so it is easy to spot on arrival.
-  const jumpToReverse = () => {
-    const details = reverseDetailsRef.current;
-    const section = reverseSectionRef.current;
-    if (!details || !section) return;
-    details.open = true;
-    if (reverseHighlightTimerRef.current !== null) {
-      window.clearTimeout(reverseHighlightTimerRef.current);
-      reverseHighlightTimerRef.current = null;
+  // In-page links from the share-loaded notice to sections near the
+  // bottom of the manual tab （必要能力値（逆算） and the copy-paste
+  // macro text). The sticky 現在の状態 card follows the scroll and
+  // would cover the top of the target section (reported 2026-12-15),
+  // so the scroll margin is set from the card's measured height at
+  // jump time — it grows when the metrics wrap on narrow screens,
+  // so a fixed margin would either hide the section on phones or
+  // overshoot on desktop. The section also glows briefly so it is
+  // easy to spot on arrival.
+  const jumpToSection = (
+    section: HTMLElement | null,
+    setHighlighted: (highlighted: boolean) => void,
+    highlightTimerRef: { current: number | null },
+  ) => {
+    if (!section) return;
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
     }
     // Restart the glow even on a repeat jump.
-    setReverseHighlighted(false);
+    setHighlighted(false);
     requestAnimationFrame(() => {
       const statusBar = document.getElementById("manual-status-bar");
       const cardHeight = statusBar?.getBoundingClientRect().height ?? 0;
@@ -1418,12 +1428,32 @@ export function App() {
           ? "auto"
           : "smooth",
       });
-      setReverseHighlighted(true);
-      reverseHighlightTimerRef.current = window.setTimeout(() => {
-        setReverseHighlighted(false);
-        reverseHighlightTimerRef.current = null;
+      setHighlighted(true);
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlighted(false);
+        highlightTimerRef.current = null;
       }, 2800);
     });
+  };
+
+  const jumpToReverse = () => {
+    const details = reverseDetailsRef.current;
+    if (!details) return;
+    // Unfold the section first, then scroll it into view.
+    details.open = true;
+    jumpToSection(
+      reverseSectionRef.current,
+      setReverseHighlighted,
+      reverseHighlightTimerRef,
+    );
+  };
+
+  const jumpToMacroText = () => {
+    jumpToSection(
+      macroTextSectionRef.current,
+      setMacroTextHighlighted,
+      macroTextHighlightTimerRef,
+    );
   };
 
   const copyPresentationText = async (
@@ -1611,17 +1641,29 @@ export function App() {
                 >
                   <p>{shareNotice}</p>
                   {shareLoaded && (
-                    <p className="mt-1">
-                      表示中の能力値・食事／薬品は共有した人の設定です。自分の能力値で使えるかは
-                      <button
-                        type="button"
-                        className="mx-1 min-h-0 font-bold text-[var(--accent)] underline underline-offset-2"
-                        onClick={jumpToReverse}
-                      >
-                        必要能力値（逆算）
-                      </button>
-                      で確認できます。
-                    </p>
+                    <>
+                      <p className="mt-1">
+                        <button
+                          type="button"
+                          className="min-h-0 font-bold text-[var(--accent)] underline underline-offset-2"
+                          onClick={jumpToMacroText}
+                        >
+                          コピペ用のマクロテキスト
+                        </button>
+                        はページ下部にあります。
+                      </p>
+                      <p className="mt-1">
+                        表示中の能力値・食事／薬品は共有した人の設定です。自分の能力値で使えるかは
+                        <button
+                          type="button"
+                          className="mx-1 min-h-0 font-bold text-[var(--accent)] underline underline-offset-2"
+                          onClick={jumpToReverse}
+                        >
+                          必要能力値（逆算）
+                        </button>
+                        で確認できます。
+                      </p>
+                    </>
                   )}
                 </div>
               )}
@@ -2169,6 +2211,8 @@ export function App() {
                 splitSeOn={macroSplitSeOn}
                 onSplitSeChange={(on) => updateProfile({ macroSplitSeOn: on })}
                 emptyText="手順を追加すると表示されます。"
+                sectionRef={macroTextSectionRef}
+                highlighted={macroTextHighlighted}
               />
               {/* Share buttons sit right under the macro text, matching
                   the auto-build tab's copy area. */}
@@ -2200,7 +2244,7 @@ export function App() {
                 ref={reverseSectionRef}
                 aria-label="必要能力値（逆算）"
                 className={`mt-4 rounded-lg border border-[var(--border)] p-3${
-                  reverseHighlighted ? " reverse-highlight" : ""
+                  reverseHighlighted ? " jump-highlight" : ""
                 }`}
               >
                 <details ref={reverseDetailsRef}>

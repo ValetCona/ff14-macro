@@ -5,7 +5,7 @@
 // hold at most 14 skill lines so the SE line still fits within 15. The
 // SE switch state is a saved global preference owned by App.
 
-import { useRef, useState } from "react";
+import { useRef, useState, type Ref } from "react";
 import type { SkillDef } from "./calc";
 import { copyText } from "./clipboard";
 import { Note } from "./Note";
@@ -62,6 +62,8 @@ export function MacroTextSection({
   onSplitSeChange,
   emptyText,
   sourceLabel,
+  sectionRef,
+  highlighted,
 }: {
   /** Unique per tab so both tabs can stay mounted without duplicate ids. */
   idPrefix: string;
@@ -73,6 +75,10 @@ export function MacroTextSection({
   emptyText: string;
   /** Which result the steps came from (auto-build copy area). */
   sourceLabel?: string;
+  /** Lets the manual tab scroll here from the share-loaded notice. */
+  sectionRef?: Ref<HTMLElement>;
+  /** Brief glow right after that in-page jump (see theme.css). */
+  highlighted?: boolean;
 }) {
   // Per-chunk feedback shown next to the button that was pressed (a notice
   // below the last chunk is off-screen when copying an earlier chunk).
@@ -103,9 +109,12 @@ export function MacroTextSection({
 
   return (
     <section
+      ref={sectionRef}
       id={`${idPrefix}-macro-text`}
       aria-label={title}
-      className="mt-6 scroll-mt-3"
+      className={`mt-6 scroll-mt-3 rounded-lg${
+        highlighted ? " jump-highlight" : ""
+      }`}
     >
       <div className="mb-1 flex flex-wrap items-center gap-x-4 gap-y-1">
         <h2 className="text-base font-bold">
