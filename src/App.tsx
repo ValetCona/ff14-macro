@@ -1695,6 +1695,8 @@ export function App() {
                 )}
                 <ShareLinkButton
                   idPrefix="manual"
+                  skills={data.skills}
+                  difficulties={data.difficulties}
                   snapshot={
                     foodEffectDraft && medicineEffectDraft
                       ? snapshotFromDraft(

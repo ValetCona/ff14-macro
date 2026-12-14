@@ -2140,6 +2140,8 @@ export function AutoBuild({
         <div className="mt-2">
           <ShareLinkButton
             idPrefix="auto"
+            skills={skills}
+            difficulties={difficulties}
             snapshot={
               copyArea.shareBase
                 ? {
