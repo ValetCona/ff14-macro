@@ -584,6 +584,22 @@ export function App() {
   const [showPalette, setShowPalette] = useState(false);
   const [reverseCopyNotice, setReverseCopyNotice] = useState("");
   const reverseTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // The folded 必要能力値（逆算） section, opened + scrolled to from
+  // the share-loaded notice's in-page link.
+  const reverseDetailsRef = useRef<HTMLDetailsElement | null>(null);
+  const reverseSectionRef = useRef<HTMLElement | null>(null);
+  // Brief glow on the reverse section right after the in-page jump,
+  // so the eye lands on it once the smooth scroll arrives.
+  const [reverseHighlighted, setReverseHighlighted] = useState(false);
+  const reverseHighlightTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (reverseHighlightTimerRef.current !== null) {
+        window.clearTimeout(reverseHighlightTimerRef.current);
+      }
+    },
+    [],
+  );
   const [lodestoneCopyNotice, setLodestoneCopyNotice] = useState("");
   const lodestoneTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   // Manual-tab save model mirrors the recipe sets in the auto tab:
@@ -606,6 +622,11 @@ export function App() {
   // and the initial-load decode (the hash is read once at startup;
   // later hash changes go through the hashchange handler below).
   const [shareNotice, setShareNotice] = useState("");
+  // True while the draft on screen came from a share link (the
+  // notice then also points at 必要能力値（逆算）, where the
+  // recipient checks the macro against their own stats). Cleared
+  // wherever the notice is cleared or replaced by an error.
+  const [shareLoaded, setShareLoaded] = useState(false);
   const [initialShareToken] = useState(() =>
     shareTokenFromHash(window.location.hash),
   );
@@ -636,6 +657,7 @@ export function App() {
       if (decoded) {
         setInitialShare(decoded);
       } else {
+        setShareLoaded(false);
         setShareNotice(
           "共有リンクを読み取れませんでした（リンクが途中で切れている可能性があります）。通常の画面を表示しています。",
         );
@@ -663,6 +685,7 @@ export function App() {
         draftFromShare(initialShare.snapshot, toProfileDraft(data.profile)),
       );
       setShareNotice(shareLoadedNotice(initialShare, data.difficulties));
+      setShareLoaded(true);
       setSaveStatus("共有リンクから読み込みました（未保存）");
       clearShareHash();
       return;
@@ -704,6 +727,7 @@ export function App() {
     setShareNotice(
       shareLoadedNotice(decoded, data?.difficulties ?? []),
     );
+    setShareLoaded(true);
     setSaveStatus("共有リンクから読み込みました（未保存）");
     setTab("manual");
     clearShareHash();
@@ -718,6 +742,7 @@ export function App() {
       if (token === null) return;
       void decodeShareToken(token).then((decoded) => {
         if (!decoded) {
+          setShareLoaded(false);
           setShareNotice(
             "共有リンクを読み取れませんでした（リンクが途中で切れている可能性があります）。",
           );
@@ -1153,6 +1178,7 @@ export function App() {
 
   const doSelectMacro = (macro: Macro) => {
     setShareNotice("");
+    setShareLoaded(false);
     localStorage.setItem(SELECTED_MACRO_KEY, String(macro.id));
     setSaveStatus("");
     setConfirmDelete(false);
@@ -1174,6 +1200,7 @@ export function App() {
 
   const doNewMacro = () => {
     setShareNotice("");
+    setShareLoaded(false);
     setConfirmDelete(false);
     setConfirmDiscard(null);
     setSaveStatus("");
@@ -1194,6 +1221,7 @@ export function App() {
       setConfirmDiscard(null);
       setSaveStatus("");
       setShareNotice("");
+      setShareLoaded(false);
       setDraft({
         ...draft,
         id: null,
@@ -1230,6 +1258,7 @@ export function App() {
   const doLoadToManual = (payload: LoadToManualPayload) => {
     if (!draft) return;
     setShareNotice("");
+    setShareLoaded(false);
     editRevisionRef.current += 1;
     setDirty(true);
     setConfirmDelete(false);
@@ -1322,26 +1351,14 @@ export function App() {
           : "以上"
       }`
     : "";
-  const craftRangeNote = (() => {
-    if (!craftRev || craftImpossible) return "";
-    const parts: string[] = [];
-    if (
-      craftRev.exactMax !== null &&
-      (craftRev.max === null || craftRev.exactMax < craftRev.max)
-    ) {
-      parts.push(
-        craftRev.exactMax >= craftRev.min
-          ? `${craftRev.exactMax + 1}${
-              craftRev.max !== null ? `～${craftRev.max}` : "以上"
-            }は末尾はみ出し（空振り）で完成`
-          : "末尾はみ出し（空振り）で完成",
-      );
-    }
-    if (craftRev.max !== null) {
-      parts.push(`${craftRev.max + 1}以上は品質作業の途中で完成`);
-    }
-    return parts.join("／");
-  })();
+  // Only the over-limit bound is noted (on its own line below the
+  // range): the 末尾はみ出し span inside the range needs no label,
+  // and the current-value status below still calls it out with the
+  // wasted-step count when it applies.
+  const craftRangeNote =
+    craftRev && !craftImpossible && craftRev.max !== null
+      ? `${craftRev.max + 1}以上は品質作業の途中で完成`
+      : "";
   const craftStatus: { text: string; className: string } | null =
     craftRev && draft?.craftsmanship !== null && draft?.craftsmanship !== undefined
       ? effStats.craftsmanship < craftRev.min
@@ -1368,6 +1385,46 @@ export function App() {
                 className: "ml-2 text-[var(--good)]",
               }
       : null;
+
+  // In-page link from the share-loaded notice to the reverse
+  // calculation at the bottom of the manual tab: unfold the
+  // section first, then scroll it into view. The sticky
+  // 現在の状態 card follows the scroll and would cover the top of
+  // the section (reported 2026-12-15), so the scroll margin is set
+  // from the card's measured height at jump time — it grows when
+  // the metrics wrap on narrow screens, so a fixed margin would
+  // either hide the section on phones or overshoot on desktop.
+  // The section also glows briefly so it is easy to spot on arrival.
+  const jumpToReverse = () => {
+    const details = reverseDetailsRef.current;
+    const section = reverseSectionRef.current;
+    if (!details || !section) return;
+    details.open = true;
+    if (reverseHighlightTimerRef.current !== null) {
+      window.clearTimeout(reverseHighlightTimerRef.current);
+      reverseHighlightTimerRef.current = null;
+    }
+    // Restart the glow even on a repeat jump.
+    setReverseHighlighted(false);
+    requestAnimationFrame(() => {
+      const statusBar = document.getElementById("manual-status-bar");
+      const cardHeight = statusBar?.getBoundingClientRect().height ?? 0;
+      // The card sticks at top-2 (8px); leave another 8px of air.
+      section.style.scrollMarginTop = `${cardHeight + 16}px`;
+      section.scrollIntoView({
+        block: "start",
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
+          .matches
+          ? "auto"
+          : "smooth",
+      });
+      setReverseHighlighted(true);
+      reverseHighlightTimerRef.current = window.setTimeout(() => {
+        setReverseHighlighted(false);
+        reverseHighlightTimerRef.current = null;
+      }, 2800);
+    });
+  };
 
   const copyPresentationText = async (
     lines: string[],
@@ -1548,12 +1605,25 @@ export function App() {
               </p>
 
               {shareNotice && (
-                <p
+                <div
                   role="status"
                   className="mt-2 rounded-md bg-[var(--buff-bg)] px-3 py-2 text-sm text-[var(--text)]"
                 >
-                  {shareNotice}
-                </p>
+                  <p>{shareNotice}</p>
+                  {shareLoaded && (
+                    <p className="mt-1">
+                      表示中の能力値・食事／薬品は共有した人の設定です。自分の能力値で使えるかは
+                      <button
+                        type="button"
+                        className="mx-1 min-h-0 font-bold text-[var(--accent)] underline underline-offset-2"
+                        onClick={jumpToReverse}
+                      >
+                        必要能力値（逆算）
+                      </button>
+                      で確認できます。
+                    </p>
+                  )}
+                </div>
               )}
               {(draft.foodEffect || draft.medicineEffect) && (
                 <p className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-[var(--warn-bg)] px-3 py-2 text-sm text-[var(--text)]">
@@ -1623,23 +1693,10 @@ export function App() {
                     {save.isPending ? "新規保存中…" : "名前を付けて新規保存"}
                   </button>
                 )}
-                <ShareLinkButton
-                  idPrefix="manual"
-                  snapshot={
-                    foodEffectDraft && medicineEffectDraft
-                      ? snapshotFromDraft(
-                          draft,
-                          foodEffectDraft,
-                          medicineEffectDraft,
-                        )
-                      : null
-                  }
-                />
                 <span role="status" className="self-center text-xs text-[var(--dim)]">
                   {saveStatus}
                 </span>
               </div>
-              <ShareLinkNote />
 
               <div className="mt-4 space-y-3">
                 <StatsSection
@@ -2113,6 +2170,25 @@ export function App() {
                 onSplitSeChange={(on) => updateProfile({ macroSplitSeOn: on })}
                 emptyText="手順を追加すると表示されます。"
               />
+              {/* Share buttons sit right under the macro text, matching
+                  the auto-build tab's copy area. */}
+              <div className="mt-2">
+                <ShareLinkButton
+                  idPrefix="manual"
+                  skills={data.skills}
+                  difficulties={data.difficulties}
+                  snapshot={
+                    foodEffectDraft && medicineEffectDraft
+                      ? snapshotFromDraft(
+                          draft,
+                          foodEffectDraft,
+                          medicineEffectDraft,
+                        )
+                      : null
+                  }
+                />
+                <ShareLinkNote />
+              </div>
 
               {/* Reverse calculation: sharing-oriented ("what stats does
                   this recipe + macro need"), so it sits below the macro
@@ -2121,10 +2197,13 @@ export function App() {
                   adding the first step does not suddenly insert a big
                   block into the page. */}
               <section
+                ref={reverseSectionRef}
                 aria-label="必要能力値（逆算）"
-                className="mt-4 rounded-lg border border-[var(--border)] p-3"
+                className={`mt-4 rounded-lg border border-[var(--border)] p-3${
+                  reverseHighlighted ? " reverse-highlight" : ""
+                }`}
               >
-                <details>
+                <details ref={reverseDetailsRef}>
                   <summary className="cursor-pointer text-base font-bold">
                     必要能力値（逆算）
                   </summary>
@@ -2152,11 +2231,18 @@ export function App() {
                               <strong>{craftRangeLabel}</strong>
                               （作業アクション効率：100 → 工数：
                               {reverse.craftsmanship.unitAtMin}進む）
-                              {craftRangeNote && `（${craftRangeNote}）`}
                               {craftStatus && (
                                 <span className={craftStatus.className}>
                                   {craftStatus.text}
                                 </span>
+                              )}
+                              {craftRangeNote && (
+                                <>
+                                  <br />
+                                  <span className="text-[var(--dim)]">
+                                    （{craftRangeNote}）
+                                  </span>
+                                </>
                               )}
                             </>
                           ) : (
@@ -2923,8 +3009,12 @@ function ManualStatusBar({
     });
   }
 
+  // The id is read by jumpToReverse, which offsets its scroll by
+  // this card's measured height so the card does not cover the
+  // 必要能力値（逆算） section it jumps to.
   return (
     <section
+      id="manual-status-bar"
       aria-label="現在の状態（合計・判定・最終手の後のバフ状態）"
       className="sticky top-2 z-30 mt-4 rounded-lg border border-[var(--accent)] bg-[var(--surface)] p-2.5 shadow-md"
     >
