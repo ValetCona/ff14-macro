@@ -1693,25 +1693,10 @@ export function App() {
                     {save.isPending ? "新規保存中…" : "名前を付けて新規保存"}
                   </button>
                 )}
-                <ShareLinkButton
-                  idPrefix="manual"
-                  skills={data.skills}
-                  difficulties={data.difficulties}
-                  snapshot={
-                    foodEffectDraft && medicineEffectDraft
-                      ? snapshotFromDraft(
-                          draft,
-                          foodEffectDraft,
-                          medicineEffectDraft,
-                        )
-                      : null
-                  }
-                />
                 <span role="status" className="self-center text-xs text-[var(--dim)]">
                   {saveStatus}
                 </span>
               </div>
-              <ShareLinkNote />
 
               <div className="mt-4 space-y-3">
                 <StatsSection
@@ -2185,6 +2170,25 @@ export function App() {
                 onSplitSeChange={(on) => updateProfile({ macroSplitSeOn: on })}
                 emptyText="手順を追加すると表示されます。"
               />
+              {/* Share buttons sit right under the macro text, matching
+                  the auto-build tab's copy area. */}
+              <div className="mt-2">
+                <ShareLinkButton
+                  idPrefix="manual"
+                  skills={data.skills}
+                  difficulties={data.difficulties}
+                  snapshot={
+                    foodEffectDraft && medicineEffectDraft
+                      ? snapshotFromDraft(
+                          draft,
+                          foodEffectDraft,
+                          medicineEffectDraft,
+                        )
+                      : null
+                  }
+                />
+                <ShareLinkNote />
+              </div>
 
               {/* Reverse calculation: sharing-oriented ("what stats does
                   this recipe + macro need"), so it sits below the macro
