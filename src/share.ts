@@ -344,16 +344,24 @@ export function shareBaseUrl(origin: string, pathname: string): string {
   );
 }
 
-/** Full share URL for the current page (path kept, query dropped:
- *  the snapshot travels in the hash, which the server never sees). */
+/** Share-link destination override: null here, so the static
+ *  version links to its own URL (macro/ links stay on macro/,
+ *  macro-dev/ links stay on macro-dev/). The Space version
+ *  overrides this with the dev deployment URL because the Space
+ *  itself is private and cannot be a share destination
+ *  (2026-12-15 request). Do not sync this constant between the
+ *  Space and static sources. */
+const SHARE_BASE_OVERRIDE: string | null = null;
+
+/** Full share URL (query dropped: the snapshot travels in the hash,
+ *  which the server never sees). */
 export async function buildShareUrl(
   snapshot: ShareSnapshot,
 ): Promise<string> {
   const hash = await encodeShareHash(snapshot);
-  const base = shareBaseUrl(
-    window.location.origin,
-    window.location.pathname,
-  );
+  const base =
+    SHARE_BASE_OVERRIDE ??
+    shareBaseUrl(window.location.origin, window.location.pathname);
   return `${base}${hash}`;
 }
 

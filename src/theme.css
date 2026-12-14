@@ -74,3 +74,29 @@
     font-variant-numeric: tabular-nums;
   }
 }
+
+/* Brief glow on the 必要能力値（逆算） section after the in-page jump
+   from the share-loaded notice (jumpToReverse in App.tsx toggles the
+   class for ~2.8s). Holds, then fades out; forwards keeps it
+   transparent until the class is removed. */
+.reverse-highlight {
+  background-color: var(--warn-bg);
+  box-shadow: 0 0 0 3px var(--accent);
+  animation: reverse-highlight 2.8s ease-out forwards;
+}
+@keyframes reverse-highlight {
+  0%,
+  35% {
+    background-color: var(--warn-bg);
+    box-shadow: 0 0 0 3px var(--accent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reverse-highlight {
+    animation: none;
+  }
+}

@@ -587,6 +587,19 @@ export function App() {
   // The folded 必要能力値（逆算） section, opened + scrolled to from
   // the share-loaded notice's in-page link.
   const reverseDetailsRef = useRef<HTMLDetailsElement | null>(null);
+  const reverseSectionRef = useRef<HTMLElement | null>(null);
+  // Brief glow on the reverse section right after the in-page jump,
+  // so the eye lands on it once the smooth scroll arrives.
+  const [reverseHighlighted, setReverseHighlighted] = useState(false);
+  const reverseHighlightTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (reverseHighlightTimerRef.current !== null) {
+        window.clearTimeout(reverseHighlightTimerRef.current);
+      }
+    },
+    [],
+  );
   const [lodestoneCopyNotice, setLodestoneCopyNotice] = useState("");
   const lodestoneTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   // Manual-tab save model mirrors the recipe sets in the auto tab:
@@ -1375,19 +1388,41 @@ export function App() {
 
   // In-page link from the share-loaded notice to the reverse
   // calculation at the bottom of the manual tab: unfold the
-  // section first, then scroll it into view.
+  // section first, then scroll it into view. The sticky
+  // 現在の状態 card follows the scroll and would cover the top of
+  // the section (reported 2026-12-15), so the scroll margin is set
+  // from the card's measured height at jump time — it grows when
+  // the metrics wrap on narrow screens, so a fixed margin would
+  // either hide the section on phones or overshoot on desktop.
+  // The section also glows briefly so it is easy to spot on arrival.
   const jumpToReverse = () => {
     const details = reverseDetailsRef.current;
-    if (!details) return;
+    const section = reverseSectionRef.current;
+    if (!details || !section) return;
     details.open = true;
+    if (reverseHighlightTimerRef.current !== null) {
+      window.clearTimeout(reverseHighlightTimerRef.current);
+      reverseHighlightTimerRef.current = null;
+    }
+    // Restart the glow even on a repeat jump.
+    setReverseHighlighted(false);
     requestAnimationFrame(() => {
-      details.scrollIntoView({
+      const statusBar = document.getElementById("manual-status-bar");
+      const cardHeight = statusBar?.getBoundingClientRect().height ?? 0;
+      // The card sticks at top-2 (8px); leave another 8px of air.
+      section.style.scrollMarginTop = `${cardHeight + 16}px`;
+      section.scrollIntoView({
         block: "start",
         behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
           .matches
           ? "auto"
           : "smooth",
       });
+      setReverseHighlighted(true);
+      reverseHighlightTimerRef.current = window.setTimeout(() => {
+        setReverseHighlighted(false);
+        reverseHighlightTimerRef.current = null;
+      }, 2800);
     });
   };
 
@@ -2156,10 +2191,13 @@ export function App() {
                   adding the first step does not suddenly insert a big
                   block into the page. */}
               <section
+                ref={reverseSectionRef}
                 aria-label="必要能力値（逆算）"
-                className="mt-4 rounded-lg border border-[var(--border)] p-3"
+                className={`mt-4 rounded-lg border border-[var(--border)] p-3${
+                  reverseHighlighted ? " reverse-highlight" : ""
+                }`}
               >
-                <details ref={reverseDetailsRef} className="scroll-mt-4">
+                <details ref={reverseDetailsRef}>
                   <summary className="cursor-pointer text-base font-bold">
                     必要能力値（逆算）
                   </summary>
@@ -2965,8 +3003,12 @@ function ManualStatusBar({
     });
   }
 
+  // The id is read by jumpToReverse, which offsets its scroll by
+  // this card's measured height so the card does not cover the
+  // 必要能力値（逆算） section it jumps to.
   return (
     <section
+      id="manual-status-bar"
       aria-label="現在の状態（合計・判定・最終手の後のバフ状態）"
       className="sticky top-2 z-30 mt-4 rounded-lg border border-[var(--accent)] bg-[var(--surface)] p-2.5 shadow-md"
     >
