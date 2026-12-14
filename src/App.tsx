@@ -3009,7 +3009,7 @@ function ManualStatusBar({
     }
   } else if (requiredDurability !== null) {
     badges.push({
-      text: "初期耐久が未入力のため、必要耐久値のみ計算しています",
+      text: "初期耐久未入力（必要耐久値のみ計算）",
       cls: "bg-[var(--warn-bg)] text-[var(--warn)]",
     });
   }
@@ -3024,11 +3024,7 @@ function ManualStatusBar({
   }
   if (sim.completeStep !== null) {
     badges.push({
-      text:
-        `${sim.completeStep}手目で必要工数に到達` +
-        (completedBelowZero
-          ? "（完成判定が耐久消費より先のため、耐久0以下でも失敗になりません）"
-          : ""),
+      text: `${sim.completeStep}手目で必要工数に到達`,
       cls: "bg-[var(--buff-bg)] text-[var(--good)]",
     });
   }
@@ -3048,7 +3044,7 @@ function ManualStatusBar({
     stepCount > 0
   ) {
     badges.push({
-      text: `必要初期品質: ${qualityGoal - sim.totalQuality}（HQ素材の投入で補えます）`,
+      text: `必要初期品質: ${qualityGoal - sim.totalQuality}`,
       cls: "bg-[var(--warn-bg)] text-[var(--warn)]",
     });
   }
@@ -3060,17 +3056,17 @@ function ManualStatusBar({
     <section
       id="manual-status-bar"
       aria-label="現在の状態（合計・判定・最終手の後のバフ状態）"
-      className="sticky top-2 z-30 mt-4 rounded-lg border border-[var(--accent)] bg-[var(--surface)] p-2.5 shadow-md"
+      className="sticky top-2 z-30 mt-3 rounded-lg border border-[var(--accent)] bg-[var(--surface)] p-2 shadow-md sm:mt-4 sm:p-2.5"
     >
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-        <span className="text-sm font-bold">
+        <span className="text-[13px] font-bold leading-tight sm:text-sm sm:leading-5">
           現在の状態
           <span className="num ml-2 font-normal text-[var(--dim)]">
             {stepCount}手
           </span>
         </span>
       </div>
-      <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-5">
+      <div className="mt-1 grid grid-cols-2 gap-x-2.5 gap-y-1.5 sm:mt-1.5 sm:gap-x-3 sm:gap-y-2 sm:grid-cols-5">
         <StatusMetric
           label="残りCP"
           value={cpMax > 0 ? `${sim.cpRemaining} / ${cpMax}` : String(sim.cpRemaining)}
@@ -3196,24 +3192,24 @@ function ManualStatusBar({
         />
       </div>
       {badges.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1.5">
+        <div className="mt-1.5 flex flex-wrap gap-1 sm:mt-2 sm:gap-1.5">
           {badges.map((badge) => (
             <span
               key={badge.text}
-              className={`num rounded-full px-2.5 py-0.5 text-xs font-bold ${badge.cls}`}
+              className={`num rounded-full px-2 py-px text-[11px] font-bold leading-tight sm:px-2.5 sm:py-0.5 sm:text-xs sm:leading-4 ${badge.cls}`}
             >
               {badge.text}
             </span>
           ))}
         </div>
       )}
-      <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--border)] pt-2">
-        <span className="text-xs font-bold text-[var(--dim)]">
+      <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[var(--border)] pt-1.5 sm:mt-2 sm:gap-1.5 sm:pt-2">
+        <span className="text-[11px] font-bold leading-tight text-[var(--dim)] sm:text-xs sm:leading-4">
           最終手の後
         </span>
         <span
           title="インナークワイエットのスタック数"
-          className="num rounded-full bg-[var(--buff-bg)] px-2 py-0.5 text-xs font-bold text-[var(--buff)]"
+          className="num rounded-full bg-[var(--buff-bg)] px-1.5 py-px text-[11px] font-bold leading-tight text-[var(--buff)] sm:px-2 sm:py-0.5 sm:text-xs sm:leading-4"
         >
           インナークワイエット{sim.finalInner}
         </span>
@@ -3221,13 +3217,13 @@ function ManualStatusBar({
           <span
             key={chip.label}
             title={chip.title}
-            className="num rounded-full bg-[var(--buff-bg)] px-2 py-0.5 text-xs font-bold text-[var(--buff)]"
+            className="num rounded-full bg-[var(--buff-bg)] px-1.5 py-px text-[11px] font-bold leading-tight text-[var(--buff)] sm:px-2 sm:py-0.5 sm:text-xs sm:leading-4"
           >
             {chip.label}
           </span>
         ))}
         {finalChips.length === 0 && sim.finalInner === 0 && (
-          <span className="text-xs text-[var(--dim)]">バフなし</span>
+          <span className="text-[11px] leading-tight text-[var(--dim)] sm:text-xs sm:leading-4">バフなし</span>
         )}
       </div>
     </section>
@@ -3266,9 +3262,9 @@ function StatusMetric({
   return (
     <div className={`min-w-0 ${className ?? ""}`}>
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-xs text-[var(--dim)]">{label}</span>
+        <span className="whitespace-nowrap text-[11px] leading-tight text-[var(--dim)] sm:text-xs sm:leading-4">{label}</span>
         <span
-          className={`num text-sm font-bold ${
+          className={`num whitespace-nowrap text-[13px] font-bold leading-tight sm:text-sm sm:leading-5 ${
             tone === "bad" ? "text-[var(--bad)]" : ""
           }`}
         >
@@ -3277,14 +3273,14 @@ function StatusMetric({
       </div>
       <div
         aria-hidden="true"
-        className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]"
+        className="mt-px h-1 overflow-hidden rounded-full bg-[var(--surface-alt)] sm:mt-0.5 sm:h-1.5"
       >
         <div
           className="h-full rounded-full"
           style={{ width: `${width}%`, backgroundColor: barColor }}
         />
       </div>
-      <div className="num mt-0.5 text-xs leading-snug text-[var(--dim)]">
+      <div className="num mt-px text-[11px] leading-tight text-[var(--dim)] sm:mt-0.5 sm:text-xs sm:leading-snug">
         {sub}
       </div>
     </div>
