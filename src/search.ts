@@ -1,0 +1,3800 @@
+// Automatic macro construction by state-space search (方式A: in-tool
+// search engine, no external information). A beam search over crafting
+// states, using exactly the same transition rules as calc.ts simulate():
+// progress/quality rise -> completion check -> durability cost ->
+// failure check -> per-turn buff processing, including the completing
+// action's durability exemption, 下地作業's halving, combo CP/Inner
+// bonuses, buff durations and use limits. The found sequence is verified
+// by the caller with simulate() before it is shown.
+//
+// Search space restrictions (macro-safe actions only):
+// - Success rate below 100% (ヘイスティタッチ / デアリングタッチ /
+//   突貫作業) are only expanded while コスモステディハンド (Cosmic
+//   Exploration, when the recipe allows it) guarantees success, and
+//   デアリングタッチ only under 匠の好機 from a guaranteed ヘイスティ.
+//   匠の早業 / 設計変更 / 経過観察 are excluded.
+// - 高品質-only actions (秘訣 / 集中加工 / 集中作業) are only expanded
+//   while 一心不乱 is active.
+// - Meister-only actions (クイックイノベーション / 一心不乱) are only
+//   expanded when the caller allows them.
+// - Actions whose use condition is unmet (真価/確信 after turn 1,
+//   倹約作業/倹約加工 under 倹約, ビエルゴの祝福 at Inner 0,
+//   匠の神業 below Inner 10, クイックイノベーション under
+//   イノベーション, use-limit overruns) are not expanded.
+// - A progress action that would complete the item before the quality
+//   target is reached is not expanded (最終確認's cap excepted, which
+//   the transition applies).
+// Some dominated variants are pruned to keep branching manageable
+// (中級加工/上級加工 only on combo, buffs not refreshed while active,
+// durability restores only when enough has been consumed).
+//
+// Beam pruning keeps state diversity: candidates are deduplicated by an
+// exact state signature, then accepted with a per-bucket cap where the
+// bucket is (progress ratio, quality ratio, Inner Quiet, cumulative
+// consumption). The cap is 20 normally; 深掘りモード (deepSearch) raises
+// it to 200 and quadruples the beam width, keeping far more near-tied
+// states per bucket at the cost of roughly an order of magnitude more
+// search time. Both limits bind: with the cap alone raised the 10000
+// beam width fills first and the extra per-bucket room never
+// materializes (verified on a durability-20 recipe: cap 200 alone
+// still returns 17 steps, cap 200 + beam 40000 finds the 14-step
+// solution the normal search prunes away). This keeps e.g. a
+// パーフェクトメンド reset path (low
+// cumulative consumption, lower progress/quality so far) alive next to
+// paths that spent durability on progress/quality. The ranking score
+// also values remaining resources (durability, CP, Inner Quiet, active
+// buffs), not just progress+quality ratios, for the same reason. Inner
+// Quiet is valued as the amplified ビエルゴの祝福 finisher it enables
+// (convex in the stack count), so stacking paths whose payoff is
+// concentrated in the finisher are not pruned before firing it.
+//
+// 手数最小 (steps, single and shared) runs two passes and keeps the
+// better result: the standard scoring above, then an "aggressive"
+// pass (手数重み 12 instead of 4, durability/Inner/buff credits x3)
+// capped at the standard pass's step count. The standard score prices
+// CP at face value, which biases the beam toward CP-efficient states;
+// when CP is plentiful relative to the recipe (e.g. low-durability
+// Cosmic Exploration recipes sharing one macro, where the known
+// 14-step solution spends CP freely on durability management), the
+// fewest-steps solution is pruned before it forms and only a longer,
+// CP-cheaper one survives. Discounting CP relative to step/setup
+// value fixes that, but on CP-tight recipes the aggressive scoring
+// alone is worse (it can miss solutions entirely), so neither scoring
+// replaces the other: both run, the better (steps, then CP) wins, and
+// the result is never worse than the standard pass alone. Experiment
+// (2026-12-13): capping depth alone changes
+// nothing (beam evolution up to the cap is identical); raising the
+// step weight alone also changed nothing; scaling the credits with
+// it is what surfaced the 14-step shared solution. 深掘りモード adds
+// the aggressive pass on top of its normal+deep pair the same way.
+// Both 深掘りモード and the aggressive pass are 軽量化オプション in
+// the UI: on by default (best result first), and turning them off
+// lightens the search on slow devices (deep search costs roughly an
+// order of magnitude, the aggressive pass up to ~2x). The UI toggle
+// states are saved in the stat profile; here they arrive as the
+// deepSearch / aggressiveSearch options.
+//
+// Parallelism: the beam search itself is sequential, but the
+// independent core searches around it (normal / deep / aggressive
+// passes, grouping singles, speculative subset trials within a size
+// tier, 個別モード rows) run through the Web Worker pool in
+// searchPool.ts, with sequential local execution as the fallback
+// when no worker can start. Adoption and budget accounting stay
+// deterministic and equal to sequential execution (see
+// searchSharedMacro); maxParallelWorkers: 1 forces the sequential
+// path for verification.
+//
+// 品質の余裕最大 (quality) maximizes the reached quality (equivalently
+// minimizes the required initial quality) among sequences that complete
+// within the CP / durability limits; leftover CP has no value, so this
+// objective keeps pushing quality past the target instead of switching
+// to the endgame candidate set, credits surplus quality in the score,
+// and accepts a completing sequence even when its quality is below the
+// target (the result then reports how much initial quality it needs).
+
+import { simulate, type BuffState, type DifficultyDef, type MacroParams, type SkillDef } from "./calc";
+import {
+  ensureSearchPool,
+  registerSearchExecutor,
+  runSearchTasks,
+  type SearchTask,
+} from "./searchPool";
+
+export type SearchObjective = "quality" | "steps" | "time";
+
+export interface SearchOptions {
+  objective: SearchObjective;
+  allowMeister: boolean;
+  /** Recipe allows コスモステディハンド (duty action 2, once per craft). */
+  allowCosmicSteadyHand: boolean;
+  maxSteps: number;
+  /** Assumed initial quality (HQ materials); quality gain needed is
+   * requiredQuality - initialQuality. */
+  initialQuality: number;
+  beamWidth?: number;
+  /** 深掘りモード: raise the per-bucket beam cap from 20 to 200 and
+   *  quadruple the beam width. Slower (roughly 10x), but keeps states
+   *  the normal limits prune. */
+  deepSearch?: boolean;
+  /** 積極評価 toggle （軽量化オプション, UI default on): run the
+   *  aggressive second pass for 手数最小. False runs the standard
+   *  scoring only, roughly halving the search time at the risk of a
+   *  longer macro when CP is plentiful. Undefined = on. */
+  aggressiveSearch?: boolean;
+  /** Internal: aggressive steps scoring for the second pass of a
+   *  手数最小 search (see the header comment). Not a UI option;
+   *  searchMacro sets it for its own second pass. */
+  aggressiveSteps?: boolean;
+  /** Parallel worker cap for the independent passes of this search
+   *  (normal / deep / aggressive). 1 forces sequential local
+   *  execution; undefined uses the worker pool default. Not a UI
+   *  option; verification uses it to compare parallel vs sequential. */
+  maxParallelWorkers?: number;
+  /** Internal: label prefix for progress display (recipe name). */
+  progressLabel?: string;
+}
+
+/** Calm, aggregate progress for the UI: phase label, completed /
+ *  total units (total 0 = not known upfront, e.g. subset trials),
+ *  explored count, worker count and the labels of tasks currently
+ *  running. Updated on completions and at most twice a second, so
+ *  parallel trials do not make the display flicker. */
+export interface SearchRunProgress {
+  label: string;
+  detail?: string;
+  completed: number;
+  total: number;
+  workers: number;
+  explored: number;
+  /** Per-worker task cards: label plus latest depth / beam /
+   *  explored for that task. */
+  activeTasks: {
+    label: string;
+    depth: number;
+    beamSize: number;
+    explored: number;
+  }[];
+}
+
+/** Per-bucket beam caps: normal vs 深掘りモード. */
+const NORMAL_BUCKET_CAP = 20;
+const DEEP_BUCKET_CAP = 200;
+
+/**
+ * Diversity-preserving beam selection from a score-sorted pool: first
+ * the best state of each bucket, then fill up to the per-bucket cap.
+ * In 深掘りモード the normal selection (cap 20, base beam width) runs
+ * first and the deep room (cap 200, 4x width) only adds states on top
+ * of it, so the deep beam is always a superset of the normal beam.
+ * Filling straight to the deep limits instead is not a superset: the
+ * extra states picked early in score order can crowd out states the
+ * normal selection would have kept, and 深掘り could return a worse
+ * solution than normal mode (observed: 16 steps vs normal's 15).
+ */
+function selectBeam<T>(
+  pool: T[],
+  bucketKeyOf: (s: T) => string,
+  baseBeamWidth: number,
+  deepSearch: boolean | undefined,
+): T[] {
+  const nextBeam: T[] = [];
+  const selected = new Set<T>();
+  const bucketCounts = new Map<string, number>();
+  for (const s of pool) {
+    if (nextBeam.length >= baseBeamWidth) break;
+    const key = bucketKeyOf(s);
+    if ((bucketCounts.get(key) ?? 0) >= 1) continue;
+    bucketCounts.set(key, 1);
+    selected.add(s);
+    nextBeam.push(s);
+  }
+  for (const s of pool) {
+    if (nextBeam.length >= baseBeamWidth) break;
+    if (selected.has(s)) continue;
+    const key = bucketKeyOf(s);
+    const count = bucketCounts.get(key) ?? 0;
+    if (count >= NORMAL_BUCKET_CAP) continue;
+    bucketCounts.set(key, count + 1);
+    selected.add(s);
+    nextBeam.push(s);
+  }
+  if (deepSearch) {
+    const deepWidth = baseBeamWidth * 4;
+    for (const s of pool) {
+      if (nextBeam.length >= deepWidth) break;
+      if (selected.has(s)) continue;
+      const key = bucketKeyOf(s);
+      const count = bucketCounts.get(key) ?? 0;
+      if (count >= DEEP_BUCKET_CAP) continue;
+      bucketCounts.set(key, count + 1);
+      selected.add(s);
+      nextBeam.push(s);
+    }
+  }
+  return nextBeam;
+}
+
+export interface SearchProgress {
+  depth: number;
+  beamSize: number;
+  explored: number;
+  bestQualityRatio: number;
+  bestProgressRatio: number;
+}
+
+export interface SearchResult {
+  objective: SearchObjective;
+  found: boolean;
+  steps: string[];
+  /** CP spent / progress / quality gain of the found sequence. */
+  totalCp: number;
+  totalProgress: number;
+  totalQuality: number;
+  /** Estimated macro execution time in seconds (sum of fixed wait values). */
+  timeSeconds: number;
+  explored: number;
+  /** Wall-clock time of the whole search (passes run in parallel). */
+  elapsedMs: number;
+  /** Workers used for the passes; 1 = sequential. */
+  parallelWorkers?: number;
+  /** Closest state seen, for an honest "not found" report. */
+  closest: { progress: number; quality: number; steps: number } | null;
+}
+
+// How the worker pool (searchPool.ts) executes a core-search task.
+// Registered here so the pool stays free of search internals; in a
+// worker this module evaluates as part of the bundle and registers
+// before any task message is handled.
+registerSearchExecutor({
+  run: (task, onProgress, cancelled) =>
+    task.kind === "macroCore"
+      ? searchMacroCore(
+          task.params,
+          task.difficulty,
+          task.skills,
+          task.options,
+          onProgress,
+          cancelled,
+        )
+      : searchSharedSetCore(
+          task.recipes,
+          task.stats,
+          task.skills,
+          task.options,
+          onProgress,
+          cancelled,
+        ),
+  cancelledResult: (task) =>
+    task.kind === "macroCore"
+      ? {
+          objective: task.options.objective,
+          found: false,
+          steps: [],
+          totalCp: 0,
+          totalProgress: 0,
+          totalQuality: 0,
+          timeSeconds: 0,
+          explored: 0,
+          elapsedMs: 0,
+          closest: null,
+        }
+      : {
+          found: false,
+          steps: [],
+          totalCp: 0,
+          timeSeconds: 0,
+          explored: 0,
+          closest: null,
+        },
+});
+
+const NO_TURN = new Set(["最終確認", "一心不乱", "クイックイノベーション", "設計変更"]);
+const GOOD_ONLY = new Set(["秘訣", "集中加工", "集中作業"]);
+const EXCLUDED = new Set(["匠の早業", "設計変更", "経過観察"]);
+/** Success-rate actions: macro-safe only under コスモステディハンド. */
+const SUCCESS_RATE = new Set([
+  "ヘイスティタッチ",
+  "デアリングタッチ",
+  "突貫作業",
+]);
+const MEISTER = new Set(["クイックイノベーション", "一心不乱", "設計変更"]);
+
+interface State {
+  parent: State | null;
+  skillName: string;
+  depth: number;
+  cpTotal: number;
+  progress: number;
+  quality: number;
+  inner: number;
+  cumulative: number;
+  buffs: BuffState;
+  turnsPassed: number;
+  prevSkillName: string;
+  usedTrained: boolean;
+  usedQuickInno: boolean;
+  usedHeartSoul: boolean;
+  usedCosmic: boolean;
+  timeSeconds: number;
+  score: number;
+}
+
+const EMPTY_BUFFS: BuffState = {
+  muscle: 0,
+  veneration: 0,
+  innovation: 0,
+  greatStrides: 0,
+  manipulation: 0,
+  wasteNot: 0,
+  trainedPerfection: false,
+  heartAndSoul: false,
+  finalAppraisal: 0,
+  cosmicSteadyHand: 0,
+  expedience: false,
+};
+
+function dec(n: number): number {
+  return n > 0 ? n - 1 : 0;
+}
+
+interface Context {
+  params: Required<Omit<MacroParams, "durabilityMax" | "requiredProgress" | "requiredQuality">> & {
+    durabilityMax: number;
+    requiredProgress: number;
+    requiredQuality: number;
+  };
+  progressUnit: number;
+  qualityUnit: number;
+  neededQualityGain: number;
+  byName: Map<string, SkillDef>;
+  options: SearchOptions;
+}
+
+/** Execution-time estimate per action: the skill's fixed wait value. */
+function waitSeconds(skill: SkillDef): number {
+  return skill.waitSeconds;
+}
+
+/** Actions worth expanding from this state. */
+function candidateActions(ctx: Context, s: State): string[] {
+  const { params, neededQualityGain } = ctx;
+  // 品質の余裕最大 never switches to the endgame set: quality past the
+  // target is exactly what it is maximizing.
+  const qualityDone =
+    ctx.options.objective !== "quality" && s.quality >= neededQualityGain;
+  const progressRemaining = params.requiredProgress - s.progress;
+  const durabilityRemaining = params.durabilityMax - s.cumulative;
+  const out: string[] = [];
+  const add = (name: string) => {
+    if (ctx.byName.has(name)) out.push(name);
+  };
+  // マスターズメンド threshold scales with the recipe's durability: a
+  // surviving state's cumulative consumption stays below durabilityMax,
+  // so an absolute 25 would never be reached on a durability-20 recipe
+  // and the mend would never be a candidate there. パーフェクトメンド
+  // keeps its absolute thresholds (35 / 30 in the endgame): at
+  // cumulative <= 30 マスターズメンド restores at least as much for
+  // less CP (88 vs 112), so the perfect mend is dominated there and
+  // needs no relativizing.
+  const mastersMendAt = Math.min(25, params.durabilityMax - 5);
+
+  if (s.turnsPassed === 0) {
+    add("確信");
+    if (!qualityDone) add("真価");
+  }
+
+  if (qualityDone) {
+    // Endgame: only finishing progress, its buff, and durability help.
+    if (s.buffs.veneration === 0 && progressRemaining > ctx.progressUnit * 2) {
+      add("ヴェネレーション");
+    }
+    if (!s.usedTrained && !s.buffs.trainedPerfection) add("匠の絶技");
+    if (
+      ctx.options.allowCosmicSteadyHand &&
+      !s.usedCosmic &&
+      s.buffs.cosmicSteadyHand === 0 &&
+      progressRemaining > ctx.progressUnit * 2
+    ) {
+      add("コスモステディハンド");
+    }
+    if (s.cumulative >= 30) add("パーフェクトメンド");
+    if (s.cumulative >= mastersMendAt && s.cumulative < 55) {
+      add("マスターズメンド");
+    }
+    add("作業");
+    add("模範作業");
+    if (s.buffs.wasteNot === 0) add("倹約作業");
+    add("下地作業");
+    add("精密作業");
+    if (s.buffs.heartAndSoul) add("集中作業");
+    if (s.buffs.cosmicSteadyHand > 0) add("突貫作業");
+    return out;
+  }
+
+  // Buffs (not refreshed while active).
+  if (s.buffs.veneration === 0 && progressRemaining > ctx.progressUnit * 2) {
+    add("ヴェネレーション");
+  }
+  if (s.buffs.innovation === 0) add("イノベーション");
+  // グレートストライド / ビエルゴの祝福 from Inner 5 (not 7): a
+  // GS+イノベーション amplified Byregot at Inner 5-6 is already
+  // efficiency 750-880, which is the right finisher when the remaining
+  // quality is moderate; restricting to 7+ meant those patterns were
+  // never even generated.
+  if (s.buffs.greatStrides === 0 && s.inner >= 5) add("グレートストライド");
+  if (s.buffs.manipulation === 0) add("マニピュレーション");
+  if (s.buffs.wasteNot === 0) {
+    add("倹約");
+    add("長期倹約");
+  }
+  if (!s.usedTrained && !s.buffs.trainedPerfection) add("匠の絶技");
+  // コスモステディハンド is only worth its turn when the next 3 turns can
+  // exploit guaranteed success: a large progress remainder (突貫作業) or
+  // a large quality remainder (ヘイスティ→デアリング chain). Offering it
+  // everywhere would flood the beam with near-identical states.
+  if (
+    ctx.options.allowCosmicSteadyHand &&
+    !s.usedCosmic &&
+    s.buffs.cosmicSteadyHand === 0 &&
+    !s.buffs.expedience &&
+    (ctx.options.objective === "quality" ||
+      progressRemaining > ctx.progressUnit * 2 ||
+      neededQualityGain - s.quality > ctx.qualityUnit * 1.5)
+  ) {
+    add("コスモステディハンド");
+  }
+
+  // Durability restores, only once enough has been consumed to matter.
+  // For 品質の余裕最大, マスターズメンド stays a candidate past 55
+  // cumulative consumption too: when CP is the binding resource its
+  // 88 CP / 30 durability can beat パーフェクトメンド's full reset.
+  if (s.cumulative >= 35) add("パーフェクトメンド");
+  if (
+    s.cumulative >= mastersMendAt &&
+    (ctx.options.objective === "quality" || s.cumulative < 55)
+  ) {
+    add("マスターズメンド");
+  }
+
+  // Meister / condition actions.
+  if (ctx.options.allowMeister) {
+    if (!s.usedQuickInno && s.buffs.innovation === 0) add("クイックイノベーション");
+    if (!s.usedHeartSoul && !s.buffs.heartAndSoul) add("一心不乱");
+  }
+  if (s.buffs.heartAndSoul) {
+    if (s.cpTotal >= 20) add("秘訣");
+    add("集中加工");
+    add("集中作業");
+  }
+
+  // Progress actions. If any progress action would complete the item
+  // (quality not yet done), 最終確認 becomes the way to keep working.
+  const smallestProgressGain = Math.floor(
+    (ctx.progressUnit * 120 * (1 + (s.buffs.muscle > 0 ? 1 : 0) + (s.buffs.veneration > 0 ? 0.5 : 0))) / 100,
+  );
+  if (progressRemaining <= smallestProgressGain && s.buffs.finalAppraisal === 0) {
+    add("最終確認");
+  }
+  if (
+    // 作業 is CP-free progress: worth expanding when CP is better spent
+    // on quality (品質の余裕最大) or when little progress remains.
+    ctx.options.objective === "quality" ||
+    progressRemaining <= ctx.progressUnit * 1.6
+  ) {
+    add("作業");
+  }
+  add("模範作業");
+  if (s.buffs.wasteNot === 0) add("倹約作業");
+  // 下地作業 halved is rarely useful while quality work remains.
+  if (durabilityRemaining >= 20 || s.buffs.trainedPerfection) add("下地作業");
+  add("精密作業");
+  if (s.buffs.cosmicSteadyHand > 0) add("突貫作業");
+
+  // Quality actions.
+  add("加工");
+  if (s.prevSkillName === "加工") add("中級加工");
+  if (s.prevSkillName === "中級加工" || s.prevSkillName === "経過観察") add("上級加工");
+  if (s.buffs.wasteNot === 0) add("倹約加工");
+  if (durabilityRemaining >= 20 || s.buffs.trainedPerfection) add("下地加工");
+  if (s.prevSkillName === "加工") add("洗練加工"); // non-combo is dominated by 加工
+  if (s.inner >= 10) add("匠の神業");
+  if (s.inner >= 5) add("ビエルゴの祝福");
+  if (s.buffs.cosmicSteadyHand > 0) {
+    // Under 匠の好機, ヘイスティタッチ has become デアリングタッチ.
+    if (s.buffs.expedience) add("デアリングタッチ");
+    else add("ヘイスティタッチ");
+  }
+
+  return out.filter(
+    (name) =>
+      !EXCLUDED.has(name) &&
+      (ctx.options.allowMeister || !MEISTER.has(name)) &&
+      (ctx.options.allowCosmicSteadyHand ||
+        (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
+  );
+}
+
+/** One transition, mirroring calc.ts simulateCore. Null = dead end. */
+function transition(ctx: Context, s: State, skillName: string): State | null {
+  const skill = ctx.byName.get(skillName);
+  if (!skill) return null;
+  const { params } = ctx;
+  const buffs = s.buffs;
+  const noTurn = NO_TURN.has(skillName);
+  const durabilityBefore = params.durabilityMax - s.cumulative;
+
+  // CP (combo discount; 秘訣 recovers 20, capped at the maximum).
+  let cpCost = skill.cp;
+  if (
+    (skillName === "中級加工" && s.prevSkillName === "加工") ||
+    (skillName === "上級加工" &&
+      (s.prevSkillName === "中級加工" || s.prevSkillName === "経過観察"))
+  ) {
+    cpCost = Math.min(cpCost, 18);
+  }
+  if (skillName === "秘訣") cpCost = -Math.min(20, s.cpTotal);
+  const cpTotal = s.cpTotal + cpCost;
+  if (cpTotal > params.cp) return null;
+
+  // Progress (下地作業 halving, 最終確認 cap).
+  const groundworkHalved =
+    skillName === "下地作業" && skill.durability > 0 && durabilityBefore < skill.durability;
+  const progBuff = (buffs.muscle > 0 ? 1 : 0) + (buffs.veneration > 0 ? 0.5 : 0);
+  const progressEff = skill.progressEff * (groundworkHalved ? 0.5 : 1) * (1 + progBuff);
+  let progressGain = Math.floor((ctx.progressUnit * progressEff) / 100);
+  const consumesFinalAppraisal = buffs.finalAppraisal > 0 && skill.progressEff > 0;
+  if (
+    consumesFinalAppraisal &&
+    s.progress + progressGain >= params.requiredProgress
+  ) {
+    progressGain = Math.max(0, params.requiredProgress - 1 - s.progress);
+  }
+  const progress = s.progress + progressGain;
+
+  // Quality (ビエルゴの祝福 scales with Inner Quiet).
+  const baseQualityEff =
+    skillName === "ビエルゴの祝福" ? 100 + s.inner * 20 : skill.qualityEff;
+  const qualBuff = (buffs.greatStrides > 0 ? 1 : 0) + (buffs.innovation > 0 ? 0.5 : 0);
+  const qualityEff = baseQualityEff * (1 + qualBuff) * (1 + s.inner * 0.1);
+  const qualityGain = Math.floor((ctx.qualityUnit * qualityEff) / 100);
+  const quality = s.quality + qualityGain;
+
+  const completedHere = progressGain > 0 && progress >= params.requiredProgress;
+  // Completing below the quality target is a dead end, except for
+  // 品質の余裕最大, where it is a valid (if weak) solution whose
+  // required initial quality the result reports.
+  if (
+    completedHere &&
+    quality < ctx.neededQualityGain &&
+    ctx.options.objective !== "quality"
+  ) {
+    return null;
+  }
+
+  // Durability: cost/restore, failure check, then Manipulation tick.
+  let durabilityCost = 0;
+  let cumulativeAfterCost = s.cumulative;
+  if (skill.fullRestore) {
+    cumulativeAfterCost = 0;
+    durabilityCost = -s.cumulative;
+  } else if (skill.durability < 0) {
+    cumulativeAfterCost = Math.max(0, s.cumulative + skill.durability);
+    durabilityCost = cumulativeAfterCost - s.cumulative;
+  } else {
+    durabilityCost = buffs.trainedPerfection
+      ? 0
+      : buffs.wasteNot > 0
+        ? skill.durability / 2
+        : skill.durability;
+    cumulativeAfterCost = s.cumulative + durabilityCost;
+  }
+  const failed =
+    durabilityCost > 0 &&
+    params.durabilityMax - cumulativeAfterCost <= 0 &&
+    !completedHere;
+  if (failed) return null;
+
+  let cumulative = cumulativeAfterCost;
+  if (!completedHere && !noTurn && buffs.manipulation > 0) {
+    cumulative = Math.max(0, cumulativeAfterCost - 5);
+  }
+
+  const innerGain =
+    skill.inner + (skillName === "洗練加工" && s.prevSkillName === "加工" ? 1 : 0);
+  const inner =
+    skillName === "ビエルゴの祝福" ? 0 : Math.min(10, s.inner + innerGain);
+
+  let nextBuffs: BuffState;
+  if (noTurn) {
+    nextBuffs = {
+      ...buffs,
+      innovation:
+        skillName === "クイックイノベーション"
+          ? buffs.innovation > 0
+            ? buffs.innovation
+            : 1
+          : buffs.innovation,
+      heartAndSoul: skillName === "一心不乱" ? true : buffs.heartAndSoul,
+      finalAppraisal: skillName === "最終確認" ? 5 : buffs.finalAppraisal,
+    };
+  } else {
+    nextBuffs = {
+      muscle:
+        skillName === "確信" ? 5 : skill.progressEff > 0 ? 0 : dec(buffs.muscle),
+      veneration: skillName === "ヴェネレーション" ? 4 : dec(buffs.veneration),
+      innovation: skillName === "イノベーション" ? 4 : dec(buffs.innovation),
+      greatStrides:
+        skillName === "グレートストライド"
+          ? 3
+          : skill.qualityEff > 0
+            ? 0
+            : dec(buffs.greatStrides),
+      manipulation: skillName === "マニピュレーション" ? 8 : dec(buffs.manipulation),
+      wasteNot:
+        skillName === "倹約" ? 4 : skillName === "長期倹約" ? 8 : dec(buffs.wasteNot),
+      trainedPerfection:
+        skillName === "匠の絶技"
+          ? true
+          : skill.durability > 0
+            ? false
+            : buffs.trainedPerfection,
+      heartAndSoul: GOOD_ONLY.has(skillName) ? false : buffs.heartAndSoul,
+      finalAppraisal: consumesFinalAppraisal ? 0 : dec(buffs.finalAppraisal),
+      cosmicSteadyHand:
+        skillName === "コスモステディハンド"
+          ? 3
+          : dec(buffs.cosmicSteadyHand),
+      expedience:
+        skillName === "ヘイスティタッチ" && buffs.cosmicSteadyHand > 0,
+    };
+  }
+
+  const next: State = {
+    parent: s,
+    skillName,
+    depth: s.depth + 1,
+    cpTotal,
+    progress,
+    quality,
+    inner,
+    cumulative,
+    buffs: nextBuffs,
+    turnsPassed: s.turnsPassed + (noTurn ? 0 : 1),
+    prevSkillName: skillName,
+    usedTrained: s.usedTrained || skillName === "匠の絶技",
+    usedQuickInno: s.usedQuickInno || skillName === "クイックイノベーション",
+    usedHeartSoul: s.usedHeartSoul || skillName === "一心不乱",
+    usedCosmic: s.usedCosmic || skillName === "コスモステディハンド",
+    timeSeconds: s.timeSeconds + waitSeconds(skill),
+    score: 0,
+  };
+  next.score = score(ctx, next);
+  return next;
+}
+
+function score(ctx: Context, s: State): number {
+  // Estimated total cost to finish from this state (lower is better,
+  // negated). Ranking by progress/quality ratios alone prunes the
+  // パーフェクトメンド reset path and rewards CP-inefficient gains;
+  // instead estimate the CP still needed for the remaining progress and
+  // quality (rates include buff/restore costs amortized, calibrated
+  // against typical rotations), credit remaining durability / Inner
+  // Quiet / active buffs at their CP-equivalent value, and add the
+  // objective's step/time penalty. A mend therefore scores about the
+  // same before and after (CP spent ~= durability value regained), and
+  // an inefficient action scores worse than an efficient one.
+  const { params, neededQualityGain, options } = ctx;
+  const qualityObjective = options.objective === "quality";
+  const progressRemaining = Math.max(0, params.requiredProgress - s.progress);
+  const qualityRemaining = Math.max(0, neededQualityGain - s.quality);
+
+  // For 品質の余裕最大 the quality term is signed: surplus quality past
+  // the target is credited at the same rate, so the score estimates
+  // (CP spent - quality bought) and paths that convert CP / durability
+  // into extra quality stay in the beam instead of looking like waste.
+  const qualityCp =
+    ctx.qualityUnit > 0
+      ? (qualityObjective
+          ? neededQualityGain - s.quality
+          : qualityRemaining) /
+        (ctx.qualityUnit * 0.09)
+      : 0;
+  const progressCp =
+    ctx.progressUnit > 0 ? progressRemaining / (ctx.progressUnit * 0.15) : 0;
+
+  // Remaining durability is worth roughly what buying it back costs
+  // (パーフェクトメンド / マスターズメンド), capped at the durability
+  // the remaining work can actually use.
+  // For 品質の余裕最大 there is no fixed quality remainder: durability
+  // is usable as long as CP remains to spend on touches (roughly 0.35
+  // durability per CP across the touch / buff / mend mix), so cap the
+  // durability value by that instead of by the target remainder.
+  const durabilityNeeded = qualityObjective
+    ? Math.max(0, params.cp - s.cpTotal) * 0.35 +
+      (ctx.progressUnit > 0 ? progressRemaining / (ctx.progressUnit * 0.5) : 0)
+    : (ctx.qualityUnit > 0 ? qualityRemaining / (ctx.qualityUnit * 0.45) : 0) +
+      (ctx.progressUnit > 0 ? progressRemaining / (ctx.progressUnit * 0.5) : 0);
+  const durabilityValue =
+    Math.min(params.durabilityMax - s.cumulative, durabilityNeeded) * 1.4;
+
+  // Inner Quiet's future value, priced as the Byregot finisher it
+  // enables rather than a flat per-stack credit (the old inner*5, max
+  // 60, systematically undervalued stacking paths: their quality is
+  // still low precisely because the payoff is concentrated in the
+  // final ビエルゴの祝福, so they were pruned before firing it).
+  // A Byregot at Inner I has base efficiency (100 + 20I), scaled by
+  // the Inner multiplier (1 + 0.1I) and, in the usual finisher setup,
+  // by グレートストライド + イノベーション amplification (x2.5).
+  // Priced at the same rate as qualityCp (efficiency 100 of quality
+  // ~= 100/9 CP), minus an amplified plain touch (efficiency 250)
+  // as the no-Inner baseline, and discounted by 0.75 because the
+  // qualityCp rate already assumes some Inner accumulation in a
+  // typical rotation and the amplification buffs still have to be
+  // paid for. Capped at the value of the quality actually remaining,
+  // so surplus Inner near the target is not over-credited. This is
+  // convex in I (Inner 5 ~= 42, 7 ~= 64, 10 ~= 104, vs 25/35/60
+  // before), matching the quadratic growth of Byregot efficiency.
+  const byregotEff = (100 + s.inner * 20) * (1 + s.inner * 0.1);
+  // The finisher valuation is not capped by the remaining quality for
+  // 品質の余裕最大: Inner still converts into surplus quality past the
+  // target, so capping it there would prune stacking paths exactly
+  // where this objective wants them kept.
+  const innerValue =
+    s.inner <= 0 || (qualityRemaining <= 0 && !qualityObjective)
+      ? 0
+      : qualityObjective
+        ? ((byregotEff * 2.5 - 250) / 9) * 0.75
+        : Math.min(qualityCp, ((byregotEff * 2.5 - 250) / 9) * 0.75);
+
+  const b = s.buffs;
+  let buffValue = 0;
+  if (b.muscle > 0) buffValue += 20;
+  if (b.veneration > 0) buffValue += 12 + 2 * b.veneration;
+  // Quality buffs are worth more the more Inner is stacked (they
+  // amplify efficiency that is already scaled by (1 + 0.1 * Inner),
+  // and グレートストライド in front of a high-Inner Byregot doubles
+  // the finisher), and worth nothing once the quality target is met.
+  // The innerValue above already assumes the amplification will be
+  // set up, so these credits stay modest: they mainly reward having
+  // the setup already paid for and in place.
+  if (b.innovation > 0 && (qualityRemaining > 0 || qualityObjective)) {
+    buffValue += (10 + 3 * b.innovation) * (1 + 0.05 * s.inner);
+  }
+  if (b.greatStrides > 0 && (qualityRemaining > 0 || qualityObjective)) {
+    buffValue += 18 + 2 * s.inner;
+  }
+  if (b.manipulation > 0) buffValue += 6 + 4 * b.manipulation;
+  if (b.wasteNot > 0) buffValue += 8 + 3 * Math.min(b.wasteNot, 8);
+  if (b.trainedPerfection) buffValue += 15;
+  if (b.heartAndSoul) buffValue += 10;
+  if (b.finalAppraisal > 0) buffValue += 5;
+  // Guaranteed-success turns are worth roughly the CP 突貫作業 /
+  // ヘイスティ chain saves over ordinary actions; without this credit the
+  // コスモステディハンド turn itself (no progress/quality) is pruned
+  // before it can be exploited.
+  if (b.cosmicSteadyHand > 0) buffValue += 10 + 6 * b.cosmicSteadyHand;
+  if (b.expedience) buffValue += 8;
+
+  const estimatedRemainingSteps =
+    (ctx.qualityUnit > 0 ? qualityRemaining / (ctx.qualityUnit * 3.2) : 0) +
+    (ctx.progressUnit > 0 ? progressRemaining / (ctx.progressUnit * 3.5) : 0) +
+    (qualityRemaining > 0 && progressRemaining > 0 ? 4 : 1);
+  // 品質の余裕最大: steps only break ties, so the weight stays small;
+  // a larger one would trade real quality for fewer steps.
+  const aggressive = options.aggressiveSteps === true && !qualityObjective;
+  const stepWeight = qualityObjective ? 1 : aggressive ? 12 : 4;
+  const creditScale = aggressive ? 3 : 1;
+  const timePenalty = options.objective === "time" ? s.timeSeconds * 2 : 0;
+
+  const estimatedTotal =
+    s.cpTotal +
+    qualityCp +
+    progressCp -
+    creditScale * (durabilityValue + innerValue + buffValue) +
+    stepWeight * (s.depth + estimatedRemainingSteps) +
+    timePenalty;
+  return -estimatedTotal;
+}
+
+function signature(s: State): string {
+  const b = s.buffs;
+  const prev =
+    s.prevSkillName === "加工" ||
+    s.prevSkillName === "中級加工" ||
+    s.prevSkillName === "経過観察"
+      ? s.prevSkillName
+      : "";
+  return [
+    s.progress,
+    s.quality,
+    s.inner,
+    s.cumulative,
+    b.muscle,
+    b.veneration,
+    b.innovation,
+    b.greatStrides,
+    b.manipulation,
+    b.wasteNot,
+    b.trainedPerfection ? 1 : 0,
+    b.heartAndSoul ? 1 : 0,
+    b.finalAppraisal,
+    s.turnsPassed > 0 ? 1 : 0,
+    prev,
+    s.usedTrained ? 1 : 0,
+    s.usedQuickInno ? 1 : 0,
+    s.usedHeartSoul ? 1 : 0,
+    b.cosmicSteadyHand,
+    b.expedience ? 1 : 0,
+    s.usedCosmic ? 1 : 0,
+  ].join(",");
+}
+
+function bucketKey(ctx: Context, s: State): string {
+  // Coarse buckets on purpose: with fine buckets the number of buckets
+  // exceeds the beam width and selection degenerates to top-by-score,
+  // losing the progress/quality trade-off frontier. Coarse buckets
+  // (10x10 progress/quality, Inner band, cumulative band) keep a few
+  // states from every region of the trade-off.
+  const pBucket = Math.min(
+    9,
+    Math.floor(Math.min(1, s.progress / ctx.params.requiredProgress) * 10),
+  );
+  const qBucket =
+    ctx.neededQualityGain <= 0
+      ? 9
+      : Math.min(
+          9,
+          Math.floor(Math.min(1, s.quality / ctx.neededQualityGain) * 10),
+        );
+  const innerBand = s.inner >= 10 ? 4 : s.inner >= 8 ? 3 : s.inner >= 5 ? 2 : s.inner >= 1 ? 1 : 0;
+  const cumBucket = Math.min(3, Math.floor(s.cumulative / 20));
+  return `${pBucket}|${qBucket}|${innerBand}|${cumBucket}`;
+}
+
+function reconstruct(s: State): string[] {
+  const steps: string[] = [];
+  let cur: State | null = s;
+  while (cur && cur.skillName !== "") {
+    steps.push(cur.skillName);
+    cur = cur.parent;
+  }
+  return steps.reverse();
+}
+
+function betterSolution(
+  objective: SearchObjective,
+  a: State,
+  b: State | null,
+): boolean {
+  if (!b) return true;
+  if (objective === "quality") {
+    return (
+      a.quality > b.quality ||
+      (a.quality === b.quality &&
+        (a.depth < b.depth ||
+          (a.depth === b.depth && a.cpTotal < b.cpTotal)))
+    );
+  }
+  if (objective === "steps") {
+    return a.depth < b.depth || (a.depth === b.depth && a.cpTotal < b.cpTotal);
+  }
+  return (
+    a.timeSeconds < b.timeSeconds ||
+    (a.timeSeconds === b.timeSeconds && a.cpTotal < b.cpTotal)
+  );
+}
+
+export async function searchMacro(
+  params: MacroParams,
+  difficulty: DifficultyDef,
+  skills: SkillDef[],
+  options: SearchOptions,
+  onProgress?: (info: SearchRunProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SearchResult> {
+  const started = performance.now();
+  // The passes are independent core searches, so they run in
+  // parallel through the worker pool (sequentially when no worker is
+  // available): normal + deep （深掘りモード keeps the better of the
+  // two, since the wider beam alone is not a superset of the normal
+  // beam and could return a worse solution), plus the aggressive
+  // second pass for 手数最小 (CP priced cheap relative to steps and
+  // setup credits; the better of standard/aggressive wins, so this
+  // never returns a worse macro than the standard scoring alone).
+  // The aggressive pass used to be capped at the standard pass's
+  // step count; uncapped it explores the same depths up to any
+  // solution it finds (手数最小 stops at the first solution depth),
+  // so an adopted aggressive result is identical, and a longer one
+  // is discarded by the merge either way.
+  const labelPrefix = options.progressLabel
+    ? `${options.progressLabel}：`
+    : "";
+  const pass = (
+    label: string,
+    passOptions: SearchOptions,
+  ): SearchTask => ({
+    kind: "macroCore",
+    label: `${labelPrefix}${label}`,
+    params,
+    difficulty,
+    skills,
+    options: passOptions,
+  });
+  const tasks: SearchTask[] = [
+    pass("通常評価", { ...options, deepSearch: false }),
+  ];
+  if (options.deepSearch) {
+    tasks.push(pass("深掘りモード", options));
+  }
+  const aggressiveIndex =
+    options.objective === "steps" &&
+    !options.aggressiveSteps &&
+    options.aggressiveSearch !== false
+      ? tasks.length
+      : -1;
+  if (aggressiveIndex >= 0) {
+    tasks.push(
+      pass("積極評価", {
+        ...options,
+        deepSearch: false,
+        aggressiveSteps: true,
+      }),
+    );
+  }
+  let workers = 1;
+  let detail: string | undefined;
+  const results = await runSearchTasks<SearchResult>(tasks, {
+    maxWorkers: options.maxParallelWorkers,
+    cancelled,
+    onProgress: (_i, prog) => {
+      detail = `${prog.depth}手目まで／候補${prog.beamSize.toLocaleString()}件`;
+    },
+    onAggregate: (a) => {
+      workers = a.workers;
+      onProgress?.({
+        label: options.progressLabel
+          ? `「${options.progressLabel}」を探索中`
+          : "自動構築中",
+        detail: a.workers > 1 ? undefined : detail,
+        completed: a.completed,
+        total: a.total,
+        workers: a.workers,
+        explored: a.explored,
+        activeTasks: a.activeTasks,
+      });
+    },
+  });
+  const normal = results[0] as SearchResult;
+  const deep = options.deepSearch ? (results[1] as SearchResult) : null;
+  let standard = normal;
+  if (deep) {
+    if (!deep.found) {
+      standard = normal;
+    } else if (!normal.found) {
+      standard = deep;
+    } else {
+      const deepBetter =
+        options.objective === "quality"
+          ? deep.totalQuality > normal.totalQuality ||
+            (deep.totalQuality === normal.totalQuality &&
+              deep.steps.length <= normal.steps.length)
+          : options.objective === "time"
+            ? deep.timeSeconds < normal.timeSeconds ||
+              (deep.timeSeconds === normal.timeSeconds &&
+                deep.totalCp <= normal.totalCp)
+            : deep.steps.length < normal.steps.length ||
+              (deep.steps.length === normal.steps.length &&
+                deep.totalCp <= normal.totalCp);
+      standard = deepBetter ? deep : normal;
+    }
+  }
+  let adopted = standard;
+  if (aggressiveIndex >= 0) {
+    const aggressive = results[aggressiveIndex] as SearchResult;
+    if (aggressive.found && !standard.found) {
+      adopted = aggressive;
+    } else if (aggressive.found && standard.found) {
+      const aggressiveBetter =
+        aggressive.steps.length < standard.steps.length ||
+        (aggressive.steps.length === standard.steps.length &&
+          aggressive.totalCp < standard.totalCp);
+      if (aggressiveBetter) adopted = aggressive;
+    }
+  }
+  return {
+    ...adopted,
+    explored: results.reduce((sum, r) => sum + r.explored, 0),
+    elapsedMs: performance.now() - started,
+    parallelWorkers: workers,
+  };
+}
+
+async function searchMacroCore(
+  params: MacroParams,
+  difficulty: DifficultyDef,
+  skills: SkillDef[],
+  options: SearchOptions,
+  onProgress?: (p: SearchProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SearchResult> {
+  const started = performance.now();
+  const durabilityMax = params.durabilityMax ?? 0;
+  const requiredProgress = params.requiredProgress ?? 0;
+  const requiredQuality = params.requiredQuality ?? 0;
+  const ctx: Context = {
+    params: {
+      cp: params.cp,
+      craftsmanship: params.craftsmanship,
+      control: params.control,
+      durabilityMax,
+      requiredProgress,
+      requiredQuality,
+      cosmicSteadyHandAllowed: options.allowCosmicSteadyHand,
+    },
+    progressUnit: Math.floor(
+      (params.craftsmanship / difficulty.progDiv + 2) * difficulty.progFactor,
+    ),
+    qualityUnit: Math.floor(
+      (35 + params.control / difficulty.qualDiv) * difficulty.qualFactor,
+    ),
+    neededQualityGain: Math.max(0, requiredQuality - options.initialQuality),
+    byName: new Map(skills.map((s) => [s.name, s])),
+    options,
+  };
+  const beamWidth = options.beamWidth ?? 10000;
+
+  const root: State = {
+    parent: null,
+    skillName: "",
+    depth: 0,
+    cpTotal: 0,
+    progress: 0,
+    quality: 0,
+    inner: 0,
+    cumulative: 0,
+    buffs: { ...EMPTY_BUFFS },
+    turnsPassed: 0,
+    prevSkillName: "",
+    usedTrained: false,
+    usedQuickInno: false,
+    usedHeartSoul: false,
+    usedCosmic: false,
+    timeSeconds: 0,
+    score: 0,
+  };
+
+  let beam: State[] = [root];
+  let explored = 0;
+  let best: State | null = null;
+  let closest: State | null = null;
+  let closestScore = -Infinity;
+
+  for (let depth = 1; depth <= options.maxSteps; depth++) {
+    if (cancelled?.()) break;
+    const candidates = new Map<string, State>();
+    for (const state of beam) {
+      for (const action of candidateActions(ctx, state)) {
+        explored++;
+        const next = transition(ctx, state, action);
+        if (!next) continue;
+        if (
+          next.progress >= requiredProgress &&
+          (options.objective === "quality" ||
+            next.quality >= ctx.neededQualityGain)
+        ) {
+          if (betterSolution(options.objective, next, best)) best = next;
+          continue;
+        }
+        const key = signature(next);
+        const existing = candidates.get(key);
+        if (
+          !existing ||
+          next.cpTotal < existing.cpTotal ||
+          (next.cpTotal === existing.cpTotal && next.timeSeconds < existing.timeSeconds)
+        ) {
+          candidates.set(key, next);
+        }
+      }
+    }
+
+    const pool = [...candidates.values()].sort((a, b) => b.score - a.score);
+    for (const s of pool.slice(0, 50)) {
+      const closeness =
+        Math.min(1, s.progress / requiredProgress) +
+        (ctx.neededQualityGain <= 0
+          ? 1
+          : Math.min(1, s.quality / ctx.neededQualityGain));
+      if (closeness > closestScore) {
+        closestScore = closeness;
+        closest = s;
+      }
+    }
+
+    beam = selectBeam(pool, (s) => bucketKey(ctx, s), beamWidth, options.deepSearch);
+
+    onProgress?.({
+      depth,
+      beamSize: beam.length,
+      explored,
+      bestQualityRatio:
+        ctx.neededQualityGain <= 0
+          ? 1
+          : Math.max(0, ...beam.slice(0, 200).map((s) => s.quality)) /
+            ctx.neededQualityGain,
+      bestProgressRatio:
+        Math.max(0, ...beam.slice(0, 200).map((s) => s.progress)) /
+        requiredProgress,
+    });
+
+    // For 手数最小, the first depth with a solution is the fewest steps
+    // this search can reach, so stop there.
+    if (best && options.objective === "steps") break;
+    // For 実行時間最小, extra depths can still find a better objective
+    // value, but exploring to the depth cap costs seconds for marginal
+    // gains; this search is heuristic and does not guarantee optimality.
+    // The margin is +8, not +4: with the stronger Inner/Byregot
+    // valuation a short finisher pattern is found earlier, and a +4
+    // margin then cut the search off before longer patterns could
+    // surface.
+    if (best && options.objective === "time" && depth >= best.depth + 8) {
+      break;
+    }
+    // 品質の余裕最大 has no early exit: quality keeps growing with
+    // depth until CP / durability run out, and the best-so-far depth
+    // keeps moving, so a fixed margin would cut off the very tail
+    // where the surplus is earned. It runs to maxSteps (or an empty
+    // beam); the caller sets maxSteps (UI default 30).
+    if (beam.length === 0) break;
+    // Yield so the UI can paint progress / accept cancellation.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  const elapsedMs = performance.now() - started;
+  if (!best) {
+    return {
+      objective: options.objective,
+      found: false,
+      steps: [],
+      totalCp: 0,
+      totalProgress: 0,
+      totalQuality: 0,
+      timeSeconds: 0,
+      explored,
+      elapsedMs,
+      closest: closest
+        ? {
+            progress: closest.progress,
+            quality: closest.quality,
+            steps: closest.depth,
+          }
+        : null,
+    };
+  }
+  const improved = improveSolution(
+    { ...params, cosmicSteadyHandAllowed: options.allowCosmicSteadyHand },
+    difficulty,
+    skills,
+    reconstruct(best),
+    options,
+  );
+  return {
+    objective: options.objective,
+    found: true,
+    steps: improved.steps,
+    totalCp: improved.totalCp,
+    totalProgress: improved.totalProgress,
+    totalQuality: improved.totalQuality,
+    timeSeconds: improved.timeSeconds,
+    explored,
+    elapsedMs,
+    closest: null,
+  };
+}
+
+/**
+ * Local improvement of a found sequence: greedily remove steps and try
+ * single-step replacements, accepting only changes that keep the macro
+ * valid under simulate() (completes, quality target met, CP within the
+ * limit, no durability failure, no usage-condition warnings) and improve
+ * the objective. Cheap (a few hundred simulations) and often trims a
+ * step or some CP the beam search left in.
+ */
+function improveSolution(
+  params: MacroParams,
+  difficulty: DifficultyDef,
+  skills: SkillDef[],
+  initialSteps: string[],
+  options: SearchOptions,
+): { steps: string[]; totalCp: number; totalProgress: number; totalQuality: number; timeSeconds: number } {
+  const byName = new Map(skills.map((sk) => [sk.name, sk]));
+  const evaluate = (steps: string[]) => {
+    const sim = simulate(params, difficulty, skills, steps, {
+      skipRequiredDurability: true,
+    });
+    const timeSeconds = steps.reduce((sum, name) => {
+      const sk = byName.get(name);
+      return sum + (sk ? waitSeconds(sk) : 2);
+    }, 0);
+    const valid =
+      // Completion must be the final step: simulate() keeps counting
+      // quality after an early completion, which 品質の余裕最大 would
+      // otherwise exploit with post-completion touches that cannot
+      // happen in game.
+      sim.completeStep === steps.length &&
+      sim.failStep === null &&
+      sim.totalCp <= params.cp &&
+      // 品質の余裕最大 accepts completing below the quality target
+      // (its objective value below still only accepts changes that
+      // raise quality, or keep it in fewer steps).
+      (options.objective === "quality" ||
+        sim.totalQuality + options.initialQuality >=
+          (params.requiredQuality ?? 0)) &&
+      sim.steps.every((st) => st.warnings.length === 0);
+    const objectiveValue =
+      options.objective === "quality"
+        ? -sim.totalQuality * 100 + steps.length
+        : options.objective === "steps"
+          ? steps.length * 10000 + sim.totalCp
+          : timeSeconds * 10000 + sim.totalCp;
+    return { sim, timeSeconds, valid, objectiveValue };
+  };
+
+  let steps = [...initialSteps];
+  let current = evaluate(steps);
+  const replacements = skills
+    .map((sk) => sk.name)
+    .filter(
+      (name) =>
+        !EXCLUDED.has(name) &&
+        (options.allowMeister || !MEISTER.has(name)) &&
+        (options.allowCosmicSteadyHand ||
+          (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
+    );
+
+  for (let pass = 0; pass < 4; pass++) {
+    let improved = false;
+    // Removal.
+    for (let i = 0; i < steps.length; i++) {
+      const trial = steps.filter((_, j) => j !== i);
+      const ev = evaluate(trial);
+      if (ev.valid && ev.objectiveValue < current.objectiveValue) {
+        steps = trial;
+        current = ev;
+        improved = true;
+        i--;
+      }
+    }
+    // Replacement.
+    for (let i = 0; i < steps.length; i++) {
+      for (const name of replacements) {
+        if (name === steps[i]) continue;
+        const trial = [...steps];
+        trial[i] = name;
+        const ev = evaluate(trial);
+        if (ev.valid && ev.objectiveValue < current.objectiveValue) {
+          steps = trial;
+          current = ev;
+          improved = true;
+        }
+      }
+    }
+    if (!improved) break;
+  }
+
+  return {
+    steps,
+    totalCp: current.sim.totalCp,
+    totalProgress: current.sim.totalProgress,
+    totalQuality: current.sim.totalQuality,
+    timeSeconds: current.timeSeconds,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 複数レシピ共用マクロの自動構築 (shared macro for multiple recipes).
+//
+// One macro that completes every recipe in a set, by default at the same
+// final step. The state carries per-recipe progress and quality, because
+// each recipe has its own difficulty (progress/quality units), required
+// progress / quality, initial quality and durability maximum. The
+// constraints that make this different from the single-recipe search:
+// - Quality may overshoot freely; the binding recipe is the one needing
+//   the most quality efficiency (needed gain / quality unit). No recipe
+//   may complete before every recipe's quality target is met: completion
+//   during the quality phase is always a dead end.
+// - Progress is a window: by default no recipe may complete before the
+//   final step, and the final step must complete every recipe at once.
+//   A large progress spread is bridged with 最終確認, whose cap
+//   (required progress - 1) applies per recipe, so repeated 最終確認 +
+//   progress cycles advance only the recipes that are still far from
+//   completion.
+// - Tail overrun (末尾はみ出し, opt-in via tailOverrunAllowed): once the
+//   quality phase is done, recipes may complete at different points of
+//   the final progress-action run. The lines after a recipe completes
+//   are wasted attempts for it (「現在の状態では使用できません」), allowed
+//   up to the configured count per recipe; after the first completion
+//   only progress actions may follow, and the final step must still
+//   complete at least one recipe. This widens the progress window by
+//   roughly one big progress action per allowed wasted line.
+// - Durability is bounded by the smallest durability maximum among the
+//   recipes still crafting (cumulative consumption is common to all of
+//   them); a recipe's completing step is exempt, and lines after its
+//   completion cost it nothing. 下地作業's halving is judged per recipe,
+//   since remaining durability differs.
+// - コスモステディハンド is all-or-nothing for the whole set: when the set
+//   allows it, every recipe is assumed to allow it; to mix recipes that
+//   do and do not allow it, the caller turns it off.
+// Objective is fewest steps (ties broken by CP), like the single-recipe
+// "steps" objective. Grouping (searchSharedMacro) first runs the
+// single-recipe search for every recipe: recipes that cannot be crafted
+// alone are excluded from subset attempts and reported as impossible.
+// The rest are covered greedily by one of two strategies (the caller
+// picks; the UI default is "mid", and "both" runs both and keeps the
+// better cover, sharing the subset cache so no combination is
+// searched twice):
+// - "legacy" （大規模優先； the saved-value name predates the label):
+//   full set, then largest subsets first
+//   (removing the most outlying recipes first), with the attempt budget
+//   split between large subsets and pairs, so pair attempts are always
+//   reached instead of the budget being spent on large subsets alone.
+//   On a 20-recipe set this still spends its large-subset budget on
+//   15-20 recipe combinations that essentially never share, and falls
+//   through to pairs without trying mid-size combinations (measured
+//   2026-12-13: 14 groups where a hand-built consolidation uses 6).
+// - "mid" （中規模優先， the UI default): subset size is capped at
+//   about half the registered recipes — min(10, ceil(n / 2) + 1), so
+//   5 of 7 recipes, 10 of 20 (the 10 cap keeps a single attempt's
+//   cost bounded on very large sets) — and combinations are ordered
+//   by compatibility — individual-macro step range, progress/quality
+//   efficiency spread, minimum durability — with the attempt budget
+//   allocated per size band (a few attempts each at the largest sizes
+//   down to 3, pairs separate), so combinations covering roughly
+//   half the set are actually tried before pairs instead of the
+//   budget going to near-full combinations that essentially never
+//   share. Extreme recipes (huge progress, tiny durability, ...)
+//   naturally end up alone or in small groups because every
+//   combination containing them scores badly. Neither strategy
+//   dominates: legacy wins when one macro can cover almost
+//   everything, mid wins on heterogeneous sets and is far cheaper
+//   than running both, so mid is the default and "both" remains an
+//   opt-in that runs legacy first, then mid reusing the cache, and
+//   adopts fewer groups (ties: smaller total step difference versus
+//   the individual macros). With at most 2 craftable recipes both
+//   strategies would only try the same pair, so "both" runs legacy
+//   alone there (its uncapped search also reports a rejected pair's
+//   breakdown under a step-difference limit); mid is likewise
+//   skipped when legacy already covers everything with one macro.
+//   The strategy choice is a saved UI preference.
+// With a step-difference limit (maxStepDiff), a found group is rejected
+// when any recipe's step difference versus its individual macro exceeds
+// the limit (maximum, not average: one recipe sticking out is enough),
+// and grouping falls through to smaller combinations — prioritising
+// combinations that drop the sticking-out recipe, since the remainder
+// often becomes a practical shared macro. Rejected groups are reported
+// with their per-recipe breakdown so the limit can be reconsidered.
+
+export interface SharedRecipeInput {
+  name: string;
+  difficulty: DifficultyDef;
+  durabilityMax: number;
+  requiredProgress: number;
+  requiredQuality: number;
+  initialQuality: number;
+}
+
+export interface SharedStats {
+  cp: number;
+  craftsmanship: number;
+  control: number;
+}
+
+export interface SharedSearchOptions {
+  allowMeister: boolean;
+  /** All-or-nothing for the whole set (see above). */
+  allowCosmicSteadyHand: boolean;
+  maxSteps: number;
+  beamWidth?: number;
+  /** 末尾はみ出し許容: how many wasted lines after its own completion a
+   *  recipe may have (0 = off, every recipe completes at the final
+   *  step). The UI offers 1, 2 or 3. */
+  tailOverrunAllowed?: number;
+  /** 深掘りモード: raise the per-bucket beam cap from 20 to 200 and
+   *  quadruple beam widths in the shared search and in the
+   *  single-recipe searches grouping runs first. Much slower when many
+   *  subset attempts are tried. */
+  deepSearch?: boolean;
+  /** 手数差の許容上限: maximum allowed step difference between a shared
+   *  macro and each recipe's individual macro （手数最小, same settings).
+   *  A found group is rejected when any recipe's difference exceeds
+   *  this (maximum criterion, not average), and grouping tries smaller
+   *  combinations instead. Null/undefined = no limit (previous
+   *  behaviour). 0 means sharing must not cost any recipe extra steps. */
+  maxStepDiff?: number | null;
+  /** 積極評価 toggle （軽量化オプション, UI default on): run the
+   *  aggressive second pass in every shared-set attempt and in the
+   *  single-recipe searches grouping runs first. False runs the
+   *  standard scoring only. Undefined = on. */
+  aggressiveSearch?: boolean;
+  /** Grouping strategy for searchSharedMacro: "mid" = 中規模優先
+   *  (size capped at about half the registered recipes, see
+   *  midGroupingSizeCap; compatibility-ordered combinations,
+   *  per-size-band attempt budgets), "legacy" = 大規模優先 (full set,
+   *  then largest subsets first), "both" = run both (sharing the
+   *  subset cache) and adopt fewer groups, ties broken by total step
+   *  difference; with at most 2 craftable recipes "both" runs legacy
+   *  alone, since both would only try the same pair. Undefined =
+   *  "mid". Ignored by the single-set search. */
+  groupingStrategy?: GroupingStrategy;
+  /** Internal: aggressive steps scoring for the second pass of a
+   *  shared-set search (see the header comment). Not a UI option;
+   *  searchSharedSet sets it for its own second pass. */
+  aggressiveSteps?: boolean;
+  /** Parallel worker cap (see SearchOptions.maxParallelWorkers). */
+  maxParallelWorkers?: number;
+  /** Internal: label prefix for progress display (combination). */
+  progressLabel?: string;
+  /** Internal: aggregate progress sink for subset trials, set by
+   *  searchSharedMacro so the UI gets calm trial counts instead of
+   *  per-pass depth flicker. */
+  onAggregateProgress?: (a: {
+    explored: number;
+    activeTasks: SearchRunProgress["activeTasks"];
+    workers: number;
+  }) => void;
+}
+
+/** Grouping strategy for the shared-macro split proposal. The
+ *  "legacy" id is the saved value for 大規模優先. */
+export type GroupingStrategy = "mid" | "legacy" | "both";
+
+/** Largest combination the 中規模優先 cover tries first, for a set of
+ *  `recipeCount` registered recipes: about half the set, plus one so
+ *  small sets still try a meaningful group (3 recipes try all 3,
+ *  7 try up to 5), capped at 10 so one attempt stays bounded on very
+ *  large sets (20 recipes try up to 10, as before this cap became
+ *  proportional). A remainder at or below the cap is tried whole. */
+export function midGroupingSizeCap(recipeCount: number): number {
+  if (recipeCount <= 2) return Math.max(0, recipeCount);
+  return Math.min(10, Math.ceil(recipeCount / 2) + 1);
+}
+
+/** Per-recipe outcome of a step sequence, from simulate(). */
+export interface SharedRecipeAnalysis {
+  name: string;
+  progressUnit: number;
+  qualityUnit: number;
+  reachedProgress: number;
+  requiredProgress: number;
+  progressOver: number;
+  /** requiredProgress minus progress just before this recipe's
+   *  completing step: how much room the progress window had on the
+   *  tight side. */
+  headroomBeforeFinal: number;
+  /** Quality reached, initial quality included. */
+  reachedQuality: number;
+  requiredQuality: number;
+  qualityOver: number;
+  durabilityMax: number;
+  requiredDurability: number | null;
+  /** durabilityMax - requiredDurability (durability slack / waste). */
+  durabilitySlack: number | null;
+  completeStep: number | null;
+  /** Lines after this recipe's completion (空振り回数); 0 when it
+   *  completes at the final step, null when it never completes. */
+  wastedSteps: number | null;
+  failStep: number | null;
+  /** Usage-condition warnings up to and including the completing step.
+   *  Lines after completion are wasted attempts in game, so their
+   *  usage conditions do not count for this recipe. */
+  warnings: string[];
+}
+
+export interface SharedGroupResult {
+  /** Indices into the original recipe array. */
+  recipeIndices: number[];
+  found: boolean;
+  steps: string[];
+  totalCp: number;
+  timeSeconds: number;
+  /** Aligned with recipeIndices; empty when not found. */
+  analysis: SharedRecipeAnalysis[];
+  /** Closest state seen when not found, per recipe. */
+  closest: {
+    perRecipe: { progress: number; quality: number }[];
+    steps: number;
+  } | null;
+}
+
+/** A shared macro that was found but rejected by the step-difference
+ *  limit, kept for display: which combination, how long the found macro
+ *  was, and each recipe's difference versus its individual macro. */
+export interface SharedRejectedGroup {
+  /** Indices into the original recipe array. */
+  recipeIndices: number[];
+  /** Step count of the found (rejected) shared macro. */
+  sharedSteps: number;
+  totalCp: number;
+  /** The limit that was in force. */
+  limit: number;
+  /** Largest per-recipe step difference (the rejection reason). */
+  maxStepDiff: number;
+  /** Aligned with recipeIndices. */
+  perRecipe: {
+    recipeIndex: number;
+    /** Individual-macro step count; null when none was found. */
+    individualSteps: number | null;
+    /** sharedSteps - individualSteps; null when unknown. */
+    diff: number | null;
+    /** diff exceeds the limit. */
+    exceeds: boolean;
+  }[];
+}
+
+export interface SharedSearchOutcome {
+  groups: SharedGroupResult[];
+  /** Groups found but rejected by the step-difference limit, in the
+   *  order they were tried (largest combinations first). Empty when no
+   *  limit was set or nothing exceeded it. */
+  rejectedGroups: SharedRejectedGroup[];
+  /** The step-difference limit in force for this search, or null. */
+  maxStepDiff: number | null;
+  /** Per-recipe individual-macro step count, aligned with the input
+   *  recipe array: the singles-first search (手数最小, same stats /
+   *  Meister / cosmic / maxSteps / deep-search / aggressive settings
+   *  as the shared search), reused so the UI can show each recipe's
+   *  step difference
+   *  against its shared macro. Null when no individual macro was found
+   *  (or the search was cancelled before that recipe was tried). */
+  individualSteps: (number | null)[];
+  /** Which grouping strategy produced the adopted cover ("legacy" or
+   *  "mid"; with groupingStrategy "both" this is the winner). */
+  groupingStrategyUsed: "legacy" | "mid";
+  /** Per-strategy cover quality for the strategies actually run, in
+   *  run order: group count (impossible singles included) and total
+   *  step difference versus the individual macros over found groups.
+   *  Lets the UI show what the double execution compared. */
+  strategyComparison: {
+    strategy: "legacy" | "mid";
+    groupCount: number;
+    stepDiffTotal: number;
+  }[];
+  /** One group covering every recipe. */
+  fullSetCovered: boolean;
+  /** Every recipe covered by some group. */
+  allCovered: boolean;
+  explored: number;
+  elapsedMs: number;
+  /** Workers used; 1 = sequential local execution. */
+  parallelWorkers: number;
+}
+
+interface SharedRecipeCtx {
+  input: SharedRecipeInput;
+  progressUnit: number;
+  qualityUnit: number;
+  neededQualityGain: number;
+}
+
+interface SharedContext {
+  stats: SharedStats;
+  recipes: SharedRecipeCtx[];
+  minDurability: number;
+  /** Clamped tail-overrun allowance (0 = off). */
+  tailOverrun: number;
+  byName: Map<string, SkillDef>;
+  options: SharedSearchOptions;
+}
+
+interface SharedState {
+  parent: SharedState | null;
+  skillName: string;
+  depth: number;
+  cpTotal: number;
+  progress: number[];
+  quality: number[];
+  /** Step number at which each recipe completed (0 = still crafting).
+   *  Completed recipes freeze: later lines are wasted attempts for
+   *  them and change neither progress/quality nor durability. */
+  completedAt: number[];
+  inner: number;
+  cumulative: number;
+  buffs: BuffState;
+  turnsPassed: number;
+  prevSkillName: string;
+  usedTrained: boolean;
+  usedQuickInno: boolean;
+  usedHeartSoul: boolean;
+  usedCosmic: boolean;
+  timeSeconds: number;
+  score: number;
+}
+
+function sharedContext(
+  recipes: SharedRecipeInput[],
+  stats: SharedStats,
+  skills: SkillDef[],
+  options: SharedSearchOptions,
+): SharedContext {
+  return {
+    stats,
+    recipes: recipes.map((input) => ({
+      input,
+      progressUnit: Math.floor(
+        (stats.craftsmanship / input.difficulty.progDiv + 2) *
+          input.difficulty.progFactor,
+      ),
+      qualityUnit: Math.floor(
+        (35 + stats.control / input.difficulty.qualDiv) *
+          input.difficulty.qualFactor,
+      ),
+      neededQualityGain: Math.max(
+        0,
+        input.requiredQuality - input.initialQuality,
+      ),
+    })),
+    minDurability: Math.min(...recipes.map((r) => r.durabilityMax)),
+    tailOverrun: Math.max(
+      0,
+      Math.min(5, Math.trunc(options.tailOverrunAllowed ?? 0)),
+    ),
+    byName: new Map(skills.map((s) => [s.name, s])),
+    options,
+  };
+}
+
+/** Smallest durability maximum among recipes still crafting. Once the
+ *  smallest-durability recipe has completed (tail overrun), the lines
+ *  after its completion no longer bind it. */
+function sharedActiveMinDurability(
+  ctx: SharedContext,
+  s: SharedState,
+): number {
+  let min = Infinity;
+  ctx.recipes.forEach((r, i) => {
+    if ((s.completedAt[i] ?? 0) === 0) {
+      min = Math.min(min, r.input.durabilityMax);
+    }
+  });
+  return min === Infinity ? ctx.minDurability : min;
+}
+
+/** Remaining work in efficiency units, per the binding recipes. One
+ *  action advances every recipe at once, so the cost of the remaining
+ *  progress / quality is driven by the maximum efficiency still needed,
+ *  not the sum. remProgEffMin is the tight side of the progress window
+ *  (the recipe closest to completing early). */
+function sharedRemaining(ctx: SharedContext, s: SharedState) {
+  let remProgEffMax = 0;
+  let remProgEffMin = Infinity;
+  let remQualEffMax = 0;
+  ctx.recipes.forEach((r, i) => {
+    // Completed recipes (tail overrun) have no remaining work and must
+    // not drag the tight side of the window negative.
+    if ((s.completedAt[i] ?? 0) > 0) return;
+    const prog = s.progress[i] ?? 0;
+    const qual = s.quality[i] ?? 0;
+    const remProgEff =
+      r.progressUnit > 0
+        ? ((r.input.requiredProgress - prog) / r.progressUnit) * 100
+        : 0;
+    remProgEffMax = Math.max(remProgEffMax, remProgEff);
+    remProgEffMin = Math.min(remProgEffMin, remProgEff);
+    if (r.qualityUnit > 0) {
+      remQualEffMax = Math.max(
+        remQualEffMax,
+        (Math.max(0, r.neededQualityGain - qual) / r.qualityUnit) * 100,
+      );
+    }
+  });
+  return {
+    remProgEffMax,
+    remProgEffMin: remProgEffMin === Infinity ? 0 : remProgEffMin,
+    remQualEffMax,
+    qualityDone: remQualEffMax <= 0,
+  };
+}
+
+function sharedCandidateActions(ctx: SharedContext, s: SharedState): string[] {
+  const rem = sharedRemaining(ctx, s);
+  const activeMinDurability = sharedActiveMinDurability(ctx, s);
+  const durabilityRemaining = activeMinDurability - s.cumulative;
+  const out: string[] = [];
+  const add = (name: string) => {
+    if (ctx.byName.has(name)) out.push(name);
+  };
+  // Tail overrun: once a recipe has completed, only progress actions
+  // may follow (the 作業アクション連打 whose tail the completed recipe
+  // wastes). Buffs, mends and quality actions after the first
+  // completion are not part of the allowed shape.
+  if (s.completedAt.some((c) => c > 0)) {
+    add("作業");
+    add("模範作業");
+    if (s.buffs.wasteNot === 0) add("倹約作業");
+    add("下地作業");
+    add("精密作業");
+    if (s.buffs.heartAndSoul) add("集中作業");
+    if (s.buffs.cosmicSteadyHand > 0) add("突貫作業");
+    return filterSharedCandidates(ctx, out);
+  }
+  // Durability-restore thresholds scale with the smallest durability
+  // still crafting: with a durability-20 recipe cumulative consumption
+  // can never reach the single-recipe thresholds (35 / 25), yet a mend
+  // may be the only way through.
+  const perfectMendAt = Math.min(
+    35,
+    Math.max(10, activeMinDurability * 0.5),
+  );
+  const mastersMendAt = Math.min(
+    25,
+    Math.max(10, activeMinDurability * 0.4),
+  );
+  // 最終確認 is the tool that bridges a progress spread (and lets quality
+  // work continue when one recipe is about to complete), so it is offered
+  // much more liberally than in the single-recipe search: whenever some
+  // recipe is within one big progress action of completing and either
+  // quality remains or another recipe is still far behind.
+  const finalAppraisalUseful =
+    s.buffs.finalAppraisal === 0 &&
+    rem.remProgEffMin <= 600 &&
+    (!rem.qualityDone || rem.remProgEffMax - rem.remProgEffMin > 100);
+
+  if (s.turnsPassed === 0) {
+    add("確信");
+    if (!rem.qualityDone) add("真価");
+  }
+
+  if (rem.qualityDone) {
+    // Endgame: finishing progress for every recipe at once, plus the
+    // durability help a long 最終確認-bridging tail may need.
+    if (s.buffs.veneration === 0 && rem.remProgEffMax > 200) {
+      add("ヴェネレーション");
+    }
+    if (finalAppraisalUseful) add("最終確認");
+    if (!s.usedTrained && !s.buffs.trainedPerfection) add("匠の絶技");
+    if (
+      ctx.options.allowCosmicSteadyHand &&
+      !s.usedCosmic &&
+      s.buffs.cosmicSteadyHand === 0 &&
+      rem.remProgEffMax > 200
+    ) {
+      add("コスモステディハンド");
+    }
+    if (durabilityRemaining <= 30) {
+      if (s.buffs.manipulation === 0) add("マニピュレーション");
+      if (s.buffs.wasteNot === 0) {
+        add("倹約");
+        add("長期倹約");
+      }
+    }
+    if (s.cumulative >= perfectMendAt) add("パーフェクトメンド");
+    if (s.cumulative >= mastersMendAt && s.cumulative < 55) {
+      add("マスターズメンド");
+    }
+    add("作業");
+    add("模範作業");
+    if (s.buffs.wasteNot === 0) add("倹約作業");
+    add("下地作業");
+    add("精密作業");
+    if (s.buffs.heartAndSoul) add("集中作業");
+    if (s.buffs.cosmicSteadyHand > 0) add("突貫作業");
+    return filterSharedCandidates(ctx, out);
+  }
+
+  if (s.buffs.veneration === 0 && rem.remProgEffMax > 200) {
+    add("ヴェネレーション");
+  }
+  if (s.buffs.innovation === 0) add("イノベーション");
+  if (s.buffs.greatStrides === 0 && s.inner >= 5) add("グレートストライド");
+  if (s.buffs.manipulation === 0) add("マニピュレーション");
+  if (s.buffs.wasteNot === 0) {
+    add("倹約");
+    add("長期倹約");
+  }
+  if (!s.usedTrained && !s.buffs.trainedPerfection) add("匠の絶技");
+  if (
+    ctx.options.allowCosmicSteadyHand &&
+    !s.usedCosmic &&
+    s.buffs.cosmicSteadyHand === 0 &&
+    !s.buffs.expedience &&
+    (rem.remProgEffMax > 200 || rem.remQualEffMax > 150)
+  ) {
+    add("コスモステディハンド");
+  }
+  if (s.cumulative >= perfectMendAt) add("パーフェクトメンド");
+  if (s.cumulative >= mastersMendAt && s.cumulative < 55) {
+    add("マスターズメンド");
+  }
+  if (ctx.options.allowMeister) {
+    if (!s.usedQuickInno && s.buffs.innovation === 0) {
+      add("クイックイノベーション");
+    }
+    if (!s.usedHeartSoul && !s.buffs.heartAndSoul) add("一心不乱");
+  }
+  if (s.buffs.heartAndSoul) {
+    if (s.cpTotal >= 20) add("秘訣");
+    add("集中加工");
+    add("集中作業");
+  }
+  if (finalAppraisalUseful) add("最終確認");
+
+  // Progress actions. 作業 (efficiency 120, CP 0) is always a candidate
+  // here: fine progress control is how the window is threaded when the
+  // recipes' required progress values are close but not equal.
+  add("作業");
+  add("模範作業");
+  if (s.buffs.wasteNot === 0) add("倹約作業");
+  // 下地作業 halved for the smallest-durability recipe is rarely useful
+  // while quality work remains, unless 最終確認 caps that recipe anyway.
+  if (
+    durabilityRemaining >= 20 ||
+    s.buffs.trainedPerfection ||
+    s.buffs.finalAppraisal > 0
+  ) {
+    add("下地作業");
+  }
+  add("精密作業");
+  if (s.buffs.cosmicSteadyHand > 0) add("突貫作業");
+
+  // Quality actions (same restrictions as the single-recipe search).
+  add("加工");
+  if (s.prevSkillName === "加工") add("中級加工");
+  if (s.prevSkillName === "中級加工" || s.prevSkillName === "経過観察") {
+    add("上級加工");
+  }
+  if (s.buffs.wasteNot === 0) add("倹約加工");
+  if (durabilityRemaining >= 20 || s.buffs.trainedPerfection) {
+    add("下地加工");
+  }
+  if (s.prevSkillName === "加工") add("洗練加工");
+  if (s.inner >= 10) add("匠の神業");
+  if (s.inner >= 5) add("ビエルゴの祝福");
+  if (s.buffs.cosmicSteadyHand > 0) {
+    if (s.buffs.expedience) add("デアリングタッチ");
+    else add("ヘイスティタッチ");
+  }
+  return filterSharedCandidates(ctx, out);
+}
+
+function filterSharedCandidates(ctx: SharedContext, out: string[]): string[] {
+  return out.filter(
+    (name) =>
+      !EXCLUDED.has(name) &&
+      (ctx.options.allowMeister || !MEISTER.has(name)) &&
+      (ctx.options.allowCosmicSteadyHand ||
+        (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
+  );
+}
+
+/** One transition, mirroring calc.ts simulateCore per recipe. Null =
+ *  dead end (CP over, a recipe completes before every quality target is
+ *  met, a non-progress action after the first completion, more wasted
+ *  lines than the tail-overrun allowance, or durability failure on a
+ *  recipe still crafting). A state where every recipe has completed
+ *  with quality done is the solution; the caller detects it from the
+ *  returned progress/quality. */
+function sharedTransition(
+  ctx: SharedContext,
+  s: SharedState,
+  skillName: string,
+): SharedState | null {
+  const skill = ctx.byName.get(skillName);
+  if (!skill) return null;
+  const buffs = s.buffs;
+  const noTurn = NO_TURN.has(skillName);
+  // After the first completion (tail overrun) only progress actions may
+  // follow; candidate generation already restricts this, enforce here
+  // too so no path can sneak a buff/quality action into the tail.
+  if (s.completedAt.some((c) => c > 0) && skill.progressEff <= 0) {
+    return null;
+  }
+
+  let cpCost = skill.cp;
+  if (
+    (skillName === "中級加工" && s.prevSkillName === "加工") ||
+    (skillName === "上級加工" &&
+      (s.prevSkillName === "中級加工" || s.prevSkillName === "経過観察"))
+  ) {
+    cpCost = Math.min(cpCost, 18);
+  }
+  if (skillName === "秘訣") cpCost = -Math.min(20, s.cpTotal);
+  const cpTotal = s.cpTotal + cpCost;
+  if (cpTotal > ctx.stats.cp) return null;
+
+  const progBuff =
+    (buffs.muscle > 0 ? 1 : 0) + (buffs.veneration > 0 ? 0.5 : 0);
+  const qualBuff =
+    (buffs.greatStrides > 0 ? 1 : 0) + (buffs.innovation > 0 ? 0.5 : 0);
+  const baseQualityEff =
+    skillName === "ビエルゴの祝福" ? 100 + s.inner * 20 : skill.qualityEff;
+  const qualityEff = baseQualityEff * (1 + qualBuff) * (1 + s.inner * 0.1);
+  const consumesFinalAppraisal =
+    buffs.finalAppraisal > 0 && skill.progressEff > 0;
+
+  const progress: number[] = [];
+  const quality: number[] = [];
+  const completedAt = [...s.completedAt];
+  let anyCompletedHere = false;
+  let allCompleted = true;
+  let qualityAllDone = true;
+  ctx.recipes.forEach((r, i) => {
+    const progBefore = s.progress[i] ?? 0;
+    const qualBefore = s.quality[i] ?? 0;
+    if ((s.completedAt[i] ?? 0) > 0) {
+      // Already completed: this line is a wasted attempt for it.
+      progress.push(progBefore);
+      quality.push(qualBefore);
+      if (qualBefore < r.neededQualityGain) qualityAllDone = false;
+      return;
+    }
+    // 下地作業 halving is per recipe: remaining durability differs.
+    const groundworkHalved =
+      skillName === "下地作業" &&
+      skill.durability > 0 &&
+      r.input.durabilityMax - s.cumulative < skill.durability;
+    const progressEff =
+      skill.progressEff * (groundworkHalved ? 0.5 : 1) * (1 + progBuff);
+    let progressGain = Math.floor((r.progressUnit * progressEff) / 100);
+    // 最終確認 caps each recipe at its own required progress - 1.
+    if (
+      consumesFinalAppraisal &&
+      progBefore + progressGain >= r.input.requiredProgress
+    ) {
+      progressGain = Math.max(0, r.input.requiredProgress - 1 - progBefore);
+    }
+    const progAfter = progBefore + progressGain;
+    const qualAfter =
+      qualBefore + Math.floor((r.qualityUnit * qualityEff) / 100);
+    progress.push(progAfter);
+    quality.push(qualAfter);
+    const completedHere =
+      progressGain > 0 && progAfter >= r.input.requiredProgress;
+    if (completedHere) {
+      anyCompletedHere = true;
+      completedAt[i] = s.depth + 1;
+    } else {
+      allCompleted = false;
+    }
+    if (qualAfter < r.neededQualityGain) qualityAllDone = false;
+  });
+  // No recipe may complete before every quality target is met (the
+  // quality phase must finish first). With tail overrun off, completion
+  // is only acceptable as the final step for every recipe at once.
+  if (anyCompletedHere && !qualityAllDone) return null;
+  if (anyCompletedHere && !allCompleted && ctx.tailOverrun <= 0) {
+    return null;
+  }
+  // Wasted-line budget: the earliest completer wastes every later line.
+  // A non-solution state that has already spent the whole allowance can
+  // never finish within it, so prune it now.
+  const completionSteps = completedAt.filter((c) => c > 0);
+  if (completionSteps.length > 0) {
+    const wastedSoFar = s.depth + 1 - Math.min(...completionSteps);
+    if (allCompleted ? wastedSoFar > ctx.tailOverrun : wastedSoFar >= ctx.tailOverrun) {
+      return null;
+    }
+  }
+  const solution = allCompleted && qualityAllDone;
+
+  // Durability: cumulative consumption is common to the recipes still
+  // crafting. A recipe's completing step is exempt, and lines after
+  // its completion cost it nothing, so the failure check is per recipe
+  // (not simply against the set's smallest durability).
+  let durabilityCost = 0;
+  let cumulativeAfterCost = s.cumulative;
+  if (skill.fullRestore) {
+    cumulativeAfterCost = 0;
+    durabilityCost = -s.cumulative;
+  } else if (skill.durability < 0) {
+    cumulativeAfterCost = Math.max(0, s.cumulative + skill.durability);
+    durabilityCost = cumulativeAfterCost - s.cumulative;
+  } else {
+    durabilityCost = buffs.trainedPerfection
+      ? 0
+      : buffs.wasteNot > 0
+        ? skill.durability / 2
+        : skill.durability;
+    cumulativeAfterCost = s.cumulative + durabilityCost;
+  }
+  if (
+    durabilityCost > 0 &&
+    ctx.recipes.some(
+      (r, i) =>
+        (s.completedAt[i] ?? 0) === 0 &&
+        (completedAt[i] ?? 0) === 0 &&
+        cumulativeAfterCost >= r.input.durabilityMax,
+    )
+  ) {
+    return null;
+  }
+
+  let cumulative = cumulativeAfterCost;
+  if (!solution && !noTurn && buffs.manipulation > 0) {
+    cumulative = Math.max(0, cumulativeAfterCost - 5);
+  }
+
+  const innerGain =
+    skill.inner + (skillName === "洗練加工" && s.prevSkillName === "加工" ? 1 : 0);
+  const inner =
+    skillName === "ビエルゴの祝福" ? 0 : Math.min(10, s.inner + innerGain);
+
+  let nextBuffs: BuffState;
+  if (noTurn) {
+    nextBuffs = {
+      ...buffs,
+      innovation:
+        skillName === "クイックイノベーション"
+          ? buffs.innovation > 0
+            ? buffs.innovation
+            : 1
+          : buffs.innovation,
+      heartAndSoul: skillName === "一心不乱" ? true : buffs.heartAndSoul,
+      finalAppraisal: skillName === "最終確認" ? 5 : buffs.finalAppraisal,
+    };
+  } else {
+    nextBuffs = {
+      muscle:
+        skillName === "確信" ? 5 : skill.progressEff > 0 ? 0 : dec(buffs.muscle),
+      veneration: skillName === "ヴェネレーション" ? 4 : dec(buffs.veneration),
+      innovation: skillName === "イノベーション" ? 4 : dec(buffs.innovation),
+      greatStrides:
+        skillName === "グレートストライド"
+          ? 3
+          : skill.qualityEff > 0
+            ? 0
+            : dec(buffs.greatStrides),
+      manipulation:
+        skillName === "マニピュレーション" ? 8 : dec(buffs.manipulation),
+      wasteNot:
+        skillName === "倹約"
+          ? 4
+          : skillName === "長期倹約"
+            ? 8
+            : dec(buffs.wasteNot),
+      trainedPerfection:
+        skillName === "匠の絶技"
+          ? true
+          : skill.durability > 0
+            ? false
+            : buffs.trainedPerfection,
+      heartAndSoul: GOOD_ONLY.has(skillName) ? false : buffs.heartAndSoul,
+      finalAppraisal: consumesFinalAppraisal ? 0 : dec(buffs.finalAppraisal),
+      cosmicSteadyHand:
+        skillName === "コスモステディハンド" ? 3 : dec(buffs.cosmicSteadyHand),
+      expedience:
+        skillName === "ヘイスティタッチ" && buffs.cosmicSteadyHand > 0,
+    };
+  }
+
+  const next: SharedState = {
+    parent: s,
+    skillName,
+    depth: s.depth + 1,
+    cpTotal,
+    progress,
+    quality,
+    completedAt,
+    inner,
+    cumulative,
+    buffs: nextBuffs,
+    turnsPassed: s.turnsPassed + (noTurn ? 0 : 1),
+    prevSkillName: skillName,
+    usedTrained: s.usedTrained || skillName === "匠の絶技",
+    usedQuickInno: s.usedQuickInno || skillName === "クイックイノベーション",
+    usedHeartSoul: s.usedHeartSoul || skillName === "一心不乱",
+    usedCosmic: s.usedCosmic || skillName === "コスモステディハンド",
+    timeSeconds: s.timeSeconds + waitSeconds(skill),
+    score: 0,
+  };
+  next.score = sharedScore(ctx, next);
+  return next;
+}
+
+function sharedScore(ctx: SharedContext, s: SharedState): number {
+  // Same estimated-remaining-cost model as the single-recipe score, with
+  // the remaining progress / quality taken in efficiency units from the
+  // binding recipe (qualityCp = remQualEff / 9 and progressCp =
+  // remProgEff / 15 are the single-recipe rates rewritten: remaining /
+  // (unit * 0.09) with remaining / unit = efficiency / 100).
+  const rem = sharedRemaining(ctx, s);
+  const qualityCp = rem.remQualEffMax / 9;
+  const progressCp = rem.remProgEffMax / 15;
+  const durabilityNeeded = rem.remQualEffMax / 45 + rem.remProgEffMax / 50;
+  const durabilityValue =
+    Math.min(
+      sharedActiveMinDurability(ctx, s) - s.cumulative,
+      durabilityNeeded,
+    ) * 1.4;
+
+  const byregotEff = (100 + s.inner * 20) * (1 + s.inner * 0.1);
+  const innerValue =
+    s.inner <= 0 || rem.remQualEffMax <= 0
+      ? 0
+      : Math.min(qualityCp, ((byregotEff * 2.5 - 250) / 9) * 0.75);
+
+  const b = s.buffs;
+  let buffValue = 0;
+  if (b.muscle > 0) buffValue += 20;
+  if (b.veneration > 0) buffValue += 12 + 2 * b.veneration;
+  if (b.innovation > 0 && rem.remQualEffMax > 0) {
+    buffValue += (10 + 3 * b.innovation) * (1 + 0.05 * s.inner);
+  }
+  if (b.greatStrides > 0 && rem.remQualEffMax > 0) {
+    buffValue += 18 + 2 * s.inner;
+  }
+  if (b.manipulation > 0) buffValue += 6 + 4 * b.manipulation;
+  if (b.wasteNot > 0) buffValue += 8 + 3 * Math.min(b.wasteNot, 8);
+  if (b.trainedPerfection) buffValue += 15;
+  if (b.heartAndSoul) buffValue += 10;
+  if (b.finalAppraisal > 0) buffValue += 5;
+  if (b.cosmicSteadyHand > 0) buffValue += 10 + 6 * b.cosmicSteadyHand;
+  if (b.expedience) buffValue += 8;
+
+  // A progress spread beyond one big final action (efficiency ~540 with
+  // ヴェネレーション) needs 最終確認 cycles: 2 steps per ~540 efficiency
+  // of extra spread. Pricing that in keeps the beam from treating a
+  // state that rushed the small recipe as equally good. Each allowed
+  // wasted tail line widens the window by roughly one unbuffed
+  // 下地作業 (efficiency 360), since the small recipe may complete that
+  // many progress actions before the largest one.
+  const spreadWindow = 540 + ctx.tailOverrun * 360;
+  const spreadSteps =
+    Math.max(0, rem.remProgEffMax - rem.remProgEffMin - spreadWindow) / 270;
+  const estimatedRemainingSteps =
+    rem.remQualEffMax / 320 +
+    rem.remProgEffMax / 350 +
+    spreadSteps +
+    (rem.remQualEffMax > 0 && rem.remProgEffMax > 0 ? 4 : 1);
+
+  const aggressive = ctx.options.aggressiveSteps === true;
+  const stepWeight = aggressive ? 12 : 4;
+  const creditScale = aggressive ? 3 : 1;
+  const estimatedTotal =
+    s.cpTotal +
+    qualityCp +
+    progressCp -
+    creditScale * (durabilityValue + innerValue + buffValue) +
+    stepWeight * (s.depth + estimatedRemainingSteps);
+  return -estimatedTotal;
+}
+
+function sharedSignature(s: SharedState): string {
+  const b = s.buffs;
+  const prev =
+    s.prevSkillName === "加工" ||
+    s.prevSkillName === "中級加工" ||
+    s.prevSkillName === "経過観察"
+      ? s.prevSkillName
+      : "";
+  return [
+    s.progress.join("."),
+    s.quality.join("."),
+    s.completedAt.join("."),
+    s.inner,
+    s.cumulative,
+    b.muscle,
+    b.veneration,
+    b.innovation,
+    b.greatStrides,
+    b.manipulation,
+    b.wasteNot,
+    b.trainedPerfection ? 1 : 0,
+    b.heartAndSoul ? 1 : 0,
+    b.finalAppraisal,
+    s.turnsPassed > 0 ? 1 : 0,
+    prev,
+    s.usedTrained ? 1 : 0,
+    s.usedQuickInno ? 1 : 0,
+    s.usedHeartSoul ? 1 : 0,
+    b.cosmicSteadyHand,
+    b.expedience ? 1 : 0,
+    s.usedCosmic ? 1 : 0,
+  ].join(",");
+}
+
+function sharedBucketKey(ctx: SharedContext, s: SharedState): string {
+  // Worst-recipe ratios (the binding side) plus the progress spread, so
+  // states that are balanced across recipes and states that rushed one
+  // recipe both survive.
+  let minProgRatio = 1;
+  let maxProgRatio = 0;
+  let minQualRatio = 1;
+  ctx.recipes.forEach((r, i) => {
+    const progRatio = Math.min(
+      1,
+      (s.progress[i] ?? 0) / r.input.requiredProgress,
+    );
+    minProgRatio = Math.min(minProgRatio, progRatio);
+    maxProgRatio = Math.max(maxProgRatio, progRatio);
+    if (r.neededQualityGain > 0) {
+      minQualRatio = Math.min(
+        minQualRatio,
+        Math.min(1, (s.quality[i] ?? 0) / r.neededQualityGain),
+      );
+    }
+  });
+  const pBucket = Math.min(9, Math.floor(minProgRatio * 10));
+  const qBucket = Math.min(9, Math.floor(minQualRatio * 10));
+  const spreadBucket = Math.min(
+    3,
+    Math.floor((maxProgRatio - minProgRatio) * 4),
+  );
+  const innerBand =
+    s.inner >= 10 ? 4 : s.inner >= 8 ? 3 : s.inner >= 5 ? 2 : s.inner >= 1 ? 1 : 0;
+  const cumBucket = Math.min(3, Math.floor(s.cumulative / 20));
+  // Tail-overrun states (some recipes already completed) compete with
+  // states that held every recipe back; keep both kinds alive.
+  const doneBucket = Math.min(3, s.completedAt.filter((c) => c > 0).length);
+  return `${pBucket}|${qBucket}|${spreadBucket}|${innerBand}|${cumBucket}|${doneBucket}`;
+}
+
+function sharedReconstruct(s: SharedState): string[] {
+  const steps: string[] = [];
+  let cur: SharedState | null = s;
+  while (cur && cur.skillName !== "") {
+    steps.push(cur.skillName);
+    cur = cur.parent;
+  }
+  return steps.reverse();
+}
+
+function sharedIsSolution(ctx: SharedContext, s: SharedState): boolean {
+  return ctx.recipes.every(
+    (r, i) =>
+      (s.progress[i] ?? 0) >= r.input.requiredProgress &&
+      (s.quality[i] ?? 0) >= r.neededQualityGain,
+  );
+}
+
+/** Verify a step sequence against every recipe with simulate() and
+ *  collect the per-recipe figures the UI shows (reached values at the
+ *  completing step, quality overshoot, durability slack, progress
+ *  headroom before completion, completion step and wasted lines).
+ *  simulate() keeps counting after completion, so reached progress /
+ *  quality are read at the completing step, not from the totals, and
+ *  warnings after completion (wasted attempts in game) are dropped. */
+export function analyzeShared(
+  steps: string[],
+  recipes: SharedRecipeInput[],
+  stats: SharedStats,
+  skills: SkillDef[],
+  allowCosmicSteadyHand: boolean,
+): SharedRecipeAnalysis[] {
+  return recipes.map((r) => {
+    const sim = simulate(
+      {
+        cp: stats.cp,
+        craftsmanship: stats.craftsmanship,
+        control: stats.control,
+        durabilityMax: r.durabilityMax,
+        requiredProgress: r.requiredProgress,
+        requiredQuality: r.requiredQuality,
+        cosmicSteadyHandAllowed: allowCosmicSteadyHand,
+      },
+      r.difficulty,
+      skills,
+      steps,
+    );
+    const completing =
+      sim.completeStep === null
+        ? undefined
+        : sim.steps.find((st) => st.index === (sim.completeStep ?? 0) - 1);
+    const last = sim.steps[sim.steps.length - 1];
+    const reachedProgress = completing
+      ? completing.progressTotal
+      : sim.totalProgress;
+    const reachedQualityGain = completing
+      ? completing.qualityTotal
+      : sim.totalQuality;
+    const progressBeforeCompleting = completing
+      ? completing.progressTotal - completing.progressGain
+      : last
+        ? last.progressTotal - last.progressGain
+        : 0;
+    return {
+      name: r.name,
+      progressUnit: sim.progressUnit,
+      qualityUnit: sim.qualityUnit,
+      reachedProgress,
+      requiredProgress: r.requiredProgress,
+      progressOver: reachedProgress - r.requiredProgress,
+      headroomBeforeFinal: r.requiredProgress - progressBeforeCompleting,
+      reachedQuality: reachedQualityGain + r.initialQuality,
+      requiredQuality: r.requiredQuality,
+      qualityOver:
+        reachedQualityGain + r.initialQuality - r.requiredQuality,
+      durabilityMax: r.durabilityMax,
+      requiredDurability: sim.requiredDurability,
+      durabilitySlack:
+        sim.requiredDurability === null
+          ? null
+          : r.durabilityMax - sim.requiredDurability,
+      completeStep: sim.completeStep,
+      wastedSteps:
+        sim.completeStep === null ? null : steps.length - sim.completeStep,
+      failStep: sim.failStep,
+      warnings: sim.steps
+        .filter(
+          (st) =>
+            sim.completeStep === null || st.index < sim.completeStep,
+        )
+        .flatMap((st) => st.warnings),
+    };
+  });
+}
+
+/** A shared sequence is valid when every recipe completes (the last
+ *  completion exactly at the final step, so no line is wasted for
+ *  everyone), each recipe's wasted lines fit the tail-overrun
+ *  allowance, everything after the first completion is a progress
+ *  action, and no recipe fails, misses quality, or warns up to its
+ *  completing step. With allowance 0 this is the old rule: every
+ *  recipe completes at the final step. */
+function sharedAnalysisValid(
+  analysis: SharedRecipeAnalysis[],
+  steps: string[],
+  tailOverrunAllowed: number,
+  skills: SkillDef[],
+): boolean {
+  if (analysis.length === 0 || steps.length === 0) return false;
+  const completeSteps = analysis.map((a) => a.completeStep);
+  if (completeSteps.some((c) => c === null)) return false;
+  const numericSteps = completeSteps.filter(
+    (c): c is number => c !== null,
+  );
+  if (Math.max(...numericSteps) !== steps.length) return false;
+  const earliest = Math.min(...numericSteps);
+  if (steps.length - earliest > tailOverrunAllowed) return false;
+  const byName = new Map(skills.map((sk) => [sk.name, sk]));
+  for (let i = earliest; i < steps.length; i++) {
+    const skill = byName.get(steps[i] ?? "");
+    if (!skill || skill.progressEff <= 0) return false;
+  }
+  return analysis.every(
+    (a) =>
+      a.failStep === null &&
+      a.qualityOver >= 0 &&
+      a.warnings.length === 0 &&
+      (a.wastedSteps ?? Infinity) <= tailOverrunAllowed,
+  );
+}
+
+/** Local improvement for a shared solution, mirroring improveSolution:
+ *  step removal / single-step replacement, valid only when every recipe
+ *  still completes within the tail-overrun allowance (the last
+ *  completion at the final step, progress actions only after the first
+ *  completion) with quality met and no warnings. */
+function improveSharedSolution(
+  recipes: SharedRecipeInput[],
+  stats: SharedStats,
+  skills: SkillDef[],
+  initialSteps: string[],
+  options: SharedSearchOptions,
+): { steps: string[]; totalCp: number; timeSeconds: number } {
+  const byName = new Map(skills.map((sk) => [sk.name, sk]));
+  const evaluate = (steps: string[]) => {
+    const analysis = analyzeShared(
+      steps,
+      recipes,
+      stats,
+      skills,
+      options.allowCosmicSteadyHand,
+    );
+    // CP is recipe-independent; read it from any single simulation.
+    const first = recipes[0];
+    const sim = first
+      ? simulate(
+          {
+            cp: stats.cp,
+            craftsmanship: stats.craftsmanship,
+            control: stats.control,
+            durabilityMax: first.durabilityMax,
+            requiredProgress: first.requiredProgress,
+            requiredQuality: first.requiredQuality,
+            cosmicSteadyHandAllowed: options.allowCosmicSteadyHand,
+          },
+          first.difficulty,
+          skills,
+          steps,
+          { skipRequiredDurability: true },
+        )
+      : null;
+    const totalCp = sim?.totalCp ?? 0;
+    const timeSeconds = steps.reduce((sum, name) => {
+      const sk = byName.get(name);
+      return sum + (sk ? waitSeconds(sk) : 2);
+    }, 0);
+    const valid =
+      sharedAnalysisValid(
+        analysis,
+        steps,
+        Math.max(0, Math.min(5, Math.trunc(options.tailOverrunAllowed ?? 0))),
+        skills,
+      ) && totalCp <= stats.cp;
+    return { valid, totalCp, timeSeconds, value: steps.length * 10000 + totalCp };
+  };
+
+  let steps = [...initialSteps];
+  let current = evaluate(steps);
+  const replacements = skills
+    .map((sk) => sk.name)
+    .filter(
+      (name) =>
+        !EXCLUDED.has(name) &&
+        (options.allowMeister || !MEISTER.has(name)) &&
+        (options.allowCosmicSteadyHand ||
+          (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
+    );
+  for (let pass = 0; pass < 4; pass++) {
+    let improved = false;
+    for (let i = 0; i < steps.length; i++) {
+      const trial = steps.filter((_, j) => j !== i);
+      const ev = evaluate(trial);
+      if (ev.valid && ev.value < current.value) {
+        steps = trial;
+        current = ev;
+        improved = true;
+        i--;
+      }
+    }
+    for (let i = 0; i < steps.length; i++) {
+      for (const name of replacements) {
+        if (name === steps[i]) continue;
+        const trial = [...steps];
+        trial[i] = name;
+        const ev = evaluate(trial);
+        if (ev.valid && ev.value < current.value) {
+          steps = trial;
+          current = ev;
+          improved = true;
+        }
+      }
+    }
+    if (!improved) break;
+  }
+  return { steps, totalCp: current.totalCp, timeSeconds: current.timeSeconds };
+}
+
+export interface SharedSetResult {
+  found: boolean;
+  steps: string[];
+  totalCp: number;
+  timeSeconds: number;
+  explored: number;
+  closest: SharedGroupResult["closest"];
+}
+
+/** Beam search for one exact set of recipes (fewest steps). The
+ *  normal / deep / aggressive passes are independent and run in
+ *  parallel through the worker pool, keeping the better result, for
+ *  the same reasons as in searchMacro. */
+async function searchSharedSet(
+  recipes: SharedRecipeInput[],
+  stats: SharedStats,
+  skills: SkillDef[],
+  options: SharedSearchOptions,
+  cancelled?: () => boolean,
+): Promise<SharedSetResult> {
+  const labelPrefix = options.progressLabel
+    ? `${options.progressLabel}：`
+    : "";
+  const pass = (
+    label: string,
+    passOptions: SharedSearchOptions,
+  ): SearchTask => ({
+    kind: "sharedSetCore",
+    label: `${labelPrefix}${label}`,
+    recipes,
+    stats,
+    skills,
+    options: { ...passOptions, onAggregateProgress: undefined },
+  });
+  const tasks: SearchTask[] = [
+    pass("通常評価", { ...options, deepSearch: false }),
+  ];
+  if (options.deepSearch) {
+    tasks.push(pass("深掘りモード", options));
+  }
+  const aggressiveIndex =
+    !options.aggressiveSteps && options.aggressiveSearch !== false
+      ? tasks.length
+      : -1;
+  if (aggressiveIndex >= 0) {
+    tasks.push(
+      pass("積極評価", {
+        ...options,
+        deepSearch: false,
+        aggressiveSteps: true,
+      }),
+    );
+  }
+  const results = await runSearchTasks<SharedSetResult>(tasks, {
+    maxWorkers: options.maxParallelWorkers,
+    cancelled,
+    onAggregate: (a) =>
+      options.onAggregateProgress?.({
+        explored: a.explored,
+        activeTasks: a.activeTasks,
+        workers: a.workers,
+      }),
+  });
+  const normal = results[0] as SharedSetResult;
+  const deep = options.deepSearch ? (results[1] as SharedSetResult) : null;
+  let standard = normal;
+  if (deep) {
+    if (!deep.found) {
+      standard = normal;
+    } else if (!normal.found) {
+      standard = deep;
+    } else {
+      const deepBetter =
+        deep.steps.length < normal.steps.length ||
+        (deep.steps.length === normal.steps.length &&
+          deep.totalCp <= normal.totalCp);
+      standard = deepBetter ? deep : normal;
+    }
+  }
+  let adopted = standard;
+  if (aggressiveIndex >= 0) {
+    const aggressive = results[aggressiveIndex] as SharedSetResult;
+    if (aggressive.found && !standard.found) {
+      adopted = aggressive;
+    } else if (aggressive.found && standard.found) {
+      const aggressiveBetter =
+        aggressive.steps.length < standard.steps.length ||
+        (aggressive.steps.length === standard.steps.length &&
+          aggressive.totalCp < standard.totalCp);
+      if (aggressiveBetter) adopted = aggressive;
+    }
+  }
+  return {
+    ...adopted,
+    explored: results.reduce((sum, r) => sum + r.explored, 0),
+  };
+}
+
+async function searchSharedSetCore(
+  recipes: SharedRecipeInput[],
+  stats: SharedStats,
+  skills: SkillDef[],
+  options: SharedSearchOptions,
+  onProgress?: (p: SearchProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SharedSetResult> {
+  const ctx = sharedContext(recipes, stats, skills, options);
+  const beamWidth = options.beamWidth ?? 10000;
+  const root: SharedState = {
+    parent: null,
+    skillName: "",
+    depth: 0,
+    cpTotal: 0,
+    progress: recipes.map(() => 0),
+    quality: recipes.map(() => 0),
+    completedAt: recipes.map(() => 0),
+    inner: 0,
+    cumulative: 0,
+    buffs: { ...EMPTY_BUFFS },
+    turnsPassed: 0,
+    prevSkillName: "",
+    usedTrained: false,
+    usedQuickInno: false,
+    usedHeartSoul: false,
+    usedCosmic: false,
+    timeSeconds: 0,
+    score: 0,
+  };
+
+  let beam: SharedState[] = [root];
+  let explored = 0;
+  let best: SharedState | null = null;
+  let closest: SharedState | null = null;
+  let closestScore = -Infinity;
+
+  for (let depth = 1; depth <= options.maxSteps; depth++) {
+    if (cancelled?.()) break;
+    const candidates = new Map<string, SharedState>();
+    for (const state of beam) {
+      for (const action of sharedCandidateActions(ctx, state)) {
+        explored++;
+        const next = sharedTransition(ctx, state, action);
+        if (!next) continue;
+        if (sharedIsSolution(ctx, next)) {
+          if (
+            !best ||
+            next.depth < best.depth ||
+            (next.depth === best.depth && next.cpTotal < best.cpTotal)
+          ) {
+            best = next;
+          }
+          continue;
+        }
+        const key = sharedSignature(next);
+        const existing = candidates.get(key);
+        if (
+          !existing ||
+          next.cpTotal < existing.cpTotal ||
+          (next.cpTotal === existing.cpTotal &&
+            next.timeSeconds < existing.timeSeconds)
+        ) {
+          candidates.set(key, next);
+        }
+      }
+    }
+
+    const pool = [...candidates.values()].sort((a, b) => b.score - a.score);
+    for (const s of pool.slice(0, 50)) {
+      let closeness = 0;
+      ctx.recipes.forEach((r, i) => {
+        closeness +=
+          Math.min(1, (s.progress[i] ?? 0) / r.input.requiredProgress) +
+          (r.neededQualityGain <= 0
+            ? 1
+            : Math.min(1, (s.quality[i] ?? 0) / r.neededQualityGain));
+      });
+      closeness /= Math.max(1, ctx.recipes.length);
+      if (closeness > closestScore) {
+        closestScore = closeness;
+        closest = s;
+      }
+    }
+
+    beam = selectBeam(
+      pool,
+      (s) => sharedBucketKey(ctx, s),
+      beamWidth,
+      options.deepSearch,
+    );
+
+    onProgress?.({
+      depth,
+      beamSize: beam.length,
+      explored,
+      bestQualityRatio: Math.max(
+        0,
+        ...beam.slice(0, 200).map((s) => {
+          const ratios = ctx.recipes
+            .map((r, i) =>
+              r.neededQualityGain <= 0
+                ? 1
+                : (s.quality[i] ?? 0) / r.neededQualityGain,
+            )
+            .filter((x) => Number.isFinite(x));
+          return ratios.length > 0 ? Math.min(...ratios) : 1;
+        }),
+      ),
+      bestProgressRatio: Math.max(
+        0,
+        ...beam.slice(0, 200).map((s) =>
+          Math.min(
+            ...ctx.recipes.map(
+              (r, i) => (s.progress[i] ?? 0) / r.input.requiredProgress,
+            ),
+          ),
+        ),
+      ),
+    });
+
+    // Fewest steps: the first depth with a solution ends the search.
+    if (best) break;
+    if (beam.length === 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  if (!best) {
+    return {
+      found: false,
+      steps: [],
+      totalCp: 0,
+      timeSeconds: 0,
+      explored,
+      closest: closest
+        ? {
+            perRecipe: ctx.recipes.map((r, i) => ({
+              progress: closest?.progress[i] ?? 0,
+              quality:
+                (closest?.quality[i] ?? 0) + r.input.initialQuality,
+            })),
+            steps: closest.depth,
+          }
+        : null,
+    };
+  }
+  const improved = improveSharedSolution(
+    recipes,
+    stats,
+    skills,
+    sharedReconstruct(best),
+    options,
+  );
+  return {
+    found: true,
+    steps: improved.steps,
+    totalCp: improved.totalCp,
+    timeSeconds: improved.timeSeconds,
+    explored,
+    closest: null,
+  };
+}
+
+/** How outlying a recipe is within the set, for ordering subset attempts:
+ *  removing the most outlying recipes first finds a coverable subset
+ *  sooner (the odd one out is usually what breaks sharing). */
+function outlierScores(
+  recipes: SharedRecipeInput[],
+  stats: SharedStats,
+): number[] {
+  const ctx = sharedContext(recipes, stats, [], {
+    allowMeister: false,
+    allowCosmicSteadyHand: false,
+    maxSteps: 1,
+  });
+  const qualEff = ctx.recipes.map((r) =>
+    r.qualityUnit > 0 ? (r.neededQualityGain / r.qualityUnit) * 100 : 0,
+  );
+  const progEff = ctx.recipes.map((r) =>
+    r.progressUnit > 0
+      ? (r.input.requiredProgress / r.progressUnit) * 100
+      : 0,
+  );
+  const median = (xs: number[]) => {
+    const sorted = [...xs].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)] ?? 0;
+  };
+  const medQual = median(qualEff) || 1;
+  const medProg = median(progEff) || 1;
+  const medDur = median(recipes.map((r) => r.durabilityMax)) || 1;
+  return recipes.map((r, i) => {
+    return (
+      Math.abs((qualEff[i] ?? 0) - medQual) / medQual +
+      Math.abs((progEff[i] ?? 0) - medProg) / medProg +
+      Math.max(0, medDur - r.durabilityMax) / medDur
+    );
+  });
+}
+
+/** How compatible two recipes look for sharing (lower is better), used
+ *  to order pair attempts so the most promising pairs are tried within
+ *  the pair budget: progress-efficiency spread beyond the final-action
+ *  window (widened by the tail-overrun allowance) needs 最終確認 cycles,
+ *  quality-efficiency difference is wasted quality work, and a small
+ *  minimum durability binds the whole macro. */
+function pairCompatibility(
+  a: SharedRecipeInput,
+  b: SharedRecipeInput,
+  stats: SharedStats,
+  tailOverrun: number,
+): number {
+  const eff = (r: SharedRecipeInput) => {
+    const progressUnit = Math.floor(
+      (stats.craftsmanship / r.difficulty.progDiv + 2) *
+        r.difficulty.progFactor,
+    );
+    const qualityUnit = Math.floor(
+      (35 + stats.control / r.difficulty.qualDiv) * r.difficulty.qualFactor,
+    );
+    return {
+      progEff:
+        progressUnit > 0 ? (r.requiredProgress / progressUnit) * 100 : 0,
+      qualEff:
+        qualityUnit > 0
+          ? (Math.max(0, r.requiredQuality - r.initialQuality) /
+              qualityUnit) *
+            100
+          : 0,
+    };
+  };
+  const ea = eff(a);
+  const eb = eff(b);
+  const window = 540 + tailOverrun * 360;
+  const progSpread = Math.abs(ea.progEff - eb.progEff);
+  return (
+    Math.max(0, progSpread - window) / 270 +
+    Math.abs(ea.qualEff - eb.qualEff) / 400 +
+    Math.max(0, 60 - Math.min(a.durabilityMax, b.durabilityMax)) / 30 +
+    Math.abs(a.durabilityMax - b.durabilityMax) / 80
+  );
+}
+
+function combinations(indices: number[], size: number): number[][] {
+  if (size === 0) return [[]];
+  if (indices.length < size) return [];
+  const [head, ...rest] = indices;
+  if (head === undefined) return [];
+  return [
+    ...combinations(rest, size - 1).map((c) => [head, ...c]),
+    ...combinations(rest, size),
+  ];
+}
+
+/**
+ * Shared-macro search with grouping (split proposal).
+ *
+ * 1. Single-recipe search for every recipe first. A recipe that cannot
+ *    be crafted alone cannot be shared either, so it is excluded from
+ *    subset attempts and reported as impossible (with its closest
+ *    state); the single results are cached and reused whenever a recipe
+ *    ends up alone, so nothing is searched twice. Their step counts are
+ *    also returned as individualSteps, so the UI can show how many
+ *    extra steps sharing costs each recipe versus its own macro.
+ * 2. The remaining recipes are covered greedily by the selected
+ *    grouping strategy (options.groupingStrategy, default "mid"):
+ *    - "mid" （中規模優先）: subset size capped at about half the
+ *      registered recipes (midGroupingSizeCap: min(10, ceil(n/2)+1)),
+ *      combinations ordered by compatibility (individual-macro step
+ *      range, progress/quality efficiency spread, minimum
+ *      durability), with per-size-band attempt caps so combinations
+ *      covering roughly half the set are tried before pairs instead
+ *      of the budget being spent on near-full combinations that
+ *      essentially never share.
+ *    - "legacy" （大規模優先）: the full set, then largest subsets
+ *      first (removing the most outlying recipes first; pairs ordered
+ *      by compatibility), recursing on the remainder.
+ *    - "both": legacy first, then mid, sharing the subset cache (no
+ *      combination is searched twice) and adopting fewer groups, ties
+ *      broken by total step difference versus the individual macros.
+ *      Mid is skipped when legacy already covers everything with one
+ *      macro, since that cannot be beaten, and when at most 2
+ *      recipes are craftable, since both strategies would only try
+ *      the same pair.
+ * With maxStepDiff set, a found group whose largest per-recipe step
+ * difference (shared steps minus the singles-first individual steps)
+ * exceeds the limit is rejected — recorded in rejectedGroups with its
+ * breakdown — and cover falls through to smaller combinations as if it
+ * had not been found. Subset ordering then prioritises combinations
+ * that drop a recipe which exceeded the limit in a rejected superset
+ * (the sticking-out recipe is usually what makes sharing impractical;
+ * the remainder often shares within the limit). A rejected attempt
+ * still consumes attempt budget: it was searched.
+ * Each strategy gets its own attempt budget, split between large
+ * subsets (size >= 3) and pairs, with per-size caps as well, so large
+ * subsets can never spend the whole budget before pairs are tried (the
+ * old single budget of 12 was exhausted by 6- and 5-recipe subsets of
+ * a 7-recipe set and pairs were never attempted). Subset results are
+ * cached by index set across strategies.
+ * Every found group is verified per recipe with simulate() before it
+ * is reported; a group that fails verification is treated as not found.
+ * Parallelism (searchPool.ts): the singles run concurrently, each
+ * subset trial's normal/deep/aggressive passes run concurrently, and
+ * within one size tier up to `workers` combinations are tried
+ * speculatively at once. Adoption stays deterministic and equal to
+ * the sequential search: the first successful combination in tier
+ * order wins, attempt budgets/band caps are charged only for the
+ * attempts sequential execution would have made up to that success
+ * (speculative extras beyond it are cached for free and their
+ * rejected breakdowns are not reported), and rejected groups are
+ * recorded in sequential order. The two strategies in "both" still
+ * run one after the other, since they share the subset cache and
+ * the rejected-group reporting. With no worker available everything
+ * runs sequentially exactly as before.
+ */
+export async function searchSharedMacro(
+  recipes: SharedRecipeInput[],
+  stats: SharedStats,
+  skills: SkillDef[],
+  options: SharedSearchOptions,
+  onProgress?: (info: SearchRunProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SharedSearchOutcome> {
+  const started = performance.now();
+  const outliers = outlierScores(recipes, stats);
+  const tailOverrun = Math.max(
+    0,
+    Math.min(5, Math.trunc(options.tailOverrunAllowed ?? 0)),
+  );
+  const maxStepDiff =
+    options.maxStepDiff === null || options.maxStepDiff === undefined
+      ? null
+      : Math.max(0, Math.min(60, Math.trunc(options.maxStepDiff)));
+  const groupingStrategy = options.groupingStrategy ?? "mid";
+  const midSizeCap = midGroupingSizeCap(recipes.length);
+  const rejectedGroups: SharedRejectedGroup[] = [];
+  let explored = 0;
+  // Pairs keep the full beam width: they are the fallback that must
+  // actually find the shareable combination, and a narrower beam
+  // measurably misses shorter solutions (verification case: the
+  // 希少素材+隕鉄 pair is 26 steps at beam 10000, 27 at 6000).
+  const PAIR_BEAM_WIDTH = 10000;
+  const SUBSET_BEAM_WIDTH = 5000;
+  // Prefix for progress labels while a strategy runs in "both" mode, so
+  // a long double execution shows which pass is searching.
+  let labelPrefix = "";
+  // Aggregate progress state: a stable phase label plus completion
+  // counts, emitted on completions and at most twice a second.
+  // Per-trial depth updates only feed the explored total and the
+  // active-task labels, so parallel trials do not flicker the UI.
+  let workers = 1;
+  let phaseLabel = "自動構築中";
+  let phaseCompleted = 0;
+  let phaseTotal = 0;
+  let lastEmitAt = 0;
+  const inFlight = new Map<
+    string,
+    { explored: number; tasks: SearchRunProgress["activeTasks"] }
+  >();
+  const emitProgress = (force = false) => {
+    if (!onProgress) return;
+    const now = performance.now();
+    if (!force && now - lastEmitAt < 500) return;
+    lastEmitAt = now;
+    let inFlightExplored = 0;
+    const activeTasks: SearchRunProgress["activeTasks"] = [];
+    for (const entry of inFlight.values()) {
+      inFlightExplored += entry.explored;
+      activeTasks.push(...entry.tasks);
+    }
+    onProgress({
+      label: phaseLabel,
+      completed: phaseCompleted,
+      total: phaseTotal,
+      workers,
+      explored: explored + inFlightExplored,
+      activeTasks,
+    });
+  };
+  const updateInFlight = (
+    key: string,
+    exploredCount: number,
+    tasks: SearchRunProgress["activeTasks"],
+  ) => {
+    inFlight.set(key, { explored: exploredCount, tasks });
+    emitProgress();
+  };
+
+  const trySet = async (
+    indices: number[],
+    beamWidth: number,
+    maxStepsCap?: number,
+  ): Promise<SharedGroupResult | null> => {
+    const subset = indices.map((i) => recipes[i]).filter(
+      (r): r is SharedRecipeInput => r !== undefined,
+    );
+    const inFlightKey = `subset-${indices.join(",")}`;
+    const result = await searchSharedSet(
+      subset,
+      stats,
+      skills,
+      {
+        ...options,
+        beamWidth,
+        maxSteps:
+          maxStepsCap === undefined
+            ? options.maxSteps
+            : Math.min(options.maxSteps, maxStepsCap),
+        progressLabel: `${indices.length}件共用（${subset.map((r) => r.name).join("＋")}）`,
+        onAggregateProgress: (a) =>
+          updateInFlight(inFlightKey, a.explored, a.activeTasks),
+      },
+      cancelled,
+    );
+    inFlight.delete(inFlightKey);
+    explored += result.explored;
+    if (!result.found) return null;
+    const analysis = analyzeShared(
+      result.steps,
+      subset,
+      stats,
+      skills,
+      options.allowCosmicSteadyHand,
+    );
+    if (!sharedAnalysisValid(analysis, result.steps, tailOverrun, skills)) {
+      return null;
+    }
+    return {
+      recipeIndices: indices,
+      found: true,
+      steps: result.steps,
+      totalCp: result.totalCp,
+      timeSeconds: result.timeSeconds,
+      analysis,
+      closest: null,
+    };
+  };
+
+  const trySingle = async (index: number): Promise<SharedGroupResult> => {
+    const recipe = recipes[index];
+    if (!recipe) {
+      return {
+        recipeIndices: [index],
+        found: false,
+        steps: [],
+        totalCp: 0,
+        timeSeconds: 0,
+        analysis: [],
+        closest: null,
+      };
+    }
+    const result = await searchMacro(
+      {
+        cp: stats.cp,
+        craftsmanship: stats.craftsmanship,
+        control: stats.control,
+        durabilityMax: recipe.durabilityMax,
+        requiredProgress: recipe.requiredProgress,
+        requiredQuality: recipe.requiredQuality,
+        cosmicSteadyHandAllowed: options.allowCosmicSteadyHand,
+      },
+      recipe.difficulty,
+      skills,
+      {
+        objective: "steps",
+        allowMeister: options.allowMeister,
+        allowCosmicSteadyHand: options.allowCosmicSteadyHand,
+        maxSteps: options.maxSteps,
+        initialQuality: recipe.initialQuality,
+        deepSearch: options.deepSearch,
+        aggressiveSearch: options.aggressiveSearch,
+        maxParallelWorkers: options.maxParallelWorkers,
+        progressLabel: recipe.name,
+      },
+      (info) =>
+        updateInFlight(`single-${index}`, info.explored, info.activeTasks),
+      cancelled,
+    );
+    inFlight.delete(`single-${index}`);
+    explored += result.explored;
+    if (!result.found) {
+      return {
+        recipeIndices: [index],
+        found: false,
+        steps: [],
+        totalCp: 0,
+        timeSeconds: 0,
+        analysis: [],
+        closest: result.closest
+          ? {
+              perRecipe: [
+                {
+                  progress: result.closest.progress,
+                  quality: result.closest.quality + recipe.initialQuality,
+                },
+              ],
+              steps: result.closest.steps,
+            }
+          : null,
+      };
+    }
+    const analysis = analyzeShared(
+      result.steps,
+      [recipe],
+      stats,
+      skills,
+      options.allowCosmicSteadyHand,
+    );
+    // A single macro has no tail overrun: it completes at its final step.
+    const valid = sharedAnalysisValid(analysis, result.steps, 0, skills);
+    return {
+      recipeIndices: [index],
+      found: valid,
+      steps: valid ? result.steps : [],
+      totalCp: result.totalCp,
+      timeSeconds: result.timeSeconds,
+      analysis: valid ? analysis : [],
+      closest: null,
+    };
+  };
+
+  // 1. Singles first: exclude recipes that cannot be crafted alone
+  // from every subset attempt, and cache the results for reuse.
+  // The singles are independent, so they run concurrently through
+  // the worker pool (sequentially when no worker is available).
+  workers = await ensureSearchPool(options.maxParallelWorkers);
+  phaseLabel =
+    workers > 1 ? "単独マクロを並列探索中" : "単独マクロを探索中";
+  phaseCompleted = 0;
+  phaseTotal = recipes.length;
+  emitProgress(true);
+  const singleResults = new Map<number, SharedGroupResult>();
+  if (workers > 1) {
+    await Promise.all(
+      recipes.map(async (_, i) => {
+        if (cancelled?.()) return;
+        singleResults.set(i, await trySingle(i));
+        phaseCompleted++;
+        emitProgress(true);
+      }),
+    );
+  } else {
+    for (let i = 0; i < recipes.length; i++) {
+      if (cancelled?.()) break;
+      singleResults.set(i, await trySingle(i));
+      phaseCompleted++;
+      emitProgress(true);
+    }
+  }
+  const possible = recipes
+    .map((_, i) => i)
+    .filter((i) => singleResults.get(i)?.found === true);
+  const impossibleGroups = recipes
+    .map((_, i) => i)
+    .filter((i) => singleResults.get(i)?.found !== true)
+    .map((i) => singleResults.get(i))
+    .filter((g): g is SharedGroupResult => g !== undefined);
+  const individualStepsOf = (index: number): number | null => {
+    const single = singleResults.get(index);
+    return single?.found ? single.steps.length : null;
+  };
+
+  // Attempt budgets, one per strategy run: large subsets and pairs get
+  // separate allowances so pairs are always reached.
+  interface AttemptBudget {
+    large: number;
+    pair: number;
+    maxLarge: number;
+    maxPair: number;
+    /** Mid strategy only: attempts spent per size band across the
+     *  whole cover (recursion included), so later remainders do not
+     *  re-spend the budget on huge combinations. */
+    bandUsed?: Record<string, number>;
+  }
+
+  // Subset attempts with cache. The cache is shared across
+  // strategies, so the second pass of "both" only pays for
+  // combinations the first pass never tried. An outcome carries the
+  // rejected-group breakdown (when the step-difference limit rejected
+  // a found group) separately from recording it: speculative parallel
+  // trials beyond the adopted combination are cached but neither
+  // charged to the attempt budget nor reported, keeping the result
+  // identical to sequential execution.
+  interface SubsetOutcome {
+    group: SharedGroupResult | null;
+    rejected: SharedRejectedGroup | null;
+    rejectedRecorded: boolean;
+  }
+  const subsetCache = new Map<string, SubsetOutcome>();
+  const recordRejected = (outcome: SubsetOutcome): void => {
+    if (outcome.rejected && !outcome.rejectedRecorded) {
+      outcome.rejectedRecorded = true;
+      rejectedGroups.push(outcome.rejected);
+    }
+  };
+  const trySubsetOutcome = async (
+    indices: number[],
+    beamWidth: number,
+    maxStepsCap?: number,
+  ): Promise<SubsetOutcome> => {
+    const key = indices.join(",");
+    const cached = subsetCache.get(key);
+    if (cached) return cached;
+    const group = await trySet(indices, beamWidth, maxStepsCap);
+    // Step-difference limit: reject a found group when any recipe's
+    // difference versus its individual macro exceeds the limit
+    // (maximum criterion). Cached as no-group so cover falls through
+    // to smaller combinations and the same set is never searched
+    // twice; the breakdown is kept for display. Subsets only contain
+    // recipes with a found individual macro, so every difference is
+    // normally known.
+    let outcome: SubsetOutcome = {
+      group,
+      rejected: null,
+      rejectedRecorded: false,
+    };
+    if (group && maxStepDiff !== null && indices.length >= 2) {
+      const perRecipe = indices.map((recipeIndex) => {
+        const individualSteps = individualStepsOf(recipeIndex);
+        const diff =
+          individualSteps === null
+            ? null
+            : group.steps.length - individualSteps;
+        return {
+          recipeIndex,
+          individualSteps,
+          diff,
+          exceeds: diff !== null && diff > maxStepDiff,
+        };
+      });
+      const knownDiffs = perRecipe
+        .map((entry) => entry.diff)
+        .filter((d): d is number => d !== null);
+      const worst = knownDiffs.length > 0 ? Math.max(...knownDiffs) : null;
+      if (worst !== null && worst > maxStepDiff) {
+        outcome = {
+          group: null,
+          rejected: {
+            recipeIndices: indices,
+            sharedSteps: group.steps.length,
+            totalCp: group.totalCp,
+            limit: maxStepDiff,
+            maxStepDiff: worst,
+            perRecipe,
+          },
+          rejectedRecorded: false,
+        };
+      }
+    }
+    subsetCache.set(key, outcome);
+    return outcome;
+  };
+
+  let trialsCompleted = 0;
+
+  // Try one size tier of combinations in order, speculatively in
+  // parallel batches of up to `workers` when workers are available
+  // (batch size 1 = the previous sequential loop). The first
+  // successful combination in tier order is adopted, exactly as
+  // sequential execution would adopt it; budgets, band caps and
+  // rejected-group recording are charged only up to that success.
+  // Cache hits are free and do not count against the caps; a cached
+  // success is adopted after the uncached combinations before it.
+  const tryTier = async (args: {
+    combos: number[][];
+    size: number;
+    perSizeCap: number;
+    budget: AttemptBudget;
+    beamWidth: number;
+    maxStepsCapFor?: (combo: number[]) => number | undefined;
+    bandKey?: string;
+    bandCap?: number;
+  }): Promise<{ combo: number[]; group: SharedGroupResult } | null> => {
+    const { combos, size, perSizeCap, budget } = args;
+    const budgetRemaining = () =>
+      size === 2 ? budget.maxPair - budget.pair : budget.maxLarge - budget.large;
+    const bandRemaining = () =>
+      args.bandKey === undefined
+        ? Infinity
+        : (args.bandCap ?? Infinity) -
+          ((budget.bandUsed ??= {})[args.bandKey] ?? 0);
+    let triedThisSize = 0;
+    let index = 0;
+    while (index < combos.length) {
+      if (cancelled?.()) return null;
+      if (
+        triedThisSize >= perSizeCap ||
+        budgetRemaining() <= 0 ||
+        bandRemaining() <= 0
+      ) {
+        return null;
+      }
+      const maxBatch = Math.min(
+        workers,
+        perSizeCap - triedThisSize,
+        budgetRemaining(),
+        bandRemaining(),
+      );
+      const batch: number[][] = [];
+      let cachedAdopt: { combo: number[]; group: SharedGroupResult } | null =
+        null;
+      while (index < combos.length && batch.length < maxBatch) {
+        const combo = combos[index] as number[];
+        index++;
+        const cached = subsetCache.get(combo.join(","));
+        if (cached) {
+          if (cached.group) {
+            cachedAdopt = { combo, group: cached.group };
+            break;
+          }
+          continue;
+        }
+        batch.push(combo);
+      }
+      if (batch.length === 0) {
+        if (cachedAdopt) return cachedAdopt;
+        continue;
+      }
+      phaseLabel = `${labelPrefix}共用組み合わせを探索中（${size}件組み合わせ）`;
+      phaseCompleted = trialsCompleted;
+      phaseTotal = 0;
+      emitProgress(true);
+      const outcomes = await Promise.all(
+        batch.map((combo) =>
+          trySubsetOutcome(combo, args.beamWidth, args.maxStepsCapFor?.(combo)),
+        ),
+      );
+      trialsCompleted += batch.length;
+      phaseCompleted = trialsCompleted;
+      const successIndex = outcomes.findIndex((o) => o.group !== null);
+      const counted = successIndex >= 0 ? successIndex + 1 : batch.length;
+      triedThisSize += counted;
+      if (size === 2) {
+        budget.pair += counted;
+      } else {
+        budget.large += counted;
+      }
+      if (args.bandKey !== undefined) {
+        const bandUsed = (budget.bandUsed ??= {});
+        bandUsed[args.bandKey] = (bandUsed[args.bandKey] ?? 0) + counted;
+      }
+      for (let k = 0; k < counted; k++) {
+        recordRejected(outcomes[k] as SubsetOutcome);
+      }
+      emitProgress(true);
+      if (successIndex >= 0) {
+        return {
+          combo: batch[successIndex] as number[],
+          group: (outcomes[successIndex] as SubsetOutcome)
+            .group as SharedGroupResult,
+        };
+      }
+      if (cachedAdopt) return cachedAdopt;
+    }
+    return null;
+  };
+
+  // Try a whole remainder set (the legacy cover's full-set attempt).
+  const tryFullSet = async (
+    indices: number[],
+    beamWidth: number,
+    budget: AttemptBudget,
+  ): Promise<SharedGroupResult | null> => {
+    const cached = subsetCache.get(indices.join(","));
+    if (cached) return cached.group;
+    if (indices.length === 2) {
+      if (budget.pair >= budget.maxPair) return null;
+      budget.pair++;
+    } else {
+      if (budget.large >= budget.maxLarge) return null;
+      budget.large++;
+    }
+    phaseLabel = `${labelPrefix}${indices.length}件共用を探索中`;
+    phaseCompleted = trialsCompleted;
+    phaseTotal = 0;
+    emitProgress(true);
+    const outcome = await trySubsetOutcome(indices, beamWidth);
+    trialsCompleted++;
+    phaseCompleted = trialsCompleted;
+    recordRejected(outcome);
+    emitProgress(true);
+    return outcome.group;
+  };
+
+  // How strongly a combination should be prioritised because it drops
+  // a recipe that stuck out (exceeded the step-difference limit) in a
+  // rejected superset: the sum of the dropped exceeding recipes'
+  // differences in the largest such superset. 0 when no limit is set
+  // or nothing relevant was rejected, leaving the usual ordering
+  // (outlier / compatibility) untouched.
+  const rejectionPriority = (combo: number[]): number => {
+    if (rejectedGroups.length === 0) return 0;
+    let best: SharedRejectedGroup | null = null;
+    for (const rejected of rejectedGroups) {
+      if (rejected.recipeIndices.length <= combo.length) continue;
+      if (!combo.every((i) => rejected.recipeIndices.includes(i))) continue;
+      if (
+        best === null ||
+        rejected.recipeIndices.length >= best.recipeIndices.length
+      ) {
+        best = rejected;
+      }
+    }
+    if (best === null) return 0;
+    return best.perRecipe
+      .filter((p) => p.exceeds && !combo.includes(p.recipeIndex))
+      .reduce((sum, p) => sum + (p.diff ?? 0), 0);
+  };
+
+  const singlesFor = (indices: number[]): SharedGroupResult[] =>
+    indices
+      .map((i) => singleResults.get(i))
+      .filter((g): g is SharedGroupResult => g !== undefined);
+
+  // 2a. Legacy cover （大規模優先）: full set, then largest subsets
+  // first. Per-size caps keep any one size from consuming the
+  // large-subset budget; pairs have their own budget, so they are
+  // reached even when every large subset fails.
+  const coverLegacy = async (
+    indices: number[],
+    isInitialFullSet: boolean,
+    budget: AttemptBudget,
+  ): Promise<SharedGroupResult[]> => {
+    if (indices.length <= 1) return singlesFor(indices);
+    if (cancelled?.()) return singlesFor(indices);
+    const full = await tryFullSet(
+      indices,
+      isInitialFullSet
+        ? (options.beamWidth ?? 10000)
+        : indices.length === 2
+          ? PAIR_BEAM_WIDTH
+          : SUBSET_BEAM_WIDTH,
+      budget,
+    );
+    if (full) return [full];
+    for (let size = indices.length - 1; size >= 2; size--) {
+      if (cancelled?.()) break;
+      if (size > 2 && budget.large >= budget.maxLarge) continue;
+      if (size === 2 && budget.pair >= budget.maxPair) break;
+      const combos = combinations(indices, size).sort((a, b) => {
+        // Combinations that drop a recipe which exceeded the
+        // step-difference limit in a rejected superset go first: the
+        // remainder is the most likely practical shared macro.
+        const priorityDiff = rejectionPriority(b) - rejectionPriority(a);
+        if (priorityDiff !== 0) return priorityDiff;
+        if (size === 2) {
+          const compat = (combo: number[]) => {
+            const ra = recipes[combo[0] ?? -1];
+            const rb = recipes[combo[1] ?? -1];
+            return ra && rb
+              ? pairCompatibility(ra, rb, stats, tailOverrun)
+              : Infinity;
+          };
+          return compat(a) - compat(b);
+        }
+        const removedScore = (combo: number[]) =>
+          indices
+            .filter((i) => !combo.includes(i))
+            .reduce((sum, i) => sum + (outliers[i] ?? 0), 0);
+        return removedScore(b) - removedScore(a);
+      });
+      const perSizeCap = size >= 4 ? 2 : size === 3 ? 4 : budget.maxPair;
+      const adopted = await tryTier({
+        combos,
+        size,
+        perSizeCap,
+        budget,
+        beamWidth: size === 2 ? PAIR_BEAM_WIDTH : SUBSET_BEAM_WIDTH,
+      });
+      if (adopted) {
+        const rest = indices.filter((i) => !adopted.combo.includes(i));
+        return [adopted.group, ...(await coverLegacy(rest, false, budget))];
+      }
+    }
+    // No subset shares (within the budgets): one macro per recipe,
+    // reusing the cached single results.
+    return singlesFor(indices);
+  };
+
+  // 2b. Mid-size-first cover （中規模優先）. Combinations are scored by
+  // how shareable they look (lower is better) and tried from size
+  // min(remaining, 10) down to pairs, with per-size-band caps. The
+  // score's dominant term is the individual-macro step range: a shared
+  // macro rarely beats the hardest member's individual macro by much,
+  // so with a step-difference limit a wide range is almost certainly
+  // rejected, and even without a limit it means the easy members pay
+  // many extra steps. Progress-efficiency spread beyond the
+  // final-action window (widened by the tail-overrun allowance) needs
+  // 最終確認 cycles; quality-efficiency spread is mostly free
+  // (overshoot is allowed) so it is weighted lightly; a small minimum
+  // durability binds the whole macro.
+  const features = recipes.map((r) => {
+    const progressUnit = Math.floor(
+      (stats.craftsmanship / r.difficulty.progDiv + 2) *
+        r.difficulty.progFactor,
+    );
+    const qualityUnit = Math.floor(
+      (35 + stats.control / r.difficulty.qualDiv) * r.difficulty.qualFactor,
+    );
+    return {
+      progEff:
+        progressUnit > 0 ? (r.requiredProgress / progressUnit) * 100 : 0,
+      qualEff:
+        qualityUnit > 0
+          ? (Math.max(0, r.requiredQuality - r.initialQuality) /
+              qualityUnit) *
+            100
+          : 0,
+      durabilityMax: r.durabilityMax,
+    };
+  });
+  const pairDist: number[][] = recipes.map((ra, a) =>
+    recipes.map((rb, b) => {
+      if (a === b) return 0;
+      const indA = individualStepsOf(a);
+      const indB = individualStepsOf(b);
+      const indDiff =
+        indA !== null && indB !== null ? Math.abs(indA - indB) : 0;
+      return pairCompatibility(ra, rb, stats, tailOverrun) + 1.5 * indDiff;
+    }),
+  );
+  const predictedStepDiff = (combo: number[]): number => {
+    const inds = combo
+      .map((i) => individualStepsOf(i))
+      .filter((v): v is number => v !== null);
+    if (inds.length !== combo.length || inds.length === 0) return 0;
+    const minDur = Math.min(
+      ...combo.map((i) => features[i]?.durabilityMax ?? 0),
+    );
+    const maxProgEff = Math.max(...combo.map((i) => features[i]?.progEff ?? 0));
+    const maxQualEff = Math.max(...combo.map((i) => features[i]?.qualEff ?? 0));
+    const estimates = combo.map((i) => {
+      const ind = individualStepsOf(i) ?? 0;
+      const f = features[i];
+      if (!f) return ind;
+      return (
+        ind +
+        Math.max(0, maxQualEff - f.qualEff) / 600 +
+        Math.max(0, maxProgEff - f.progEff) / 600 +
+        Math.max(0, f.durabilityMax - minDur) / 25
+      );
+    });
+    return Math.min(...estimates) - Math.min(...inds);
+  };
+  const comboScore = (combo: number[]): number => {
+    const inds = combo
+      .map((i) => individualStepsOf(i))
+      .filter((v): v is number => v !== null);
+    const indRange =
+      inds.length > 0 ? Math.max(...inds) - Math.min(...inds) : 0;
+    const progEffs = combo.map((i) => features[i]?.progEff ?? 0);
+    const qualEffs = combo.map((i) => features[i]?.qualEff ?? 0);
+    const durs = combo.map((i) => features[i]?.durabilityMax ?? 0);
+    const progRange = Math.max(...progEffs) - Math.min(...progEffs);
+    const qualRange = Math.max(...qualEffs) - Math.min(...qualEffs);
+    const minDur = Math.min(...durs);
+    const durRange = Math.max(...durs) - minDur;
+    let pairSum = 0;
+    let pairCount = 0;
+    for (let a = 0; a < combo.length; a++) {
+      for (let b = a + 1; b < combo.length; b++) {
+        pairSum += pairDist[combo[a] ?? -1]?.[combo[b] ?? -1] ?? 0;
+        pairCount++;
+      }
+    }
+    const avgPair = pairCount > 0 ? pairSum / pairCount : 0;
+    const window = 540 + tailOverrun * 360;
+    // Predicted step difference: a shared macro must satisfy the
+    // binding specs of the whole combination (minimum durability,
+    // maximum progress/quality efficiency), which may be harder than
+    // every member's own specs when the members are "crossed" (one
+    // binds durability, another quality, another progress). Estimate
+    // each member's macro length under the binding specs and take the
+    // best member as the anchor: when one member (nearly) dominates
+    // the rest, the estimate is that member's individual steps and
+    // sharing is cheap; crossed combinations predict several extra
+    // steps and, under a step-difference limit, near-certain
+    // rejection. Measured on the 20-recipe benchmark: every accepted
+    // pair was near-dominant, every rejected triple was crossed.
+    const predictedDiff = predictedStepDiff(combo);
+    return (
+      4 * predictedDiff +
+      2.5 * indRange +
+      Math.max(0, progRange - window) / 270 +
+      qualRange / 900 +
+      Math.max(0, 60 - minDur) / 15 +
+      durRange / 80 +
+      avgPair -
+      Math.min(2, rejectionPriority(combo) * 0.2)
+    );
+  };
+  // Candidate combinations of one size, best score first. All
+  // combinations when there are few enough; otherwise seed-grown
+  // clusters (each recipe as a seed, growing by nearest average
+  // distance, plus the nearest-to-seed prefix), which keeps candidate
+  // generation linear-ish on large sets where C(20, 10) alone would
+  // be 184k combinations.
+  const midCandidates = (indices: number[], size: number): number[][] => {
+    let count = 1;
+    for (let k = 1; k <= size; k++) {
+      count = (count * (indices.length - size + k)) / k;
+      if (count > 30000) break;
+    }
+    let combos: number[][];
+    if (count <= 30000) {
+      combos = combinations(indices, size);
+    } else {
+      const seen = new Set<string>();
+      combos = [];
+      const add = (combo: number[]) => {
+        const sorted = [...combo].sort((a, b) => a - b);
+        const key = sorted.join(",");
+        if (seen.has(key)) return;
+        seen.add(key);
+        combos.push(sorted);
+      };
+      for (const seed of indices) {
+        const cluster = [seed];
+        while (cluster.length < size) {
+          let bestIndex: number | null = null;
+          let bestDist = Infinity;
+          for (const candidate of indices) {
+            if (cluster.includes(candidate)) continue;
+            const avg =
+              cluster.reduce(
+                (sum, member) =>
+                  sum + (pairDist[member]?.[candidate] ?? Infinity),
+                0,
+              ) / cluster.length;
+            if (avg < bestDist) {
+              bestDist = avg;
+              bestIndex = candidate;
+            }
+          }
+          if (bestIndex === null) break;
+          cluster.push(bestIndex);
+        }
+        add(cluster);
+        const nearest = indices
+          .filter((i) => i !== seed)
+          .sort(
+            (a, b) =>
+              (pairDist[seed]?.[a] ?? Infinity) -
+              (pairDist[seed]?.[b] ?? Infinity),
+          );
+        add([seed, ...nearest.slice(0, size - 1)]);
+      }
+    }
+    // With a step-difference limit, combinations whose predicted
+    // step difference is far beyond the limit are not tried at all:
+    // on the 20-recipe benchmark every accepted group predicted
+    // <= limit + 0.2 and every combination predicting > limit + 1.5
+    // was rejected, so the attempts are better spent on plausible
+    // combinations. (Heuristic filter, like the budgets themselves;
+    // the legacy strategy still tries its combinations uncapped and
+    // unfiltered, and "both" adopts whichever cover is better.)
+    if (maxStepDiff !== null) {
+      combos = combos.filter(
+        (combo) => predictedStepDiff(combo) <= maxStepDiff + 1.5,
+      );
+    }
+    const scores = new Map<string, number>();
+    for (const combo of combos) scores.set(combo.join(","), comboScore(combo));
+    return combos.sort(
+      (a, b) =>
+        (scores.get(a.join(",")) ?? Infinity) -
+        (scores.get(b.join(",")) ?? Infinity),
+    );
+  };
+  const coverMid = async (
+    indices: number[],
+    budget: AttemptBudget,
+  ): Promise<SharedGroupResult[]> => {
+    if (indices.length <= 1) return singlesFor(indices);
+    if (cancelled?.()) return singlesFor(indices);
+    // Size cap about half the registered set (midSizeCap, at most
+    // 10): larger combinations essentially never share on
+    // heterogeneous sets, and each failed attempt is a full subset
+    // search. A remainder at or below the cap still tries its full
+    // size first (a coverable remainder should be taken whole).
+    const startSize = Math.min(indices.length, midSizeCap);
+    // Size-band caps across the whole mid cover (recursion included):
+    // huge combinations get a few attempts in total, not per
+    // remainder, and most of the budget goes to sizes 3-6 where
+    // shareable combinations actually live on heterogeneous sets.
+    const bandOf = (size: number) =>
+      size >= 7 ? "ge7" : size >= 5 ? "5-6" : size === 4 ? "4" : "3";
+    const bandCap = (size: number) =>
+      size >= 7 ? 4 : size >= 5 ? 6 : size === 4 ? 8 : 10;
+    const bandUsed = budget.bandUsed ?? (budget.bandUsed = {});
+    for (let size = startSize; size >= 2; size--) {
+      if (cancelled?.()) break;
+      if (size > 2 && budget.large >= budget.maxLarge) continue;
+      if (size > 2 && (bandUsed[bandOf(size)] ?? 0) >= bandCap(size)) {
+        continue;
+      }
+      if (size === 2 && budget.pair >= budget.maxPair) break;
+      const perSizeCap =
+        size >= 9
+          ? 1
+          : size >= 7
+            ? 2
+            : size >= 5
+              ? 3
+              : size === 4
+                ? 4
+                : size === 3
+                  ? 5
+                  : budget.maxPair;
+      const adopted = await tryTier({
+        combos: midCandidates(indices, size),
+        size,
+        perSizeCap,
+        budget,
+        beamWidth:
+          size <= 6 || size === possible.length
+            ? (options.beamWidth ?? PAIR_BEAM_WIDTH)
+            : SUBSET_BEAM_WIDTH,
+        bandKey: size > 2 ? bandOf(size) : undefined,
+        bandCap: size > 2 ? bandCap(size) : undefined,
+        // With a step-difference limit, cap the subset search at the
+        // longest acceptable macro (smallest individual steps +
+        // limit): longer solutions would be rejected anyway, and
+        // exploring depths beyond the cap is most of an attempt's
+        // cost. The legacy strategy keeps searching uncapped so its
+        // rejected groups can be reported with their breakdown; mid
+        // attempts that find nothing within the cap simply fall
+        // through. The saved time buys a full-width beam for sizes
+        // up to 6, where finding the short solution is the binding
+        // constraint.
+        maxStepsCapFor: (combo) => {
+          const comboInds = combo
+            .map((i) => individualStepsOf(i))
+            .filter((v): v is number => v !== null);
+          return maxStepDiff !== null && comboInds.length > 0
+            ? Math.min(...comboInds) + maxStepDiff
+            : undefined;
+        },
+      });
+      if (adopted) {
+        const rest = indices.filter((i) => !adopted.combo.includes(i));
+        return [adopted.group, ...(await coverMid(rest, budget))];
+      }
+    }
+    return singlesFor(indices);
+  };
+
+  // 2. Run the selected strategy (or both, adopting the better cover).
+  const stepDiffTotal = (groups: SharedGroupResult[]): number =>
+    groups.reduce((sum, group) => {
+      if (!group.found) return sum;
+      return (
+        sum +
+        group.recipeIndices.reduce((inner, index) => {
+          const individual = individualStepsOf(index);
+          return individual === null
+            ? inner
+            : inner + (group.steps.length - individual);
+        }, 0)
+      );
+    }, 0);
+  const covers: {
+    strategy: "legacy" | "mid";
+    groups: SharedGroupResult[];
+  }[] = [];
+  if (possible.length <= 1) {
+    covers.push({
+      strategy: groupingStrategy === "mid" ? "mid" : "legacy",
+      groups: singlesFor(possible),
+    });
+  } else {
+    // "both" with at most 2 craftable recipes would only try the
+    // same pair twice, so it runs legacy alone there (uncapped, so a
+    // rejected pair is still reported under a step-difference limit).
+    const runMid =
+      groupingStrategy === "mid" ||
+      (groupingStrategy === "both" && possible.length > 2);
+    if (groupingStrategy !== "mid") {
+      labelPrefix =
+        groupingStrategy === "both" && runMid ? "大規模優先方式：" : "";
+      covers.push({
+        strategy: "legacy",
+        groups: await coverLegacy(possible, true, {
+          large: 0,
+          pair: 0,
+          maxLarge: 10,
+          maxPair: 15,
+        }),
+      });
+    }
+    const legacyCoveredAll =
+      covers.length > 0 && covers[0]?.groups.length === 1;
+    if (runMid && !legacyCoveredAll) {
+      labelPrefix = groupingStrategy === "both" ? "中規模優先方式：" : "";
+      covers.push({
+        strategy: "mid",
+        groups: await coverMid(possible, {
+          large: 0,
+          pair: 0,
+          maxLarge: 28,
+          maxPair: 15,
+          bandUsed: {},
+        }),
+      });
+    }
+    labelPrefix = "";
+  }
+  // Fewer groups wins; ties go to the smaller total step difference,
+  // then fewer total steps, then the earlier (legacy) cover.
+  const ranked = [...covers].sort((a, b) => {
+    if (a.groups.length !== b.groups.length) {
+      return a.groups.length - b.groups.length;
+    }
+    const diffDelta = stepDiffTotal(a.groups) - stepDiffTotal(b.groups);
+    if (diffDelta !== 0) return diffDelta;
+    const stepsOf = (groups: SharedGroupResult[]) =>
+      groups.reduce((sum, g) => sum + g.steps.length, 0);
+    return stepsOf(a.groups) - stepsOf(b.groups);
+  });
+  const adopted = ranked[0] ?? { strategy: "legacy" as const, groups: [] };
+  // Found groups first, impossible singles last.
+  const groups = [...adopted.groups, ...impossibleGroups];
+  return {
+    groups,
+    rejectedGroups,
+    maxStepDiff,
+    groupingStrategyUsed: adopted.strategy,
+    strategyComparison: covers.map((cover) => ({
+      strategy: cover.strategy,
+      groupCount: cover.groups.length + impossibleGroups.length,
+      stepDiffTotal: stepDiffTotal(cover.groups),
+    })),
+    individualSteps: recipes.map((_, i) => individualStepsOf(i)),
+    fullSetCovered:
+      groups.length === 1 &&
+      groups[0]?.found === true &&
+      groups[0].recipeIndices.length === recipes.length,
+    allCovered:
+      groups.length > 0 &&
+      groups.every((g) => g.found) &&
+      groups.reduce((sum, g) => sum + g.recipeIndices.length, 0) ===
+        recipes.length,
+    explored,
+    elapsedMs: performance.now() - started,
+    parallelWorkers: workers,
+  };
+}

@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #eceef2;
+  --surface: #ffffff;
+  --surface-alt: #f4f5f8;
+  --text: #1c1e26;
+  --dim: #5d6272;
+  --border: #d4d7e0;
+  --accent: #9a7b14;
+  --on-accent: #ffffff;
+  --good: #3f7d33;
+  --bad: #c93a17;
+  --bad-bg: #fdeae4;
+  --warn: #8a5f00;
+  --warn-bg: #fdf3d7;
+  --buff: #1f7a72;
+  --buff-bg: #e2f2f0;
+  --radius: 10px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-alt);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14161c;
+    --surface: #1d2029;
+    --surface-alt: #232633;
+    --text: #e8e6df;
+    --dim: #9aa0b4;
+    --border: #333748;
+    --accent: #c9a227;
+    --on-accent: #1a1607;
+    --good: #7fb069;
+    --bad: #ff7a52;
+    --bad-bg: #3a1f18;
+    --warn: #e0b34c;
+    --warn-bg: #38300f;
+    --buff: #5aa9a3;
+    --buff-bg: #1c2f30;
+  }
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+  body {
+    font-family: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP",
+      system-ui, sans-serif;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+}
