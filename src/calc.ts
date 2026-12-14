@@ -25,9 +25,9 @@
 //   last action completes it.
 // 下地作業 (Groundwork) is the one action whose efficiency depends on
 // remaining durability: when the remaining durability at execution is
-// below the action's durability cost (20 in the master), its progress
+// below the action's base durability cost (20), its progress
 // efficiency is halved (360 -> 180, before ヴェネレーション/確信
-// multipliers). The comparison uses the master's base cost. When the
+// multipliers). The comparison uses the base cost. When the
 // initial durability is not entered the halving cannot be judged for
 // the displayed steps (shown unhalved, with a warning), but the
 // required-durability search still accounts for it because it simulates
@@ -76,7 +76,7 @@ export interface SkillDef {
   fullRestore: boolean;
   cp: number;
   inner: number;
-  /** Macro <wait.X> seconds for this skill (master-editable). */
+  /** Macro <wait.X> seconds for this skill (fixed value). */
   waitSeconds: number;
 }
 
@@ -818,7 +818,7 @@ export function reverseRequirements(
     const byName = new Map(skills.map((s) => [s.name, s]));
     let lastProgressIdx = -1;
     // Last action that can still gain quality （匠の早業 fills quality
-    // despite qualityEff 0 in the master). Completing at or after this
+    // despite a fixed qualityEff of 0). Completing at or after this
     // step loses no quality work — a 精密作業 here applies its own
     // quality gain before the completion check — so completion in the
     // run after it is harmless 末尾はみ出し. Completing before it cuts

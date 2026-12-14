@@ -1,5 +1,5 @@
-// Data export / import (JSON backup): saved macros, recipe sets, the
-// stat profile, and both masters in one file, so the data survives a
+// Data export / import (JSON backup): saved macros, recipe sets, and
+// the stat profile in one file, so the data survives a
 // browser reset (everything else lives in localStorage) and can move
 // between browsers and environments. The file carries a
 // schemaVersion; importing a file replaces everything, so it asks
@@ -14,7 +14,10 @@ type State = ApiResponse<typeof api, "getState">;
 type ImportPayload = Parameters<typeof api.importData>[0];
 
 const BACKUP_FORMAT = "ff14-macro-tool-backup";
-const BACKUP_SCHEMA_VERSION = 1;
+// Version 2 dropped the skill / difficulty masters (now fixed values
+// in the program); version 1 files still import, with their master
+// contents ignored and legacy ＋ difficulty labels read as ◆.
+const BACKUP_SCHEMA_VERSION = 2;
 
 const btnCls =
   "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] disabled:opacity-50";
@@ -48,24 +51,6 @@ function buildExport(data: State): ImportPayload & {
       items: r.items,
     })),
     profile: data.profile,
-    skills: data.skills.map((s) => ({
-      name: s.name,
-      category: s.category,
-      progressEff: s.progressEff,
-      qualityEff: s.qualityEff,
-      durability: s.durability,
-      fullRestore: s.fullRestore,
-      cp: s.cp,
-      inner: s.inner,
-      waitSeconds: s.waitSeconds,
-    })),
-    difficulties: data.difficulties.map((d) => ({
-      label: d.label,
-      progDiv: d.progDiv,
-      progFactor: d.progFactor,
-      qualDiv: d.qualDiv,
-      qualFactor: d.qualFactor,
-    })),
   };
 }
 
@@ -85,12 +70,12 @@ function parseBackup(text: string): ImportPayload {
   if (obj.format !== BACKUP_FORMAT) {
     throw new Error("このツールのバックアップファイルではありません。");
   }
-  if (obj.schemaVersion !== BACKUP_SCHEMA_VERSION) {
+  if (obj.schemaVersion !== 1 && obj.schemaVersion !== BACKUP_SCHEMA_VERSION) {
     throw new Error(
       `対応していないスキーマバージョンです（${String(obj.schemaVersion)}）。`,
     );
   }
-  for (const key of ["macros", "recipeSets", "skills", "difficulties"]) {
+  for (const key of ["macros", "recipeSets"]) {
     if (!Array.isArray(obj[key])) {
       throw new Error(`「${key}」が含まれていません。`);
     }
@@ -165,7 +150,7 @@ export function BackupSection({
     >
       <h2 className="text-sm font-bold">データのバックアップ</h2>
       <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
-        データはこのブラウザに保存されています。保存済みマクロ・レシピセット・ステータス設定・スキルマスタ・製作難易度マスタをJSONファイルに書き出して保管できます。ブラウザのデータを削除すると消えてしまうため、定期的なエクスポートをおすすめします。インポートすると現在のデータはすべてファイルの内容に置き換わります（未保存の編集は含まれません）。
+        データはこのブラウザに保存されています。保存済みマクロ・レシピセット・ステータス設定をJSONファイルに書き出して保管できます。ブラウザのデータを削除すると消えてしまうため、定期的なエクスポートをおすすめします。インポートすると現在のデータはすべてファイルの内容に置き換わります（未保存の編集は含まれません）。
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <button type="button" className={btnCls} onClick={exportData}>
@@ -204,10 +189,10 @@ export function BackupSection({
           </p>
           <p className="num mt-1 text-xs">
             マクロ{pending.payload.macros.length}件・レシピセット
-            {pending.payload.recipeSets.length}件・スキルマスタ
-            {pending.payload.skills.length}件・製作難易度マスタ
-            {pending.payload.difficulties.length}
+            {pending.payload.recipeSets.length}
             件とステータス設定が読み込まれ、現在の保存データは上書きされます。
+            {pending.payload.schemaVersion === 1 &&
+              "（旧形式のファイルのため、スキル・製作難易度の数値は読み込まれません）"}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             <button

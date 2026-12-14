@@ -230,7 +230,7 @@ export interface SearchResult {
   totalCp: number;
   totalProgress: number;
   totalQuality: number;
-  /** Estimated macro execution time in seconds (sum of master wait values). */
+  /** Estimated macro execution time in seconds (sum of fixed wait values). */
   timeSeconds: number;
   explored: number;
   /** Wall-clock time of the whole search (passes run in parallel). */
@@ -350,7 +350,7 @@ interface Context {
   options: SearchOptions;
 }
 
-/** Execution-time estimate per action: the skill master's wait value. */
+/** Execution-time estimate per action: the skill's fixed wait value. */
 function waitSeconds(skill: SkillDef): number {
   return skill.waitSeconds;
 }

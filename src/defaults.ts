@@ -1,22 +1,64 @@
-// Embedded master defaults for the public (static) build: the skill
-// master and recipe-difficulty master as of the current patch, copied
-// from the Space version's seed data. The skill values follow the
+// Fixed skill / recipe-difficulty values for the public (static)
+// build, as of the current patch, copied from the Space version's
+// seed data. The skill values follow the
 // official action list
 // (https://jp.finalfantasyxiv.com/crafting_gathering_guide/goldsmith/);
 // waitSeconds is the macro <wait.X> value per skill (作業/加工/耐久回復
 // = 3, バフ/その他 = 2, except 匠の絶技 / クイックイノベーション /
 // 経過観察 / 秘訣 / 一心不乱 at 3, as published macros commonly write
-// them). Difficulties are in descending order (100★★★★＋ first);
-// 100★★★★＋ / 100＋ are the Cosmic Exploration high-difficulty
-// coefficient sets verified against in-game efficiency predictions,
-// and high-difficulty labels use a full-width ＋ (100＋ / 90＋ / 80＋).
+// them). Difficulties are in descending order (100★★★★◆, 100◆, then
+// Lv100 normal 100★〜★★★★ and 100). At Lv100 the coefficient
+// depends on the 「高難易度レシピ」 marking, not the star count
+// (verified in-game, 2026-12-14): normal 100 and ★1–★4 share one
+// set (A17/B0.9, C15/D0.75), the starred ones aggregated into the
+// single 100★〜★★★★ entry (Cosmic Exploration normal included; the
+// per-star labels used until 2026-12-14 are normalized in api.ts;
+// no Lv100 ★5 normal recipe exists, so
+// no 100★★★★★). High-difficulty recipes share A18/B1, C18/D1 and are
+// aggregated into 100◆ regardless of star count (Cosmic EX and the
+// ★5 expert ルインド・アクアダクトの金属材 alike). The exception is
+// 100★★★★◆ (Cosmic EX+ ★4 high-difficulty: A17/B1, C15/D1).
+// Lv90 normal recipes likewise share one set across 90 and ★1–★4,
+// aggregated into 90★〜★★★★ (verified in-game 2026-12-14:
+// 作業精度 5886 / 加工精度 5058 gave progress 454 / quality 474 per
+// 100 efficiency for ★なし〜★★★★ alike, i.e. A13/B1, C11.5/D1 with
+// no attenuation — the B0.9/D0.8 (90) and B0.8/D0.7 (90★★) factors
+// carried over from the cited source did not match the in-game
+// values and were corrected; 90◆ measured 329 / 316, confirming
+// A18/B1, C18/D1). The per-star Lv90 labels are normalized in api.ts
+// like the Lv100 ones.
+// Lv80 likewise: normal recipes share one set across 80 and ★1–★4,
+// aggregated into 80★〜★★★★, and high-difficulty recipes into 80◆
+// regardless of star count (verified in-game 2026-12-14: 作業精度
+// 5886 / 加工精度 5058 gave progress 537 / quality 597 per 100
+// efficiency for Lv80 ★なし〜★★★★ alike, i.e. A11/B1, C9/D1, and
+// 422 / 424 for the ★4 / ★5 expert recipes — リスプレンデントツール
+// and スカイスチールツール materials — i.e. A14/B1, C13/D1, matching
+// the existing 80 / 80◆ values). The per-star Lv80 labels (normal
+// ★1–★4 and expert ★1–★5◆) are normalized in api.ts like the
+// Lv100 / Lv90 ones.
+// Lv70 normal recipes likewise share one set across 70 and ★1–★4,
+// aggregated into 70★〜★★★★ (verified in-game 2026-12-14:
+// 作業精度 5886 / 加工精度 5058 gave progress 656 / quality 757 per
+// 100 efficiency for Lv70 ★なし and ★★★★ alike, i.e. A9/B1, C7/D1,
+// matching the existing 70 values). The per-star Lv70 labels are
+// normalized in api.ts like the Lv100 / Lv90 / Lv80 ones.
+// Lv50 and below likewise share one set: Lv1–50 normal recipes and
+// Lv50 ★1–★4 all measure the same (verified in-game 2026-12-14:
+// 作業精度 5886 / 加工精度 5058 gave progress 1179 / quality 1721 per
+// 100 efficiency, i.e. A5/B1, C3/D1, matching the existing 50
+// values), so the bottom of the list is 50★〜★★★★ and 50以下 (the
+// old plain 50 label, renamed since it covers every level up to 50).
+// The old 50 and per-star Lv50 labels are normalized in api.ts like
+// the Lv100 / Lv90 / Lv80 / Lv70 ones.
+// High-difficulty labels carry ◆ (100◆ / 90◆ / 80◆), after the
+// game's own expert-recipe diamond mark (they used ＋ until
+// 2026-12-14; stored labels are normalized in api.ts).
 //
-// These are only the initial values: user edits are stored in
-// localStorage (see api.ts) and each master can be reset to these
-// defaults from its tab. When a patch changes skills or coefficients,
-// update this file; existing users keep their stored masters until
-// they reset, so a patch that must reach everyone also needs a
-// storage migration in api.ts.
+// These are fixed values (the master tabs were removed on
+// 2026-12-14): api.ts always serves them, ignoring any master edits
+// stored by older versions. When a patch changes skills or
+// coefficients, update this file and ship a tool update.
 
 import type { Difficulty, Profile, Skill } from "./api";
 
@@ -61,9 +103,9 @@ export const DEFAULT_SKILLS: Omit<Skill, "id">[] = [
 ];
 
 export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
-{ label: "100★★★★＋", progDiv: 17, progFactor: 1, qualDiv: 15, qualFactor: 1 },
-  { label: "100＋", progDiv: 18, progFactor: 1, qualDiv: 18, qualFactor: 1 },
-  { label: "100★★", progDiv: 17, progFactor: 0.9, qualDiv: 15, qualFactor: 0.75 },
+{ label: "100★★★★◆", progDiv: 17, progFactor: 1, qualDiv: 15, qualFactor: 1 },
+  { label: "100◆", progDiv: 18, progFactor: 1, qualDiv: 18, qualFactor: 1 },
+  { label: "100★〜★★★★", progDiv: 17, progFactor: 0.9, qualDiv: 15, qualFactor: 0.75 },
   { label: "100", progDiv: 17, progFactor: 0.9, qualDiv: 15, qualFactor: 0.75 },
   { label: "99", progDiv: 16.7, progFactor: 1, qualDiv: 14.7, qualFactor: 1 },
   { label: "98", progDiv: 16.4, progFactor: 1, qualDiv: 14.4, qualFactor: 1 },
@@ -74,9 +116,9 @@ export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
   { label: "93", progDiv: 14.9, progFactor: 1, qualDiv: 12.9, qualFactor: 1 },
   { label: "92", progDiv: 14.6, progFactor: 1, qualDiv: 12.6, qualFactor: 1 },
   { label: "91", progDiv: 14.3, progFactor: 1, qualDiv: 12.3, qualFactor: 1 },
-  { label: "90＋", progDiv: 18, progFactor: 1, qualDiv: 18, qualFactor: 1 },
-  { label: "90★★", progDiv: 13, progFactor: 0.8, qualDiv: 11.5, qualFactor: 0.7 },
-  { label: "90", progDiv: 13, progFactor: 0.9, qualDiv: 11.5, qualFactor: 0.8 },
+  { label: "90◆", progDiv: 18, progFactor: 1, qualDiv: 18, qualFactor: 1 },
+  { label: "90★〜★★★★", progDiv: 13, progFactor: 1, qualDiv: 11.5, qualFactor: 1 },
+  { label: "90", progDiv: 13, progFactor: 1, qualDiv: 11.5, qualFactor: 1 },
   { label: "89", progDiv: 12.9, progFactor: 1, qualDiv: 11.3, qualFactor: 1 },
   { label: "88", progDiv: 12.8, progFactor: 1, qualDiv: 11.2, qualFactor: 1 },
   { label: "87", progDiv: 12.7, progFactor: 1, qualDiv: 11.1, qualFactor: 1 },
@@ -86,7 +128,8 @@ export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
   { label: "83", progDiv: 12.3, progFactor: 1, qualDiv: 10.7, qualFactor: 1 },
   { label: "82", progDiv: 12.2, progFactor: 1, qualDiv: 10.6, qualFactor: 1 },
   { label: "81", progDiv: 12.1, progFactor: 1, qualDiv: 10.5, qualFactor: 1 },
-  { label: "80＋", progDiv: 14, progFactor: 1, qualDiv: 13, qualFactor: 1 },
+  { label: "80◆", progDiv: 14, progFactor: 1, qualDiv: 13, qualFactor: 1 },
+  { label: "80★〜★★★★", progDiv: 11, progFactor: 1, qualDiv: 9, qualFactor: 1 },
   { label: "80", progDiv: 11, progFactor: 1, qualDiv: 9, qualFactor: 1 },
   { label: "79", progDiv: 10.9, progFactor: 1, qualDiv: 8.9, qualFactor: 1 },
   { label: "78", progDiv: 10.8, progFactor: 1, qualDiv: 8.8, qualFactor: 1 },
@@ -97,6 +140,7 @@ export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
   { label: "73", progDiv: 10.3, progFactor: 1, qualDiv: 8.3, qualFactor: 1 },
   { label: "72", progDiv: 10.2, progFactor: 1, qualDiv: 8.2, qualFactor: 1 },
   { label: "71", progDiv: 10.1, progFactor: 1, qualDiv: 8.1, qualFactor: 1 },
+  { label: "70★〜★★★★", progDiv: 9, progFactor: 1, qualDiv: 7, qualFactor: 1 },
   { label: "70", progDiv: 9, progFactor: 1, qualDiv: 7, qualFactor: 1 },
   { label: "69", progDiv: 8.9, progFactor: 1, qualDiv: 6.8, qualFactor: 1 },
   { label: "68", progDiv: 8.8, progFactor: 1, qualDiv: 6.8, qualFactor: 1 },
@@ -117,7 +161,8 @@ export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
   { label: "53", progDiv: 6.3, progFactor: 1, qualDiv: 4.3, qualFactor: 1 },
   { label: "52", progDiv: 6.2, progFactor: 1, qualDiv: 4.3, qualFactor: 1 },
   { label: "51", progDiv: 6.1, progFactor: 1, qualDiv: 3.9, qualFactor: 1 },
-  { label: "50", progDiv: 5, progFactor: 1, qualDiv: 3, qualFactor: 1 },
+  { label: "50★〜★★★★", progDiv: 5, progFactor: 1, qualDiv: 3, qualFactor: 1 },
+  { label: "50以下", progDiv: 5, progFactor: 1, qualDiv: 3, qualFactor: 1 },
 ];
 
 // Stat profile defaults: base stats start blank (0 = not entered yet;

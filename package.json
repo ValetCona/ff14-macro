@@ -1,7 +1,7 @@
 {
   "name": "ff14-macro",
   "version": "0.1.0",
-  "description": "FF14マクロ検討/探索ツール",
+  "description": "FF14マクロ構築ツール",
   "private": true,
   "type": "module",
   "engines": {

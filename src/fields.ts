@@ -44,9 +44,4 @@ export const FIELDS = {
       initialQuality: int(0, 999999),
     },
   },
-  saveSkills: {
-    skills: {
-      waitSeconds: num(0, 60),
-    },
-  },
 };

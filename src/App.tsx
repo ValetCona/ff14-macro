@@ -22,18 +22,24 @@ import { LogicDoc } from "./LogicDoc";
 import { buildMacroChunks, MacroTextSection } from "./MacroText";
 import { copyText } from "./clipboard";
 import { Note } from "./Note";
-import { DifficultiesEditor, SkillsEditor } from "./Masters";
 import { BackupSection } from "./Backup";
+import { ShareLinkButton, ShareLinkNote } from "./ShareLink";
+import {
+  decodeShareToken,
+  shareTokenFromHash,
+  type DecodedShare,
+  type ShareSnapshot,
+} from "./share";
 import fcLogo from "./assets/fc-logo.svg";
 
-// Display-only annotations for the difficulty dropdown (master labels are
-// unchanged): which entry to pick for Cosmic Exploration recipes, verified
-// against in-game efficiency predictions. The coefficient depends on the
-// 「高難易度レシピ」 marking, not on the star count.
+// Display-only annotations for the difficulty dropdown. Lv100 normal
+// recipes pick 100 / 100★〜★★★★ as marked (one shared coefficient,
+// Cosmic Exploration normal included), so only the ◆ entries — the
+// aggregated high-difficulty set and the Cosmic EX+ exception — need
+// explaining.
 const DIFFICULTY_NOTES: Record<string, string> = {
-  "100★★": "コスモエクスプローラー通常（高難易度表記なし）",
-  "100＋": "コスモエクスプローラー高難易度",
-  "100★★★★＋": "コスモエクスプローラー高難易度かつ★4（EX+高難易度）",
+  "100◆": "高難易度レシピ",
+  "100★★★★◆": "コスモエクスプローラーEX+高難易度",
 };
 
 type State = ApiResponse<typeof api, "getState">;
@@ -178,6 +184,12 @@ interface Draft {
   foodOn: boolean;
   medicineOn: boolean;
   steps: string[];
+  // Food / medicine effect values carried by a share link, applied
+  // for display instead of the saved profile so opening a link never
+  // overwrites the recipient's own settings. Null = use the profile.
+  // Not persisted with the macro (only the toggles are saved).
+  foodEffect: EffectDraft | null;
+  medicineEffect: EffectDraft | null;
 }
 
 // A new macro starts from the saved base stats and the last food/medicine
@@ -198,6 +210,8 @@ function blankDraft(profile?: Profile): Draft {
     foodOn: profile?.foodOn ?? false,
     medicineOn: profile?.medicineOn ?? false,
     steps: [],
+    foodEffect: null,
+    medicineEffect: null,
   };
 }
 
@@ -217,6 +231,8 @@ function toDraft(m: Macro): Draft {
     foodOn: m.foodOn,
     medicineOn: m.medicineOn,
     steps: [...m.steps],
+    foodEffect: null,
+    medicineEffect: null,
   };
 }
 
@@ -236,6 +252,72 @@ function macroSaveValues(d: Draft) {
     foodOn: d.foodOn,
     medicineOn: d.medicineOn,
     steps: [...d.steps],
+  };
+}
+
+/** Draft for a macro opened from a share link: an unsaved new macro
+ *  (id null). The link's food / medicine effect values become a
+ *  display override only when they differ from the recipient's saved
+ *  profile, which is never overwritten by opening a link. */
+function draftFromShare(
+  snapshot: ShareSnapshot,
+  profile: ProfileDraft | null,
+): Draft {
+  const sameEffect = (a: EffectDraft | undefined, b: ShareSnapshot["food"]) =>
+    a !== undefined &&
+    (a.name ?? "") === b.name &&
+    (a.cpPercent ?? 0) === b.cpPercent &&
+    (a.cpCap ?? 0) === b.cpCap &&
+    (a.craftsmanshipPercent ?? 0) === b.craftsmanshipPercent &&
+    (a.craftsmanshipCap ?? 0) === b.craftsmanshipCap &&
+    (a.controlPercent ?? 0) === b.controlPercent &&
+    (a.controlCap ?? 0) === b.controlCap;
+  return {
+    id: null,
+    name: snapshot.name,
+    recipeLevel: snapshot.recipeLevel,
+    cp: snapshot.cp,
+    craftsmanship: snapshot.craftsmanship,
+    control: snapshot.control,
+    durabilityMax: snapshot.durabilityMax,
+    requiredProgress: snapshot.requiredProgress,
+    requiredQuality: snapshot.requiredQuality,
+    initialQuality: snapshot.initialQuality,
+    cosmicSteadyHandAllowed: snapshot.cosmicSteadyHandAllowed,
+    foodOn: snapshot.foodOn,
+    medicineOn: snapshot.medicineOn,
+    steps: [...snapshot.steps],
+    foodEffect: sameEffect(profile?.food, snapshot.food)
+      ? null
+      : { ...snapshot.food },
+    medicineEffect: sameEffect(profile?.medicine, snapshot.medicine)
+      ? null
+      : { ...snapshot.medicine },
+  };
+}
+
+/** Snapshot of the macro being edited, for the share link. */
+function snapshotFromDraft(
+  draft: Draft,
+  food: EffectDraft,
+  medicine: EffectDraft,
+): ShareSnapshot {
+  return {
+    name: draft.name.trim(),
+    recipeLevel: draft.recipeLevel,
+    cp: draft.cp,
+    craftsmanship: draft.craftsmanship,
+    control: draft.control,
+    durabilityMax: draft.durabilityMax,
+    requiredProgress: draft.requiredProgress,
+    requiredQuality: draft.requiredQuality,
+    initialQuality: draft.initialQuality,
+    cosmicSteadyHandAllowed: draft.cosmicSteadyHandAllowed,
+    foodOn: draft.foodOn,
+    medicineOn: draft.medicineOn,
+    food: effectFromDraft(food),
+    medicine: effectFromDraft(medicine),
+    steps: [...draft.steps],
   };
 }
 
@@ -390,11 +472,58 @@ function buffChips(b: BuffState): { label: string; title: string }[] {
   return chips;
 }
 
+/** Remove the consumed share hash without reloading (the static
+ *  hosting never sees the hash, and replaceState makes no request).
+ *  Inside the Muse shell location.pathname can carry the full
+ *  public URL instead of a path (see shareBaseUrl in share.ts);
+ *  replaceState with that absolute URL throws when it is not
+ *  same-origin with the document, so fall back to a bare "#",
+ *  which always resolves against the current document. */
+function clearShareHash() {
+  try {
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}`,
+    );
+  } catch {
+    try {
+      window.history.replaceState(null, "", "#");
+    } catch {
+      // Leave the hash; the snapshot is already loaded either way.
+    }
+  }
+}
+
+/** Notice for a macro opened from a share link, including the
+ *  fallbacks for skills / difficulty labels this build does not know
+ *  (master changes must not make old links unopenable). */
+function shareLoadedNotice(
+  decoded: DecodedShare,
+  difficulties: { label: string }[],
+): string {
+  const parts = [
+    "共有リンクから読み込みました。保存済みマクロや自分のステータス設定は変更されていません。残す場合は「名前を付けて新規保存」してください。",
+  ];
+  if (decoded.unknownSkillIds.length > 0) {
+    parts.push(
+      `このバージョンで分からないスキル（ID ${decoded.unknownSkillIds.join("、")}）が含まれています。手順には「不明なスキル」として表示し、計算では0として扱います。`,
+    );
+  }
+  const label = decoded.snapshot.recipeLevel;
+  if (label !== "" && !difficulties.some((d) => d.label === label)) {
+    parts.push(
+      `製作難易度「${label}」は現在の製作難易度一覧にありません。アクション効率は表示されず、工数・品質は0として計算します。`,
+    );
+  }
+  return parts.join("");
+}
+
 export function App() {
   const queryClient = useQueryClient();
   const state = useQuery({ queryKey: ["state"], queryFn: () => api.getState({}) });
   const [tab, setTab] = useState<
-    "manual" | "auto" | "skills" | "difficulties" | "logic"
+    "manual" | "auto" | "logic"
   >("manual");
   // The auto-build tab mounts on first visit (so its initial recipe row
   // carries the manual recipe at that moment) and then stays mounted
@@ -470,8 +599,25 @@ export function App() {
     | { kind: "new" }
     | { kind: "select"; id: number }
     | { kind: "loadToManual"; payload: LoadToManualPayload }
+    | { kind: "share"; decoded: DecodedShare }
     | null
   >(null);
+  // Share link opened in this page: notice shown in the manual tab,
+  // and the initial-load decode (the hash is read once at startup;
+  // later hash changes go through the hashchange handler below).
+  const [shareNotice, setShareNotice] = useState("");
+  const [initialShareToken] = useState(() =>
+    shareTokenFromHash(window.location.hash),
+  );
+  const [initialShare, setInitialShare] = useState<DecodedShare | null>(
+    null,
+  );
+  const [initialShareReady, setInitialShareReady] = useState(
+    initialShareToken === null,
+  );
+  // scrollManualTop is defined further down; the share handlers above
+  // it call through this ref.
+  const scrollManualTopRef = useRef<() => void>(() => {});
   // 素ステータス＋食事・薬品設定（このブラウザに保存）
   const [profile, setProfile] = useState<ProfileDraft | null>(null);
   const [profileStatus, setProfileStatus] = useState("");
@@ -481,14 +627,50 @@ export function App() {
   const profileDraft: ProfileDraft | null =
     profile ?? (data ? toProfileDraft(data.profile) : null);
 
-  // Load the selected (or first) macro into the draft once data arrives,
-  // without clobbering in-progress edits on refetch.
+  // Decode the share link the page was opened with, if any.
   useEffect(() => {
-    if (!data || draft !== null) return;
+    if (initialShareToken === null) return;
+    let cancelled = false;
+    void decodeShareToken(initialShareToken).then((decoded) => {
+      if (cancelled) return;
+      if (decoded) {
+        setInitialShare(decoded);
+      } else {
+        setShareNotice(
+          "共有リンクを読み取れませんでした（リンクが途中で切れている可能性があります）。通常の画面を表示しています。",
+        );
+        clearShareHash();
+      }
+      setInitialShareReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Runs once for the token captured at startup.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Load the selected (or first) macro into the draft once data arrives,
+  // without clobbering in-progress edits on refetch. A share link takes
+  // precedence and opens as an unsaved new macro; saved data and the
+  // stat profile are left untouched.
+  useEffect(() => {
+    if (!data || draft !== null || !initialShareReady) return;
+    if (initialShare) {
+      editRevisionRef.current += 1;
+      setDirty(true);
+      setDraft(
+        draftFromShare(initialShare.snapshot, toProfileDraft(data.profile)),
+      );
+      setShareNotice(shareLoadedNotice(initialShare, data.difficulties));
+      setSaveStatus("共有リンクから読み込みました（未保存）");
+      clearShareHash();
+      return;
+    }
     const savedId = Number(localStorage.getItem(SELECTED_MACRO_KEY));
     const macro = data.macros.find((m) => m.id === savedId);
     setDraft(macro ? toDraft(macro) : blankDraft(data.profile));
-  }, [data, draft]);
+  }, [data, draft, initialShare, initialShareReady]);
 
   // Load the stat profile once; afterwards the local copy is the source
   // (refetches must not clobber in-progress edits).
@@ -496,6 +678,66 @@ export function App() {
     if (!data || profile !== null) return;
     setProfile(toProfileDraft(data.profile));
   }, [data, profile]);
+
+  // --- Share links -------------------------------------------------
+  // Opening a link (initial load above, or a hash change while the
+  // page is already open) shows the snapshot in the manual tab as an
+  // unsaved new macro. The hash is cleared once consumed so a reload
+  // returns to the saved state instead of the shared snapshot.
+  const dirtyRef = useRef(false);
+  useEffect(() => {
+    dirtyRef.current = dirty;
+  }, [dirty]);
+
+  const applyShared = (decoded: DecodedShare) => {
+    editRevisionRef.current += 1;
+    setDirty(true);
+    setConfirmDelete(false);
+    setConfirmDiscard(null);
+    setDraft(
+      draftFromShare(
+        decoded.snapshot,
+        profileDraft ??
+          (data ? toProfileDraft(data.profile) : null),
+      ),
+    );
+    setShareNotice(
+      shareLoadedNotice(decoded, data?.difficulties ?? []),
+    );
+    setSaveStatus("共有リンクから読み込みました（未保存）");
+    setTab("manual");
+    clearShareHash();
+    scrollManualTopRef.current();
+  };
+  const applySharedRef = useRef(applyShared);
+  applySharedRef.current = applyShared;
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const token = shareTokenFromHash(window.location.hash);
+      if (token === null) return;
+      void decodeShareToken(token).then((decoded) => {
+        if (!decoded) {
+          setShareNotice(
+            "共有リンクを読み取れませんでした（リンクが途中で切れている可能性があります）。",
+          );
+          clearShareHash();
+          return;
+        }
+        if (dirtyRef.current) {
+          // Ask before discarding unsaved edits, like the other
+          // load paths; the hash stays until the user decides.
+          setConfirmDiscard({ kind: "share", decoded });
+          setTab("manual");
+          scrollManualTopRef.current();
+          return;
+        }
+        applySharedRef.current(decoded);
+      });
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   // Profile edits save on blur (StatsSection), after a short debounce
   // while typing, and when the page is left (pagehide /
@@ -727,6 +969,27 @@ export function App() {
     syncDraft({ cosmicSteadyHandAllowed: on });
   };
 
+  // Effect-value edits from the ステータス section: while a share-link
+  // override is active they edit the override (this macro only), not
+  // the saved profile; everything else goes to the profile as usual.
+  const handleProfileChange = (
+    patch: Partial<ProfileDraft>,
+    fromAuto: boolean,
+  ) => {
+    const rest: Partial<ProfileDraft> = { ...patch };
+    if (patch.food && draft?.foodEffect) {
+      if (fromAuto) syncDraft({ foodEffect: patch.food });
+      else update({ foodEffect: patch.food });
+      delete rest.food;
+    }
+    if (patch.medicine && draft?.medicineEffect) {
+      if (fromAuto) syncDraft({ medicineEffect: patch.medicine });
+      else update({ medicineEffect: patch.medicine });
+      delete rest.medicine;
+    }
+    if (Object.keys(rest).length > 0) updateProfile(rest);
+  };
+
   const difficulty = useMemo(
     () => data?.difficulties.find((d) => d.label === draft?.recipeLevel),
     [data, draft?.recipeLevel],
@@ -739,11 +1002,25 @@ export function App() {
     craftsmanship: draft?.craftsmanship || 0,
     control: draft?.control || 0,
   };
-  const foodBonus: Stats = profileDraft
-    ? effectBonuses(profileDraft.food, baseStats)
+  // Food / medicine effect values: the share-link override when the
+  // macro came from a link with different values, else the saved
+  // profile. The profile itself is never rewritten by a link.
+  const foodEffectDraft: EffectDraft | null =
+    draft?.foodEffect ?? profileDraft?.food ?? null;
+  const medicineEffectDraft: EffectDraft | null =
+    draft?.medicineEffect ?? profileDraft?.medicine ?? null;
+  const displayProfileDraft: ProfileDraft | null = profileDraft
+    ? {
+        ...profileDraft,
+        food: foodEffectDraft ?? profileDraft.food,
+        medicine: medicineEffectDraft ?? profileDraft.medicine,
+      }
+    : null;
+  const foodBonus: Stats = foodEffectDraft
+    ? effectBonuses(foodEffectDraft, baseStats)
     : { cp: 0, craftsmanship: 0, control: 0 };
-  const medicineBonus: Stats = profileDraft
-    ? effectBonuses(profileDraft.medicine, baseStats)
+  const medicineBonus: Stats = medicineEffectDraft
+    ? effectBonuses(medicineEffectDraft, baseStats)
     : { cp: 0, craftsmanship: 0, control: 0 };
   const effStats: Stats = {
     cp:
@@ -875,6 +1152,7 @@ export function App() {
   };
 
   const doSelectMacro = (macro: Macro) => {
+    setShareNotice("");
     localStorage.setItem(SELECTED_MACRO_KEY, String(macro.id));
     setSaveStatus("");
     setConfirmDelete(false);
@@ -895,6 +1173,7 @@ export function App() {
   };
 
   const doNewMacro = () => {
+    setShareNotice("");
     setConfirmDelete(false);
     setConfirmDiscard(null);
     setSaveStatus("");
@@ -914,6 +1193,7 @@ export function App() {
       setConfirmDelete(false);
       setConfirmDiscard(null);
       setSaveStatus("");
+      setShareNotice("");
       setDraft({
         ...draft,
         id: null,
@@ -941,12 +1221,15 @@ export function App() {
     });
   };
 
+  scrollManualTopRef.current = scrollManualTop;
+
   // Send an auto-build result to the manual tab as an unsaved new
   // macro for hand editing, carrying the recipe settings it was
   // searched with. Stats / food / medicine / コスモステディハンド are
   // the current common settings.
   const doLoadToManual = (payload: LoadToManualPayload) => {
     if (!draft) return;
+    setShareNotice("");
     editRevisionRef.current += 1;
     setDirty(true);
     setConfirmDelete(false);
@@ -988,6 +1271,8 @@ export function App() {
       const macro = data.macros.find((m) => m.id === confirmDiscard.id);
       if (macro) doSelectMacro(macro);
       else setConfirmDiscard(null);
+    } else if (confirmDiscard.kind === "share") {
+      applyShared(confirmDiscard.decoded);
     } else {
       doLoadToManual(confirmDiscard.payload);
     }
@@ -1101,13 +1386,16 @@ export function App() {
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <main className="mx-auto max-w-5xl px-3 pb-16 sm:px-4">
-        <nav aria-label="画面切り替え" className="flex flex-wrap gap-1 pt-3">
+        <header className="pb-1 pt-4">
+          <h1 className="text-xl font-bold tracking-wide sm:text-2xl">
+            FF14マクロ構築ツール
+          </h1>
+        </header>
+        <nav aria-label="画面切り替え" className="flex flex-wrap gap-1 pt-2">
           {(
             [
               ["manual", "手動構築"],
               ["auto", "自動構築"],
-              ["skills", "スキルマスタ"],
-              ["difficulties", "製作難易度マスタ"],
               ["logic", "計算ロジック解説"],
             ] as const
           ).map(([key, label]) => (
@@ -1131,10 +1419,6 @@ export function App() {
         </nav>
 
         <div className="rounded-b-lg rounded-tr-lg bg-[var(--surface)] p-3 shadow-sm sm:p-4">
-          {tab === "skills" && <SkillsEditor initial={data.skills} />}
-          {tab === "difficulties" && (
-            <DifficultiesEditor initial={data.difficulties} />
-          )}
           {tab === "logic" && <LogicDoc />}
 
           {draft && sim && (
@@ -1224,7 +1508,9 @@ export function App() {
                           ? "未保存の変更があります。破棄して新規マクロにしますか？"
                           : confirmDiscard.kind === "select"
                             ? "未保存の変更があります。破棄して別のマクロを読み込みますか？"
-                            : "未保存の変更があります。破棄して自動構築の結果を読み込みますか？"
+                            : confirmDiscard.kind === "share"
+                              ? "未保存の変更があります。破棄して共有リンクのマクロを読み込みますか？"
+                              : "未保存の変更があります。破棄して自動構築の結果を読み込みますか？"
                         : "自動構築の結果を新規マクロとして読み込みますか？"}
                     </span>
                     <button
@@ -1243,7 +1529,10 @@ export function App() {
                       type="button"
                       className={btnCls}
                       disabled={macroMutationPending}
-                      onClick={() => setConfirmDiscard(null)}
+                      onClick={() => {
+                        if (confirmDiscard.kind === "share") clearShareHash();
+                        setConfirmDiscard(null);
+                      }}
                     >
                       やめる
                     </button>
@@ -1257,6 +1546,31 @@ export function App() {
                     : `読み込み中：「${loadedMacro.name}」`
                   : "未保存の新規マクロです。"}
               </p>
+
+              {shareNotice && (
+                <p
+                  role="status"
+                  className="mt-2 rounded-md bg-[var(--buff-bg)] px-3 py-2 text-sm text-[var(--text)]"
+                >
+                  {shareNotice}
+                </p>
+              )}
+              {(draft.foodEffect || draft.medicineEffect) && (
+                <p className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-[var(--warn-bg)] px-3 py-2 text-sm text-[var(--text)]">
+                  <span>
+                    食事・薬品の効果量は共有リンクの値で表示・計算しています（自分の設定は変更されていません。マクロを保存しても効果量自体は保存されず、次回は自分の設定で計算します）。
+                  </span>
+                  <button
+                    type="button"
+                    className={smallBtnCls}
+                    onClick={() =>
+                      update({ foodEffect: null, medicineEffect: null })
+                    }
+                  >
+                    自分の食事・薬品設定に戻す
+                  </button>
+                </p>
+              )}
 
               <div className="mt-3">
                 <label
@@ -1309,10 +1623,23 @@ export function App() {
                     {save.isPending ? "新規保存中…" : "名前を付けて新規保存"}
                   </button>
                 )}
+                <ShareLinkButton
+                  idPrefix="manual"
+                  snapshot={
+                    foodEffectDraft && medicineEffectDraft
+                      ? snapshotFromDraft(
+                          draft,
+                          foodEffectDraft,
+                          medicineEffectDraft,
+                        )
+                      : null
+                  }
+                />
                 <span role="status" className="self-center text-xs text-[var(--dim)]">
                   {saveStatus}
                 </span>
               </div>
+              <ShareLinkNote />
 
               <div className="mt-4 space-y-3">
                 <StatsSection
@@ -1323,7 +1650,7 @@ export function App() {
                   control={draft.control}
                   foodOn={draft.foodOn}
                   medicineOn={draft.medicineOn}
-                  profileDraft={profileDraft}
+                  profileDraft={displayProfileDraft}
                   foodBonus={foodBonus}
                   medicineBonus={medicineBonus}
                   effStats={effStats}
@@ -1332,7 +1659,7 @@ export function App() {
                   onStatsBlur={flushProfileSave}
                   onFoodOn={updateFoodOn}
                   onMedicineOn={updateMedicineOn}
-                  onProfileChange={updateProfile}
+                  onProfileChange={(patch) => handleProfileChange(patch, false)}
                 />
 
                 <section
@@ -1393,11 +1720,22 @@ export function App() {
                       onChange={(v) => update({ initialQuality: v })}
                     />
                   </div>
-                  <Note label="コスモエクスプローラーの製作難易度の選び方" className="mt-1">
-                    通常レシピ（「高難易度レシピ」表記なし。
-                    ★の数によらず通常係数）→「100★★」／高難易度レシピ→「100＋」／
-                    高難易度かつ★4（EX+高難易度）→「100★★★★＋」
+                  <Note label="製作難易度の選び方（Lv100）" className="mt-1">
+                    通常レシピ→「100」または「100★〜★★★★」／
+                    高難易度レシピ→「100◆」／
+                    コスモEX+高難易度→「100★★★★◆」
                   </Note>
+                  {draft.recipeLevel !== "" &&
+                    !data.difficulties.some(
+                      (d) => d.label === draft.recipeLevel,
+                    ) && (
+                      <p
+                        role="status"
+                        className="mt-1 text-xs font-bold text-[var(--warn)]"
+                      >
+                        製作難易度「{draft.recipeLevel}」は現在の製作難易度一覧にありません（共有リンク等で受け取った値）。アクション効率は表示されず、工数・品質は0として計算します。
+                      </p>
+                    )}
                 </section>
 
                 <section
@@ -1575,7 +1913,7 @@ export function App() {
                           <option value="">（なし）</option>
                           {stepName !== "" &&
                             !data.skills.some((s) => s.name === stepName) && (
-                              <option value={stepName}>{stepName}（スキルマスタに無い）</option>
+                              <option value={stepName}>{stepName}（スキル一覧に無い）</option>
                             )}
                           {[...skillGroups.entries()].map(([category, skills]) => (
                             <optgroup key={category} label={category}>
@@ -1751,7 +2089,7 @@ export function App() {
                           ))}
                           {!r.known && (
                             <span className="font-bold text-[var(--warn)]">
-                              スキルマスタに無いスキル（0として計算）
+                              スキル一覧に無いスキル（0として計算）
                             </span>
                           )}
                         </div>
@@ -2029,7 +2367,7 @@ export function App() {
                 medicineOn={
                   guideTrialStats ? guideTrialStats.medicineOn : draft.medicineOn
                 }
-                profileDraft={profileDraft}
+                profileDraft={displayProfileDraft}
                 foodBonus={guideTrialStats ? trialFoodBonus : foodBonus}
                 medicineBonus={
                   guideTrialStats ? trialMedicineBonus : medicineBonus
@@ -2072,7 +2410,7 @@ export function App() {
                       }
                     : autoUpdateMedicineOn
                 }
-                onProfileChange={updateProfile}
+                onProfileChange={(patch) => handleProfileChange(patch, true)}
               />
               <AutoBuild
                 key={autoBuildKey}
@@ -2105,6 +2443,21 @@ export function App() {
                   updateProfile({ groupingStrategy: strategy })
                 }
                 onLoadToManual={loadToManual}
+                shareBase={
+                  foodEffectDraft && medicineEffectDraft
+                    ? {
+                        cp: draft.cp,
+                        craftsmanship: draft.craftsmanship,
+                        control: draft.control,
+                        foodOn: draft.foodOn,
+                        medicineOn: draft.medicineOn,
+                        food: effectFromDraft(foodEffectDraft),
+                        medicine: effectFromDraft(medicineEffectDraft),
+                        cosmicSteadyHandAllowed:
+                          draft.cosmicSteadyHandAllowed,
+                      }
+                    : null
+                }
                 onRegisterGuideStart={registerGuideStart}
                 onGuideDisabledChange={setGuideDisabled}
                 onGuideActiveChange={handleGuideActiveChange}

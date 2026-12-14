@@ -24,6 +24,8 @@ import { api, type ApiResponse } from "./api";
 import { FIELDS } from "./fields";
 import { simulate, type DifficultyDef, type SkillDef } from "./calc";
 import { MacroTextSection, formatSeconds } from "./MacroText";
+import { ShareLinkButton, ShareLinkNote } from "./ShareLink";
+import type { ShareSnapshot } from "./share";
 import { GuideOverlay, type GuideStep } from "./Guide";
 import { Note } from "./Note";
 import {
@@ -55,9 +57,8 @@ const accentBtnCls =
 
 // Same display-only difficulty annotations as the manual recipe form.
 const DIFFICULTY_NOTES: Record<string, string> = {
-  "100★★": "コスモエクスプローラー通常（高難易度表記なし）",
-  "100＋": "コスモエクスプローラー高難易度",
-  "100★★★★＋": "コスモエクスプローラー高難易度かつ★4（EX+高難易度）",
+  "100◆": "高難易度レシピ",
+  "100★★★★◆": "コスモエクスプローラーEX+高難易度",
 };
 
 interface RowDraft {
@@ -97,6 +98,13 @@ export interface LoadToManualPayload {
   };
 }
 
+/** What the copy-paste area shows: a found sequence plus everything
+ *  a share link needs (name + recipe settings; stats / food /
+ *  medicine come from shareBase, captured when the result is shown). */
+export interface CopyAreaPayload extends LoadToManualPayload {
+  label: string;
+}
+
 export interface AutoBuildProps {
   difficulties: (DifficultyDef & { id: number })[];
   skills: SkillDef[];
@@ -134,6 +142,20 @@ export interface AutoBuildProps {
   groupingStrategy: GroupingStrategy;
   onGroupingStrategyChange: (strategy: GroupingStrategy) => void;
   onLoadToManual: (payload: LoadToManualPayload) => void;
+  /** Common settings a share link for the copy-paste area carries
+   *  (base stats, food / medicine incl. effect values, コスモステディ
+   *  ハンド), captured when a result is reflected into the copy area.
+   *  Null until the stat profile has loaded. */
+  shareBase: Omit<
+    ShareSnapshot,
+    | "name"
+    | "recipeLevel"
+    | "durabilityMax"
+    | "requiredProgress"
+    | "requiredQuality"
+    | "initialQuality"
+    | "steps"
+  > | null;
   /** The ガイド start button sits at the very top of the auto tab in
    *  App (above the ステータス section, the guide's first target), so
    *  a first-time user sees it before the fields it explains instead
@@ -175,6 +197,7 @@ export function AutoBuild({
   groupingStrategy,
   onGroupingStrategyChange,
   onLoadToManual,
+  shareBase,
   onRegisterGuideStart,
   onGuideDisabledChange,
   onGuideActiveChange,
@@ -279,10 +302,9 @@ export function AutoBuild({
   const [error, setError] = useState("");
   // Copy-paste area at the bottom of the tab: the last found sequence
   // (or the one picked with 「コピペ欄に反映」).
-  const [copyArea, setCopyArea] = useState<{
-    label: string;
-    steps: string[];
-  } | null>(null);
+  const [copyArea, setCopyArea] = useState<
+    (CopyAreaPayload & { shareBase: AutoBuildProps["shareBase"] }) | null
+  >(null);
   const cancelRef = useRef(false);
 
   // ガイド (spotlight tutorial, started only from the ガイド button):
@@ -335,7 +357,7 @@ export function AutoBuild({
     // run. The pre-guide rows are in the snapshot and come back when
     // the guide ends.
     const trialRow: RowDraft = {
-      ...blankRow("100★★"),
+      ...blankRow("100★〜★★★★"),
       name: "お試しレシピ（IL770新式装備）",
       durabilityMax: 70,
       requiredProgress: 10040,
@@ -634,8 +656,10 @@ export function AutoBuild({
     });
   };
 
-  const showInCopyArea = (label: string, steps: string[], scroll = true) => {
-    setCopyArea({ label, steps: [...steps] });
+  const showInCopyArea = (payload: CopyAreaPayload, scroll = true) => {
+    // Capture the common settings now, so a share link made later
+    // still describes the conditions this result was found under.
+    setCopyArea({ ...payload, steps: [...payload.steps], shareBase });
     if (scroll) {
       requestAnimationFrame(() => {
         document.getElementById("auto-macro-text")?.scrollIntoView({
@@ -850,9 +874,23 @@ export function AutoBuild({
         }
         const firstFound = entries.find((e) => e.result.found && !e.verifyFailed);
         if (firstFound) {
+          const label = singleResultLabel(
+            firstFound.snapshot,
+            firstFound.result.objective,
+          );
           showInCopyArea(
-            singleResultLabel(firstFound.snapshot, firstFound.result.objective),
-            firstFound.result.steps,
+            {
+              label,
+              name: firstFound.snapshot.name || label,
+              steps: firstFound.result.steps,
+              recipe: {
+                recipeLevel: firstFound.snapshot.recipeLevel,
+                durabilityMax: firstFound.snapshot.durabilityMax,
+                requiredProgress: firstFound.snapshot.requiredProgress,
+                requiredQuality: firstFound.snapshot.requiredQuality,
+                initialQuality: firstFound.snapshot.initialQuality || null,
+              },
+            },
             false,
           );
         }
@@ -900,9 +938,21 @@ export function AutoBuild({
         setSharedResult(outcome);
         const firstFound = outcome.groups.find((g) => g.found);
         if (firstFound) {
+          const label = groupLabel(firstFound, recipes, setName.trim());
+          const firstRecipe = recipes[firstFound.recipeIndices[0] ?? -1];
           showInCopyArea(
-            groupLabel(firstFound, recipes, setName.trim()),
-            firstFound.steps,
+            {
+              label,
+              name: label,
+              steps: firstFound.steps,
+              recipe: {
+                recipeLevel: firstRecipe?.difficulty.label ?? "",
+                durabilityMax: firstRecipe?.durabilityMax ?? null,
+                requiredProgress: firstRecipe?.requiredProgress ?? null,
+                requiredQuality: firstRecipe?.requiredQuality ?? null,
+                initialQuality: firstRecipe?.initialQuality || null,
+              },
+            },
             false,
           );
         }
@@ -968,7 +1018,7 @@ export function AutoBuild({
         <>
           <p>ゲーム内のレシピ画面の値を入れる欄です。</p>
           <p className="mt-1">
-            製作難易度はレシピのレベルと★の数（「高難易度レシピ」の表記があれば「＋」付き）で選び、耐久・必要工数・最大品質を写します。初期品質はHQ素材で付く分です（使わない場合は0）。
+            製作難易度はレシピのレベルと★の数（「高難易度レシピ」の表記があれば「◆」付き）で選び、耐久・必要工数・最大品質を写します。初期品質はHQ素材で付く分です（使わない場合は0）。
           </p>
           <p className="mt-1">
             ガイド中はお試しレシピ（IL770新式装備、耐久70・必要工数10040・最大品質21200・初期品質10600）が入っています。
@@ -1042,7 +1092,7 @@ export function AutoBuild({
         <>
           <p>見つかった手順はこのコピペ欄に表示されます。</p>
           <p className="mt-1">
-            1マクロ15行までに分割されているので、「コピー」してゲーム内のマクロに貼り付けます。自分で手順を調整したい場合は、結果の「手動構築タブへ送る」を使います。
+            1マクロ15行までに分割されているので、「コピー」してゲーム内のマクロに貼り付けます。自分で手順を調整したい場合は、結果の「手動構築タブへ送る」を使います。「共有リンクをコピー」で、ステータスやレシピ条件ごとこのマクロを開けるリンクも作れます。
           </p>
           <p className="mt-1">
             手順が見つからなかった場合は、ステータスや食事・薬品、最大手数を見直して再実行してください（「戻る」で自動構築のステップに戻れます）。
@@ -1409,8 +1459,8 @@ export function AutoBuild({
             </li>
           ))}
         </ol>
-        <Note label="コスモエクスプローラーの製作難易度の選び方" className="mt-1">
-          ゲーム内の表記で選びます。「高難易度レシピ」の表記がなければ「100★★」（★の数によらず通常係数）、「高難易度レシピ」なら「100＋」、高難易度かつ★4（EX+高難易度）なら「100★★★★＋」です。
+        <Note label="製作難易度の選び方（Lv100）" className="mt-1">
+          ゲーム内の表記で選びます。「高難易度レシピ」の表記がなければ「100」または「100★〜★★★★」、「高難易度レシピ」なら「100◆」、コスモEX+高難易度なら「100★★★★◆」です。
         </Note>
 
         <div className="mt-2 flex flex-wrap gap-2">
@@ -1952,12 +2002,25 @@ export function AutoBuild({
                   cpLimit={stats.cp}
                   cosmic={cosmic}
                   allowMeister={allowMeister}
-                  onShowInCopyArea={(steps) =>
-                    showInCopyArea(
-                      singleResultLabel(entry.snapshot, entry.result.objective),
+                  onShowInCopyArea={(steps) => {
+                    const label = singleResultLabel(
+                      entry.snapshot,
+                      entry.result.objective,
+                    );
+                    showInCopyArea({
+                      label,
+                      name: entry.snapshot.name || label,
                       steps,
-                    )
-                  }
+                      recipe: {
+                        recipeLevel: entry.snapshot.recipeLevel,
+                        durabilityMax: entry.snapshot.durabilityMax,
+                        requiredProgress: entry.snapshot.requiredProgress,
+                        requiredQuality: entry.snapshot.requiredQuality,
+                        initialQuality:
+                          entry.snapshot.initialQuality || null,
+                      },
+                    });
+                  }}
                   onLoadToManual={() =>
                     onLoadToManual({
                       name:
@@ -2055,9 +2118,7 @@ export function AutoBuild({
                 individualSteps={sharedResult.individualSteps}
                 setName={setName.trim()}
                 cpLimit={stats.cp}
-                onShowInCopyArea={(label, steps) =>
-                  showInCopyArea(label, steps)
-                }
+                onShowInCopyArea={(payload) => showInCopyArea(payload)}
                 onLoadToManual={onLoadToManual}
               />
             ))}
@@ -2075,6 +2136,28 @@ export function AutoBuild({
         sourceLabel={copyArea ? `表示中：${copyArea.label}` : undefined}
         emptyText="自動構築の結果がここに表示されます。編集する場合は、結果の「手動構築タブへ送る」を使ってください。"
       />
+      {copyArea && (
+        <div className="mt-2">
+          <ShareLinkButton
+            idPrefix="auto"
+            snapshot={
+              copyArea.shareBase
+                ? {
+                    ...copyArea.shareBase,
+                    name: copyArea.name,
+                    recipeLevel: copyArea.recipe.recipeLevel,
+                    durabilityMax: copyArea.recipe.durabilityMax,
+                    requiredProgress: copyArea.recipe.requiredProgress,
+                    requiredQuality: copyArea.recipe.requiredQuality,
+                    initialQuality: copyArea.recipe.initialQuality,
+                    steps: copyArea.steps,
+                  }
+                : null
+            }
+          />
+          <ShareLinkNote />
+        </div>
+      )}
 
       {guideStep !== null && (
         <GuideOverlay
@@ -2344,7 +2427,7 @@ function GroupResult({
   individualSteps: (number | null)[];
   setName: string;
   cpLimit: number;
-  onShowInCopyArea: (label: string, steps: string[]) => void;
+  onShowInCopyArea: (payload: CopyAreaPayload) => void;
   onLoadToManual: (payload: LoadToManualPayload) => void;
 }) {
   const names = group.recipeIndices.map(
@@ -2541,7 +2624,20 @@ function GroupResult({
         <button
           type="button"
           className={accentBtnCls}
-          onClick={() => onShowInCopyArea(label, group.steps)}
+          onClick={() =>
+            onShowInCopyArea({
+              label,
+              name: label,
+              steps: group.steps,
+              recipe: {
+                recipeLevel: firstRecipe?.difficulty.label ?? "",
+                durabilityMax: firstRecipe?.durabilityMax ?? null,
+                requiredProgress: firstRecipe?.requiredProgress ?? null,
+                requiredQuality: firstRecipe?.requiredQuality ?? null,
+                initialQuality: firstRecipe?.initialQuality || null,
+              },
+            })
+          }
         >
           コピペ欄に反映
         </button>

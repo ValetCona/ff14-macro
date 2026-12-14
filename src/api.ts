@@ -1,10 +1,12 @@
 // Local persistence for the public (static) build.
 //
 // The Space version stores the same data server-side; here everything
-// lives in localStorage: saved macros, recipe sets, the stat profile,
-// and both masters (skill / recipe difficulty). Master defaults are
-// embedded in defaults.ts; only the user's edits are stored, as part
-// of the single state document below.
+// lives in localStorage: saved macros, recipe sets, and the stat
+// profile. The skill / recipe-difficulty values are fixed in
+// defaults.ts (the master tabs were removed on 2026-12-14); the
+// stored document still carries copies of them for shape
+// compatibility, but they are always replaced with the fixed values
+// on load, so master edits stored by older versions are discarded.
 //
 // The whole document carries a schemaVersion so future format changes
 // can migrate on load (see migrateStored). The JSON backup
@@ -196,12 +198,13 @@ const recipeSetInputSchema = z.object({
 });
 
 // Full-data import (backup restore): replaces macros, recipe sets,
-// the stat profile, and both masters with the exported contents.
-// schemaVersion lets future format changes migrate on import; only
-// version 1 exists so far, and anything else is rejected rather than
-// guessed at.
+// and the stat profile with the exported contents. Version 2 dropped
+// the skill / difficulty masters (fixed values now); a version 1 file
+// still imports, with its master contents validated but ignored and
+// its legacy ＋ difficulty labels normalized to ◆. Anything else is
+// rejected rather than guessed at.
 const importDataSchema = z.object({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.union([z.literal(1), z.literal(2)]),
   macros: z.array(macroInputSchema.omit({ id: true })).max(500),
   recipeSets: z
     .array(
@@ -213,8 +216,8 @@ const importDataSchema = z.object({
     )
     .max(200),
   profile: profileSchema,
-  skills: z.array(skillInputSchema).min(1).max(200),
-  difficulties: z.array(difficultyInputSchema).min(1).max(300),
+  skills: z.array(skillInputSchema).min(1).max(200).optional(),
+  difficulties: z.array(difficultyInputSchema).min(1).max(300).optional(),
 });
 export type ImportData = z.infer<typeof importDataSchema>;
 
@@ -247,12 +250,60 @@ function defaultDocument(): StoredDocument {
   };
 }
 
+// Legacy difficulty labels: high-difficulty recipes carried ＋ until
+// 2026-12-14 and now carry ◆ (after the game's expert-recipe diamond
+// mark), and Lv100 / Lv90 normal ★1–★4 were listed per star count
+// until the same day and are now aggregated into 100★〜★★★★ /
+// 90★〜★★★★ / 80★〜★★★★ / 70★〜★★★★ / 50★〜★★★★ (Lv80 expert ★1–★5◆ likewise into
+// 80◆). Anything stored or imported with an old label is
+// normalized on the way in.
+const LEGACY_DIFFICULTY_LABELS: Record<string, string> = {
+  "100★": "100★〜★★★★",
+  "100★★": "100★〜★★★★",
+  "100★★★": "100★〜★★★★",
+  "100★★★★": "100★〜★★★★",
+  "100★★★★＋": "100★★★★◆",
+  "100＋": "100◆",
+  "90★": "90★〜★★★★",
+  "90★★": "90★〜★★★★",
+  "90★★★": "90★〜★★★★",
+  "90★★★★": "90★〜★★★★",
+  "90＋": "90◆",
+  "80★": "80★〜★★★★",
+  "80★★": "80★〜★★★★",
+  "80★★★": "80★〜★★★★",
+  "80★★★★": "80★〜★★★★",
+  "80★◆": "80◆",
+  "80★★◆": "80◆",
+  "80★★★◆": "80◆",
+  "80★★★★◆": "80◆",
+  "80★★★★★◆": "80◆",
+  "80＋": "80◆",
+  "70★": "70★〜★★★★",
+  "70★★": "70★〜★★★★",
+  "70★★★": "70★〜★★★★",
+  "70★★★★": "70★〜★★★★",
+  "50★": "50★〜★★★★",
+  "50★★": "50★〜★★★★",
+  "50★★★": "50★〜★★★★",
+  "50★★★★": "50★〜★★★★",
+  "50": "50以下",
+};
+
+function normalizeDifficultyLabel(label: string): string {
+  return LEGACY_DIFFICULTY_LABELS[label] ?? label;
+}
+
 /** Bring a stored document of an older schemaVersion up to date.
  *  Only version 1 exists so far; add a case here (transforming the
- *  document step by step) when the stored shape changes, e.g. when a
- *  patch's master updates must reach users who already have stored
- *  masters. Returns null for anything unrecognized, which the caller
- *  treats as "start fresh" rather than guessing. */
+ *  document step by step) when the stored shape changes. Returns
+ *  null for anything unrecognized, which the caller treats as
+ *  "start fresh" rather than guessing. Either way, the skill /
+ *  difficulty values are replaced with the fixed ones and legacy
+ *  difficulty labels in saved data are normalized (＋ to ◆, Lv100 /
+ *  Lv90 / Lv80 / Lv70 / Lv50 per-star labels to 100★〜★★★★ /
+ *  90★〜★★★★ / 80★〜★★★★ / 70★〜★★★★ / 50★〜★★★★, Lv80 expert
+ *  per-star labels to 80◆, plain 50 to 50以下). */
 function migrateStored(raw: unknown): StoredDocument | null {
   if (typeof raw !== "object" || raw === null) return null;
   const doc = raw as Partial<StoredDocument>;
@@ -266,7 +317,25 @@ function migrateStored(raw: unknown): StoredDocument | null {
   );
   return {
     schemaVersion: STORAGE_SCHEMA_VERSION,
-    state: state.data,
+    state: {
+      ...state.data,
+      skills: DEFAULT_SKILLS.map((s, i) => ({ id: i + 1, ...s })),
+      difficulties: DEFAULT_DIFFICULTIES.map((d, i) => ({
+        id: i + 1,
+        ...d,
+      })),
+      macros: state.data.macros.map((m) => ({
+        ...m,
+        recipeLevel: normalizeDifficultyLabel(m.recipeLevel),
+      })),
+      recipeSets: state.data.recipeSets.map((r) => ({
+        ...r,
+        items: r.items.map((item) => ({
+          ...item,
+          recipeLevel: normalizeDifficultyLabel(item.recipeLevel),
+        })),
+      })),
+    },
     nextMacroId: Math.max(doc.nextMacroId ?? 1, maxMacroId + 1),
     nextRecipeSetId: Math.max(doc.nextRecipeSetId ?? 1, maxSetId + 1),
   };
@@ -313,7 +382,12 @@ function parseInput<T>(schema: z.ZodType<T>, value: unknown): T {
 }
 
 function macroFromInput(id: number, input: Omit<MacroInput, "id">): Macro {
-  return { id, ...input, updatedAt: new Date().toISOString() };
+  return {
+    id,
+    ...input,
+    recipeLevel: normalizeDifficultyLabel(input.recipeLevel),
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 // The api surface mirrors the Space version's server actions, so the
@@ -370,73 +444,6 @@ export const api = {
     return { ok: true };
   },
 
-  async saveSkills(args: {
-    skills: z.infer<typeof skillInputSchema>[];
-  }): Promise<{ ok: boolean }> {
-    const skills = parseInput(
-      z.array(skillInputSchema).min(1).max(200),
-      args.skills,
-    );
-    const doc = loadDocument();
-    persist({
-      ...doc,
-      state: {
-        ...doc.state,
-        skills: skills.map((s, i) => ({ id: i + 1, ...s })),
-      },
-    });
-    return { ok: true };
-  },
-
-  async resetSkills(
-    _args: Record<string, never>,
-  ): Promise<{ ok: boolean }> {
-    const doc = loadDocument();
-    persist({
-      ...doc,
-      state: {
-        ...doc.state,
-        skills: DEFAULT_SKILLS.map((s, i) => ({ id: i + 1, ...s })),
-      },
-    });
-    return { ok: true };
-  },
-
-  async saveDifficulties(args: {
-    difficulties: z.infer<typeof difficultyInputSchema>[];
-  }): Promise<{ ok: boolean }> {
-    const difficulties = parseInput(
-      z.array(difficultyInputSchema).min(1).max(300),
-      args.difficulties,
-    );
-    const doc = loadDocument();
-    persist({
-      ...doc,
-      state: {
-        ...doc.state,
-        difficulties: difficulties.map((d, i) => ({ id: i + 1, ...d })),
-      },
-    });
-    return { ok: true };
-  },
-
-  async resetDifficulties(
-    _args: Record<string, never>,
-  ): Promise<{ ok: boolean }> {
-    const doc = loadDocument();
-    persist({
-      ...doc,
-      state: {
-        ...doc.state,
-        difficulties: DEFAULT_DIFFICULTIES.map((d, i) => ({
-          id: i + 1,
-          ...d,
-        })),
-      },
-    });
-    return { ok: true };
-  },
-
   async saveRecipeSet(
     args: z.infer<typeof recipeSetInputSchema>,
   ): Promise<{ id: number }> {
@@ -445,7 +452,10 @@ export const api = {
     const values = {
       name: input.name,
       cosmicSteadyHandAllowed: input.cosmicSteadyHandAllowed,
-      items: input.items,
+      items: input.items.map((item) => ({
+        ...item,
+        recipeLevel: normalizeDifficultyLabel(item.recipeLevel),
+      })),
       updatedAt: new Date().toISOString(),
     };
     if (input.id === null) {
@@ -495,16 +505,22 @@ export const api = {
         macros: data.macros.map((m, i) => ({
           id: i + 1,
           ...m,
+          recipeLevel: normalizeDifficultyLabel(m.recipeLevel),
           updatedAt: now,
         })),
         recipeSets: data.recipeSets.map((r, i) => ({
           id: i + 1,
           ...r,
+          items: r.items.map((item) => ({
+            ...item,
+            recipeLevel: normalizeDifficultyLabel(item.recipeLevel),
+          })),
           updatedAt: now,
         })),
         profile: data.profile,
-        skills: data.skills.map((s, i) => ({ id: i + 1, ...s })),
-        difficulties: data.difficulties.map((d, i) => ({
+        // Fixed values; a version 1 file's masters are ignored.
+        skills: DEFAULT_SKILLS.map((s, i) => ({ id: i + 1, ...s })),
+        difficulties: DEFAULT_DIFFICULTIES.map((d, i) => ({
           id: i + 1,
           ...d,
         })),
