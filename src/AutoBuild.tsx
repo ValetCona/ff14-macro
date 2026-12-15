@@ -2454,25 +2454,28 @@ export function AutoBuild({
             >
               {(
                 [
-                  ["off", "使わない（既定）", false],
+                  ["off", "使わない（既定）", "", false],
                   [
                     "fixed",
-                    "シード固定：毎回同じ揺らぎで実行します。同じ条件なら同じ結果になります。",
+                    "シード固定",
+                    "毎回同じ揺らぎで実行します。同じ条件なら同じ結果になります。",
                     true,
                   ],
                   [
                     "random",
-                    "シードランダム：毎回違う揺らぎで実行します。より短い手順が見つかることがありますが、同じ条件でも結果が変わることがあります。",
+                    "シードランダム",
+                    "毎回違う揺らぎで実行します。より短い手順が見つかることがありますが、同じ条件でも結果が変わることがあります。",
                     true,
                   ],
-                ] as [NoiseRestartMode, string, boolean][]
-              ).map(([value, label, withCount]) => (
-                <div key={value} className="flex flex-wrap items-start gap-2 py-0.5">
-                  <label className="flex min-w-0 flex-1 items-start gap-2">
+                ] as [NoiseRestartMode, string, string, boolean][]
+              ).map(([value, label, description, withCount]) => (
+                <div key={value} className="py-0.5">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <label className="flex min-w-0 items-center gap-2">
                     <input
                       type="radio"
                       name="auto-noise-restart"
-                      className="mt-1 shrink-0"
+                      className="shrink-0"
                       checked={effectiveNoiseRestart === value}
                       disabled={searching || guideActive}
                       onChange={() => onNoiseRestartChange(value)}
@@ -2500,6 +2503,12 @@ export function AutoBuild({
                       />
                       回
                     </label>
+                  )}
+                  </div>
+                  {description && (
+                    <p className="mt-0.5 pl-6 text-xs text-[var(--dim)]">
+                      {description}
+                    </p>
                   )}
                 </div>
               ))}
