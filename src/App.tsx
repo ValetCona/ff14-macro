@@ -77,6 +77,22 @@ interface ProfileDraft {
   // only the mid-size-first cover, "legacy" （大規模優先） only the
   // largest-first cover, "both" runs both and adopts fewer groups.
   groupingStrategy: "mid" | "legacy" | "both";
+  // ノイズ再スタート mode （超ハイスペック向け): "off" (default),
+  // "fixed" (same seeds every run, idempotent), or "random" (fresh
+  // seeds; the result may change between runs). The count is shared
+  // by fixed/random and defaults to 8.
+  noiseRestart: "off" | "fixed" | "random";
+  noiseRestartCount: number;
+  // 並列実行数引き上げ (default off, spec-dependent): raise the
+  // worker cap from 6 to threads-1 (max 15), independently of
+  // ノイズ再スタート.
+  parallelBoostOn: boolean;
+  // Search preferences saved independently of recipe sets.
+  autoMaxSteps: number;
+  sharedTailOverrunOn: boolean;
+  sharedTailOverrunCount: number;
+  sharedMaxStepDiffOn: boolean;
+  sharedMaxStepDiffCount: number;
 }
 
 function toProfileDraft(p: Profile): ProfileDraft {
@@ -92,6 +108,14 @@ function toProfileDraft(p: Profile): ProfileDraft {
     deepSearchOn: p.deepSearchOn,
     aggressiveEvalOn: p.aggressiveEvalOn,
     groupingStrategy: p.groupingStrategy,
+    noiseRestart: p.noiseRestart,
+    noiseRestartCount: p.noiseRestartCount,
+    parallelBoostOn: p.parallelBoostOn,
+    autoMaxSteps: p.autoMaxSteps,
+    sharedTailOverrunOn: p.sharedTailOverrunOn,
+    sharedTailOverrunCount: p.sharedTailOverrunCount,
+    sharedMaxStepDiffOn: p.sharedMaxStepDiffOn,
+    sharedMaxStepDiffCount: p.sharedMaxStepDiffCount,
   };
 }
 
@@ -120,6 +144,26 @@ function fromProfileDraft(p: ProfileDraft): Profile {
     deepSearchOn: p.deepSearchOn,
     aggressiveEvalOn: p.aggressiveEvalOn,
     groupingStrategy: p.groupingStrategy,
+    noiseRestart: p.noiseRestart,
+    noiseRestartCount: Math.min(
+      32,
+      Math.max(1, Math.trunc(p.noiseRestartCount) || 8),
+    ),
+    parallelBoostOn: p.parallelBoostOn,
+    autoMaxSteps: Math.min(
+      60,
+      Math.max(5, Math.trunc(p.autoMaxSteps) || 30),
+    ),
+    sharedTailOverrunOn: p.sharedTailOverrunOn,
+    sharedTailOverrunCount: Math.min(
+      3,
+      Math.max(1, Math.trunc(p.sharedTailOverrunCount) || 2),
+    ),
+    sharedMaxStepDiffOn: p.sharedMaxStepDiffOn,
+    sharedMaxStepDiffCount: Math.min(
+      60,
+      Math.max(0, Math.trunc(p.sharedMaxStepDiffCount) || 0),
+    ),
   };
 }
 
@@ -503,7 +547,7 @@ function shareLoadedNotice(
   difficulties: { label: string }[],
 ): string {
   const parts = [
-    "共有リンクから読み込みました。保存済みマクロや自分のステータス設定は変更されていません。残す場合は「名前を付けて新規保存」してください。",
+    "共有リンクから読み込みました。保存済みマクロや自分のステータス設定は変更されていません。残す場合は「マクロに名前を付けて新規保存」してください。",
   ];
   if (decoded.unknownSkillIds.length > 0) {
     parts.push(
@@ -579,6 +623,12 @@ export function App() {
     );
   }, []);
   const [draft, setDraft] = useState<Draft | null>(null);
+  // コスモステディハンド使用可 is per-recipe situation, so manual and
+  // auto keep separate values (manual: saved with the macro; auto:
+  // saved with the recipe set). They only cross over on explicit
+  // transfers (「手動構築レシピから追加」 / 「手動構築レシピに送る」).
+  // Initialised once from the first loaded macro, then independent.
+  const [autoCosmic, setAutoCosmic] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
@@ -690,9 +740,12 @@ export function App() {
     if (initialShare) {
       editRevisionRef.current += 1;
       setDirty(true);
-      setDraft(
-        draftFromShare(initialShare.snapshot, toProfileDraft(data.profile)),
+      const sharedDraft = draftFromShare(
+        initialShare.snapshot,
+        toProfileDraft(data.profile),
       );
+      setDraft(sharedDraft);
+      setAutoCosmic(sharedDraft.cosmicSteadyHandAllowed);
       setShareNotice(shareLoadedNotice(initialShare, data.difficulties));
       setShareLoaded(true);
       setSaveStatus("共有リンクから読み込みました（未保存）");
@@ -701,7 +754,9 @@ export function App() {
     }
     const savedId = Number(localStorage.getItem(SELECTED_MACRO_KEY));
     const macro = data.macros.find((m) => m.id === savedId);
-    setDraft(macro ? toDraft(macro) : blankDraft(data.profile));
+    const initialDraft = macro ? toDraft(macro) : blankDraft(data.profile);
+    setDraft(initialDraft);
+    setAutoCosmic(initialDraft.cosmicSteadyHandAllowed);
   }, [data, draft, initialShare, initialShareReady]);
 
   // Load the stat profile once; afterwards the local copy is the source
@@ -969,7 +1024,7 @@ export function App() {
   };
 
   // Common settings edited from the auto-build tab (base stats, food /
-  // medicine toggles, コスモステディハンド) are shared with the manual
+  // medicine toggles) are shared with the manual
   // tab through the draft + profile, but do not by themselves dirty
   // the macro being edited: exploring in the auto tab must not mark
   // the saved macro as having unsaved changes. The new values show
@@ -1000,7 +1055,27 @@ export function App() {
     updateProfile({ medicineOn: on });
   };
   const autoUpdateCosmic = (on: boolean) => {
-    syncDraft({ cosmicSteadyHandAllowed: on });
+    setAutoCosmic(on);
+  };
+  // Loading a recipe set restores its saved base stats and
+  // food/medicine toggles into the common settings (and therefore
+  // the saved profile), like opening the corresponding manual macro
+  // conditions in the auto tab. Effect values stay common settings.
+  const applySetStats = (values: {
+    cp: number;
+    craftsmanship: number;
+    control: number;
+    foodOn: boolean;
+    medicineOn: boolean;
+  }) => {
+    syncDraft(values);
+    updateProfile({
+      baseCp: values.cp,
+      baseCraftsmanship: values.craftsmanship,
+      baseControl: values.control,
+      foodOn: values.foodOn,
+      medicineOn: values.medicineOn,
+    });
   };
 
   // Effect-value edits from the ステータス section: while a share-link
@@ -1262,8 +1337,9 @@ export function App() {
 
   // Send an auto-build result to the manual tab as an unsaved new
   // macro for hand editing, carrying the recipe settings it was
-  // searched with. Stats / food / medicine / コスモステディハンド are
-  // the current common settings.
+  // searched with, including コスモステディハンド使用可 (the auto
+  // tab's own value crosses over on this explicit transfer). Stats /
+  // food / medicine are the current common settings.
   const doLoadToManual = (payload: LoadToManualPayload) => {
     if (!draft) return;
     setShareNotice("");
@@ -1282,6 +1358,7 @@ export function App() {
       requiredProgress: payload.recipe.requiredProgress,
       requiredQuality: payload.recipe.requiredQuality,
       initialQuality: payload.recipe.initialQuality,
+      cosmicSteadyHandAllowed: payload.cosmicSteadyHandAllowed,
       steps: [...payload.steps],
     });
     setTab("manual");
@@ -1321,6 +1398,14 @@ export function App() {
   const deepSearchOn = profileDraft?.deepSearchOn ?? true;
   const aggressiveEvalOn = profileDraft?.aggressiveEvalOn ?? true;
   const groupingStrategy = profileDraft?.groupingStrategy ?? "mid";
+  const noiseRestart = profileDraft?.noiseRestart ?? "off";
+  const noiseRestartCount = profileDraft?.noiseRestartCount ?? 8;
+  const parallelBoostOn = profileDraft?.parallelBoostOn ?? false;
+  const autoMaxSteps = profileDraft?.autoMaxSteps ?? 30;
+  const sharedTailOverrunOn = profileDraft?.sharedTailOverrunOn ?? false;
+  const sharedTailOverrunCount = profileDraft?.sharedTailOverrunCount ?? 2;
+  const sharedMaxStepDiffOn = profileDraft?.sharedMaxStepDiffOn ?? false;
+  const sharedMaxStepDiffCount = profileDraft?.sharedMaxStepDiffCount ?? 2;
 
   // Presentation text for sharing: macro name + recipe specs + the
   // reverse-calculated requirements (no 必要耐久値).
@@ -1711,8 +1796,8 @@ export function App() {
                       onClick={() => saveCurrentMacro(true)}
                     >
                       {save.isPending && save.variables?.overwrite
-                        ? "上書き保存中…"
-                        : `上書き保存${dirty ? "（未保存の変更あり）" : ""}`}
+                        ? "マクロを上書き保存中…"
+                        : `マクロを上書き保存${dirty ? "（未保存の変更あり）" : ""}`}
                     </button>
                     <button
                       type="button"
@@ -1721,8 +1806,8 @@ export function App() {
                       onClick={() => saveCurrentMacro(false)}
                     >
                       {save.isPending && !save.variables?.overwrite
-                        ? "新規保存中…"
-                        : "別名で新規保存"}
+                        ? "マクロを新規保存中…"
+                        : "マクロを別名で新規保存"}
                     </button>
                   </>
                 ) : (
@@ -1732,7 +1817,7 @@ export function App() {
                     disabled={macroMutationPending}
                     onClick={() => saveCurrentMacro(false)}
                   >
-                    {save.isPending ? "新規保存中…" : "名前を付けて新規保存"}
+                    {save.isPending ? "マクロを新規保存中…" : "マクロに名前を付けて新規保存"}
                   </button>
                 )}
                 <span role="status" className="self-center text-xs text-[var(--dim)]">
@@ -1835,13 +1920,9 @@ export function App() {
                         製作難易度「{draft.recipeLevel}」は現在の製作難易度一覧にありません（共有リンク等で受け取った値）。アクション効率は表示されず、工数・品質は0として計算します。
                       </p>
                     )}
-                </section>
-
-                <section
-                  aria-label="コスモエクスプローラー"
-                  className="rounded-lg border border-[var(--border)] p-3"
-                >
-                  <h2 className="mb-2 text-sm font-bold">コスモエクスプローラー</h2>
+                  <div className="mt-4 border-t border-[var(--border)] pt-3">
+                    <h3 className="text-sm font-bold">使用できるスキル</h3>
+                    <div className="mt-2">
                   <div className="flex items-start gap-2">
                     <input
                       id="cosmic-steady-hand"
@@ -1862,6 +1943,8 @@ export function App() {
                         （ヘイスティタッチ／デアリングタッチ／突貫作業が確定成功になります）。
                         ミラクルマテリアルは計算に含めていません。
                       </Note>
+                    </div>
+                  </div>
                     </div>
                   </div>
                 </section>
@@ -2462,8 +2545,14 @@ export function App() {
 
           {draft && visitedAuto && (
             <div hidden={tab !== "auto"}>
-              <div className="mb-2 flex justify-end">
-                <button
+              <AutoBuild
+                key={autoBuildKey}
+                difficulties={data.difficulties}
+                skills={data.skills}
+                stats={guideTrialStats ? trialEffStats : effStats}
+                recipeSets={data.recipeSets}
+                guideButton={(
+<button
                   type="button"
                   className="rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] shadow-sm disabled:opacity-40"
                   disabled={guideDisabled}
@@ -2476,7 +2565,8 @@ export function App() {
                 >
                   ガイド
                 </button>
-              </div>
+                )}
+                statsSection={(
               <StatsSection
                 idPrefix="auto"
                 commonNote={
@@ -2542,12 +2632,7 @@ export function App() {
                 }
                 onProfileChange={(patch) => handleProfileChange(patch, true)}
               />
-              <AutoBuild
-                key={autoBuildKey}
-                difficulties={data.difficulties}
-                skills={data.skills}
-                stats={guideTrialStats ? trialEffStats : effStats}
-                recipeSets={data.recipeSets}
+                )}
                 currentRecipe={{
                   name: draft.name,
                   recipeLevel: draft.recipeLevel,
@@ -2555,9 +2640,18 @@ export function App() {
                   requiredProgress: draft.requiredProgress,
                   requiredQuality: draft.requiredQuality,
                   initialQuality: draft.initialQuality,
+                  cosmicSteadyHandAllowed: draft.cosmicSteadyHandAllowed,
                 }}
-                cosmic={draft.cosmicSteadyHandAllowed}
+                cosmic={autoCosmic}
                 onCosmicChange={autoUpdateCosmic}
+                baseStats={{
+                  cp: draft.cp,
+                  craftsmanship: draft.craftsmanship,
+                  control: draft.control,
+                }}
+                foodOn={draft.foodOn}
+                medicineOn={draft.medicineOn}
+                onApplySetStats={applySetStats}
                 splitSeOn={macroSplitSeOn}
                 onSplitSeChange={(on) => updateProfile({ macroSplitSeOn: on })}
                 deepSearchOn={deepSearchOn}
@@ -2572,6 +2666,38 @@ export function App() {
                 onGroupingStrategyChange={(strategy) =>
                   updateProfile({ groupingStrategy: strategy })
                 }
+                noiseRestart={noiseRestart}
+                onNoiseRestartChange={(mode) =>
+                  updateProfile({ noiseRestart: mode })
+                }
+                noiseRestartCount={noiseRestartCount}
+                onNoiseRestartCountChange={(count) =>
+                  updateProfile({ noiseRestartCount: count })
+                }
+                parallelBoostOn={parallelBoostOn}
+                onParallelBoostChange={(on) =>
+                  updateProfile({ parallelBoostOn: on })
+                }
+                maxSteps={autoMaxSteps}
+                onMaxStepsChange={(count) =>
+                  updateProfile({ autoMaxSteps: count })
+                }
+                tailOverrunOn={sharedTailOverrunOn}
+                onTailOverrunOnChange={(on) =>
+                  updateProfile({ sharedTailOverrunOn: on })
+                }
+                tailOverrunCount={sharedTailOverrunCount}
+                onTailOverrunCountChange={(count) =>
+                  updateProfile({ sharedTailOverrunCount: count })
+                }
+                maxStepDiffOn={sharedMaxStepDiffOn}
+                onMaxStepDiffOnChange={(on) =>
+                  updateProfile({ sharedMaxStepDiffOn: on })
+                }
+                maxStepDiffCount={sharedMaxStepDiffCount}
+                onMaxStepDiffCountChange={(count) =>
+                  updateProfile({ sharedMaxStepDiffCount: count })
+                }
                 onLoadToManual={loadToManual}
                 shareBase={
                   foodEffectDraft && medicineEffectDraft
@@ -2583,8 +2709,7 @@ export function App() {
                         medicineOn: draft.medicineOn,
                         food: effectFromDraft(foodEffectDraft),
                         medicine: effectFromDraft(medicineEffectDraft),
-                        cosmicSteadyHandAllowed:
-                          draft.cosmicSteadyHandAllowed,
+                        cosmicSteadyHandAllowed: autoCosmic,
                       }
                     : null
                 }

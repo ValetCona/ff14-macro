@@ -201,4 +201,12 @@ export const DEFAULT_PROFILE: Profile = {
   deepSearchOn: true,
   aggressiveEvalOn: true,
   groupingStrategy: "mid",
+  noiseRestart: "off",
+  noiseRestartCount: 8,
+  parallelBoostOn: false,
+  autoMaxSteps: 30,
+  sharedTailOverrunOn: false,
+  sharedTailOverrunCount: 2,
+  sharedMaxStepDiffOn: false,
+  sharedMaxStepDiffCount: 2,
 };

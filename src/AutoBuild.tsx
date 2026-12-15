@@ -18,7 +18,7 @@
 // goes to the copy-paste area at the bottom of this tab, or to the manual
 // tab as a new macro for hand editing.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { FIELDS } from "./fields";
@@ -29,10 +29,13 @@ import type { ShareSnapshot } from "./share";
 import { GuideOverlay, type GuideStep } from "./Guide";
 import { Note } from "./Note";
 import {
+  MAX_NOISE_RESTART_COUNT,
   midGroupingSizeCap,
+  normalizeNoiseRestartCount,
   searchMacro,
   searchSharedMacro,
   type GroupingStrategy,
+  type NoiseRestartMode,
   type SearchObjective,
   type SearchResult,
   type SearchRunProgress,
@@ -41,7 +44,12 @@ import {
   type SharedRejectedGroup,
   type SharedSearchOutcome,
 } from "./search";
-import { cancelSearchPool, ensureSearchPool } from "./searchPool";
+import {
+  BOOSTED_WORKER_CAP,
+  cancelSearchPool,
+  ensureSearchPool,
+  intendedWorkerCount,
+} from "./searchPool";
 
 type State = ApiResponse<typeof api, "getState">;
 type RecipeSet = State["recipeSets"][number];
@@ -89,6 +97,8 @@ function blankRow(recipeLevel = ""): RowDraft {
 export interface LoadToManualPayload {
   name: string;
   steps: string[];
+  /** Auto tab's コスモステディハンド使用可, carried over on transfer. */
+  cosmicSteadyHandAllowed: boolean;
   recipe: {
     recipeLevel: string;
     durabilityMax: number | null;
@@ -111,7 +121,12 @@ export interface AutoBuildProps {
   /** Effective stats (base + food/medicine) from the common settings. */
   stats: { cp: number; craftsmanship: number; control: number };
   recipeSets: RecipeSet[];
-  /** Manual tab's recipe, for the initial row / 「手動構築のレシピ設定から追加」. */
+  /** Guide button and the common ステータス section, rendered by App
+   *  but placed here so the set header (selector / name / save) sits
+   *  above the stats, mirroring the manual tab. */
+  guideButton: ReactNode;
+  statsSection: ReactNode;
+  /** Manual tab's recipe, for the initial row / 「手動構築レシピから追加」. */
   currentRecipe: {
     name: string;
     recipeLevel: string;
@@ -119,11 +134,30 @@ export interface AutoBuildProps {
     requiredProgress: number | null;
     requiredQuality: number | null;
     initialQuality: number | null;
+    /** Manual tab's コスモステディハンド使用可; reflected into the
+     *  auto tab only by 「手動構築レシピから追加」. */
+    cosmicSteadyHandAllowed: boolean;
   };
-  /** コスモステディハンド使用可, shared with the manual tab. Saved with
-   *  the recipe set; loading a set restores it. */
+  /** コスモステディハンド使用可 for the auto tab, independent of the
+   *  manual tab. Saved with the recipe set; loading a set restores it. */
   cosmic: boolean;
   onCosmicChange: (on: boolean) => void;
+  /** Base stats and food/medicine toggles saved with the recipe set,
+   *  as in a manual macro. Effect values remain common settings. */
+  baseStats: {
+    cp: number | null;
+    craftsmanship: number | null;
+    control: number | null;
+  };
+  foodOn: boolean;
+  medicineOn: boolean;
+  onApplySetStats: (values: {
+    cp: number;
+    craftsmanship: number;
+    control: number;
+    foodOn: boolean;
+    medicineOn: boolean;
+  }) => void;
   /** マクロ分割SE switch for the copy-paste area (saved preference). */
   splitSeOn: boolean;
   onSplitSeChange: (on: boolean) => void;
@@ -141,6 +175,32 @@ export interface AutoBuildProps {
    *  (full set first), or both with fewer groups adopted. */
   groupingStrategy: GroupingStrategy;
   onGroupingStrategyChange: (strategy: GroupingStrategy) => void;
+  /** ノイズ再スタート mode （超ハイスペック向け, saved preference,
+   *  default "off"): extra 手数最小 passes with ±5% score noise.
+   *  "fixed" reuses the same seeds every run (idempotent), "random"
+   *  draws fresh seeds (the result may change between runs). */
+  noiseRestart: NoiseRestartMode;
+  onNoiseRestartChange: (mode: NoiseRestartMode) => void;
+  /** Noise-restart passes per search (saved preference, default 8,
+   *  shared by fixed/random). */
+  noiseRestartCount: number;
+  onNoiseRestartCountChange: (count: number) => void;
+  /** 並列実行数引き上げ (saved preference, default off): raise the
+   *  worker cap to threads-1 (max 15) instead of 6, independently
+   *  of ノイズ再スタート. The actual count is spec-dependent. */
+  parallelBoostOn: boolean;
+  onParallelBoostChange: (on: boolean) => void;
+  /** Search preferences saved independently of recipe sets. */
+  maxSteps: number;
+  onMaxStepsChange: (count: number) => void;
+  tailOverrunOn: boolean;
+  onTailOverrunOnChange: (on: boolean) => void;
+  tailOverrunCount: number;
+  onTailOverrunCountChange: (count: number) => void;
+  maxStepDiffOn: boolean;
+  onMaxStepDiffOnChange: (on: boolean) => void;
+  maxStepDiffCount: number;
+  onMaxStepDiffCountChange: (count: number) => void;
   onLoadToManual: (payload: LoadToManualPayload) => void;
   /** Common settings a share link for the copy-paste area carries
    *  (base stats, food / medicine incl. effect values, コスモステディ
@@ -180,14 +240,69 @@ interface SingleSnapshot {
   initialQuality: number;
 }
 
+/** Conditions of the last シードランダム search, captured so a retry
+ *  can rerun only the noise passes (fresh seeds) under exactly
+ *  the same conditions and keep the better result. Null when the
+ *  last search was not a random-seed 手数最小 search （シード固定
+ *  retries would reproduce the same result, so no retry is
+ *  offered then). */
+type NoiseRetryContext =
+  | {
+      kind: "individual";
+      stats: { cp: number; craftsmanship: number; control: number };
+      allowMeister: boolean;
+      cosmic: boolean;
+      maxSteps: number;
+    }
+  | {
+      kind: "shared";
+      recipes: SharedRecipeInput[];
+      stats: { cp: number; craftsmanship: number; control: number };
+      allowMeister: boolean;
+      cosmic: boolean;
+      maxSteps: number;
+      tailOverrunAllowed: number;
+      maxStepDiff: number | null;
+      groupingStrategy: GroupingStrategy;
+      setName: string;
+    };
+
+/** Is shared outcome `a` better than `b` (for the noise retry)?
+ *  Covering every recipe first, then fewer groups, more found
+ *  groups, fewer total steps, less total CP. */
+function sharedOutcomeBetter(
+  a: SharedSearchOutcome,
+  b: SharedSearchOutcome,
+): boolean {
+  const key = (o: SharedSearchOutcome): number[] => [
+    o.allCovered ? 0 : 1,
+    o.groups.length,
+    -o.groups.filter((g) => g.found).length,
+    o.groups.reduce((sum, g) => sum + (g.found ? g.steps.length : 0), 0),
+    o.groups.reduce((sum, g) => sum + (g.found ? g.totalCp : 0), 0),
+  ];
+  const ka = key(a);
+  const kb = key(b);
+  for (let i = 0; i < ka.length; i++) {
+    if ((ka[i] ?? 0) !== (kb[i] ?? 0)) return (ka[i] ?? 0) < (kb[i] ?? 0);
+  }
+  return false;
+}
+
 export function AutoBuild({
   difficulties,
   skills,
   stats,
   recipeSets,
+  guideButton,
+  statsSection,
   currentRecipe,
   cosmic,
   onCosmicChange,
+  baseStats,
+  foodOn,
+  medicineOn,
+  onApplySetStats,
   splitSeOn,
   onSplitSeChange,
   deepSearchOn,
@@ -196,6 +311,22 @@ export function AutoBuild({
   onAggressiveEvalChange,
   groupingStrategy,
   onGroupingStrategyChange,
+  noiseRestart,
+  onNoiseRestartChange,
+  noiseRestartCount,
+  onNoiseRestartCountChange,
+  parallelBoostOn,
+  onParallelBoostChange,
+  maxSteps: savedMaxSteps,
+  onMaxStepsChange,
+  tailOverrunOn,
+  onTailOverrunOnChange,
+  tailOverrunCount,
+  onTailOverrunCountChange,
+  maxStepDiffOn,
+  onMaxStepDiffOnChange,
+  maxStepDiffCount,
+  onMaxStepDiffCountChange,
   onLoadToManual,
   shareBase,
   onRegisterGuideStart,
@@ -254,22 +385,22 @@ export function AutoBuild({
   // 末尾はみ出し許容 (shared search only): recipes may complete at
   // different points of the final progress-action run, wasting up to
   // this many lines after their own completion.
-  const [tailOverrunOn, setTailOverrunOn] = useState(false);
-  const [tailOverrunCount, setTailOverrunCount] = useState(2);
+  // Tail-overrun and step-difference settings are saved preferences
+  // owned by App, independent of the loaded recipe set.
   // 個別マクロとの手数差の制限 (shared search only): off = no limit
   // (previous behaviour). When on, a group is rejected if any recipe's
   // step difference versus its individual macro exceeds the count
   // (maximum criterion), and smaller combinations are tried instead.
   // The count is kept while toggled off so re-enabling restores it.
-  const [maxStepDiffOn, setMaxStepDiffOn] = useState(false);
-  const [maxStepDiffCount, setMaxStepDiffCount] = useState(2);
+  // (Their values arrive as props; see AutoBuildProps.)
   // 深掘りモード / 積極評価 are 軽量化オプション owned by App (saved in
   // the stat profile, both default on): deepSearchOn raises the beam
   // search's per-bucket cap (20 -> 200) in every search this tab runs
   // (single / 個別 / 共用, including the single-recipe searches inside
   // grouping); aggressiveEvalOn adds the aggressive second pass for
   // 手数最小. Turning them off lightens the search on slow devices.
-  const [maxSteps, setMaxSteps] = useState(30);
+  // Maximum steps is likewise a saved preference owned by App; the
+  // guide overrides it locally below.
   const [searching, setSearching] = useState(false);
   // Row key of a 「このレシピだけ自動構築」run in flight, for its button label.
   const [searchingRowKey, setSearchingRowKey] = useState<number | null>(null);
@@ -299,6 +430,24 @@ export function AutoBuild({
     null,
   );
   const [sharedRecipes, setSharedRecipes] = useState<SharedRecipeInput[]>([]);
+  // シードランダム retry: conditions of the last random-seed search,
+  // how many noise batches (initial run + retries) the current best
+  // result has been through, and the total seeds across them (the
+  // per-batch count is configurable and may change between retries).
+  const [noiseRetryContext, setNoiseRetryContext] =
+    useState<NoiseRetryContext | null>(null);
+  const [noiseAttempts, setNoiseAttempts] = useState(0);
+  // Whether the latest noise-restart retry improved on the
+  // previous best, shown below the 「もう一度試す」 block. The
+  // initial run does not report this.
+  const [noiseUpdateNote, setNoiseUpdateNote] = useState<string | null>(
+    null,
+  );
+  const [noiseSeedTotal, setNoiseSeedTotal] = useState(0);
+  // 探索の強さ starts folded; the guide force-opens it on its
+  // 探索の強さ step (see strengthOpenEffective below).
+  const [strengthOpen, setStrengthOpen] = useState(false);
+  const [retryingNoise, setRetryingNoise] = useState(false);
   const [error, setError] = useState("");
   // Copy-paste area at the bottom of the tab: the last found sequence
   // (or the one picked with 「コピペ欄に反映」).
@@ -330,15 +479,27 @@ export function AutoBuild({
     mode: "shared" | "individual";
     objective: SearchObjective;
     allowMeister: boolean;
-    maxSteps: number;
     cosmic: boolean;
     selectedSetId: number | null;
     setName: string;
     dirty: boolean;
+    strengthOpen: boolean;
   } | null>(null);
   const guideActive = guideStep !== null;
   const effectiveDeepSearchOn = guideActive ? false : deepSearchOn;
   const effectiveAggressiveEvalOn = guideActive ? false : aggressiveEvalOn;
+  // The guide also forces ノイズ再スタート and 並列実行数引き上げ
+  // off (lightest search), as local overrides; the saved
+  // preferences are never touched.
+  const effectiveNoiseRestart: NoiseRestartMode = guideActive
+    ? "off"
+    : noiseRestart;
+  const effectiveNoiseRestartCount =
+    normalizeNoiseRestartCount(noiseRestartCount);
+  const effectiveParallelBoostOn = guideActive ? false : parallelBoostOn;
+  const maxSteps = guideActive ? 30 : savedMaxSteps;
+  const parallelWorkerCapWithoutBoost = intendedWorkerCount();
+  const parallelWorkerCapWithBoost = intendedWorkerCount(BOOSTED_WORKER_CAP);
 
   const startGuide = () => {
     guideSnapshotRef.current = {
@@ -346,11 +507,11 @@ export function AutoBuild({
       mode,
       objective,
       allowMeister,
-      maxSteps,
       cosmic,
       selectedSetId,
       setName,
       dirty,
+      strengthOpen,
     };
     // The trial recipe is a practical one (IL770新式装備） rather than
     // a made-up easy case, so the guide's search behaves like a real
@@ -369,7 +530,6 @@ export function AutoBuild({
     setObjective("steps");
     setAllowMeister(false);
     if (cosmic) onCosmicChange(false);
-    setMaxSteps(30);
     setGuideRunDone(false);
     setSelectedSetId(null);
     setSetName("");
@@ -388,11 +548,11 @@ export function AutoBuild({
     setMode(snapshot.mode);
     setObjective(snapshot.objective);
     setAllowMeister(snapshot.allowMeister);
-    setMaxSteps(snapshot.maxSteps);
     if (snapshot.cosmic !== cosmic) onCosmicChange(snapshot.cosmic);
     setSelectedSetId(snapshot.selectedSetId);
     setSetName(snapshot.setName);
     setDirty(snapshot.dirty);
+    setStrengthOpen(snapshot.strengthOpen);
   };
 
   // Hand the guide starter to App's tab-top button. Re-registered on
@@ -474,6 +634,29 @@ export function AutoBuild({
     setSaveStatus("");
   };
 
+  // Base stats and food/medicine toggles are part of the set, but
+  // they are edited in the common ステータス section outside this
+  // component. Compare them with the loaded set so editing them
+  // (in either tab) marks the set as having unsaved changes. Sets
+  // saved before these fields existed have nulls and do not dirty
+  // on load; their next save captures the current values.
+  useEffect(() => {
+    if (!loadedSet || guideActive) return;
+    const differs =
+      (loadedSet.cp !== null && loadedSet.cp !== (baseStats.cp ?? 0)) ||
+      (loadedSet.craftsmanship !== null &&
+        loadedSet.craftsmanship !== (baseStats.craftsmanship ?? 0)) ||
+      (loadedSet.control !== null &&
+        loadedSet.control !== (baseStats.control ?? 0)) ||
+      (loadedSet.foodOn !== null && loadedSet.foodOn !== foodOn) ||
+      (loadedSet.medicineOn !== null &&
+        loadedSet.medicineOn !== medicineOn);
+    if (differs) markDirty();
+    // markDirty is stable in effect; loadedSet identity changes on
+    // save/load, which is exactly when re-checking is wanted.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedSet, baseStats, foodOn, medicineOn, guideActive]);
+
   const updateRow = (key: number, patch: Partial<RowDraft>) => {
     markDirty();
     setRows((prev) =>
@@ -485,6 +668,22 @@ export function AutoBuild({
     setSelectedSetId(set.id);
     setSetName(set.name);
     onCosmicChange(set.cosmicSteadyHandAllowed);
+    setAllowMeister(set.meisterAllowed);
+    if (
+      set.cp !== null &&
+      set.craftsmanship !== null &&
+      set.control !== null &&
+      set.foodOn !== null &&
+      set.medicineOn !== null
+    ) {
+      onApplySetStats({
+        cp: set.cp,
+        craftsmanship: set.craftsmanship,
+        control: set.control,
+        foodOn: set.foodOn,
+        medicineOn: set.medicineOn,
+      });
+    }
     setRows(
       set.items.map((item) => ({
         ...blankRow(item.recipeLevel),
@@ -525,6 +724,12 @@ export function AutoBuild({
       overwrite: boolean;
       name: string;
       cosmicSteadyHandAllowed: boolean;
+      meisterAllowed: boolean;
+      cp: number;
+      craftsmanship: number;
+      control: number;
+      foodOn: boolean;
+      medicineOn: boolean;
       items: RecipeSet["items"];
       revision: number;
     }) =>
@@ -532,6 +737,12 @@ export function AutoBuild({
         id: vars.id,
         name: vars.name,
         cosmicSteadyHandAllowed: vars.cosmicSteadyHandAllowed,
+        meisterAllowed: vars.meisterAllowed,
+        cp: vars.cp,
+        craftsmanship: vars.craftsmanship,
+        control: vars.control,
+        foodOn: vars.foodOn,
+        medicineOn: vars.medicineOn,
         items: vars.items,
       }),
     onMutate: (vars) => {
@@ -546,6 +757,12 @@ export function AutoBuild({
           id: overlayId,
           name: vars.name,
           cosmicSteadyHandAllowed: vars.cosmicSteadyHandAllowed,
+          meisterAllowed: vars.meisterAllowed,
+          cp: vars.cp,
+          craftsmanship: vars.craftsmanship,
+          control: vars.control,
+          foodOn: vars.foodOn,
+          medicineOn: vars.medicineOn,
           items: vars.items,
           updatedAt: new Date().toISOString(),
         });
@@ -644,6 +861,12 @@ export function AutoBuild({
       overwrite: id !== null,
       name: setName.trim() || "無題セット",
       cosmicSteadyHandAllowed: cosmic,
+      meisterAllowed: allowMeister,
+      cp: Math.trunc(baseStats.cp ?? 0) || 0,
+      craftsmanship: Math.trunc(baseStats.craftsmanship ?? 0) || 0,
+      control: Math.trunc(baseStats.control ?? 0) || 0,
+      foodOn,
+      medicineOn,
       items: rows.map((r) => ({
         name: r.name.trim(),
         recipeLevel: r.recipeLevel,
@@ -715,6 +938,7 @@ export function AutoBuild({
       return;
     }
     setError("");
+    setNoiseUpdateNote(null);
     setIndividualResults(null);
     setSharedResult(null);
     setProgressInfo(null);
@@ -728,6 +952,29 @@ export function AutoBuild({
       60,
       Math.max(5, Math.trunc(maxSteps) || 30),
     );
+    // Capture the retry context for シードランダム (individual here;
+    // shared below, once its recipes are built). Any other search
+    // clears it, so the retry button only follows a random-seed
+    // 手数最小 result.
+    if (
+      effectiveNoiseRestart === "random" &&
+      runObjective === "steps" &&
+      !runShared
+    ) {
+      setNoiseRetryContext({
+        kind: "individual",
+        stats: { ...stats },
+        allowMeister,
+        cosmic,
+        maxSteps: maxStepsValue,
+      });
+      setNoiseAttempts(1);
+      setNoiseSeedTotal(effectiveNoiseRestartCount);
+    } else if (!runShared) {
+      setNoiseRetryContext(null);
+      setNoiseAttempts(0);
+      setNoiseSeedTotal(0);
+    }
     try {
       if (!runShared) {
         // Single recipe, 個別モード, or one targeted row: search each
@@ -736,7 +983,10 @@ export function AutoBuild({
         // row's passes queue as tasks); entries stay in registration
         // order either way.
         const runStartedAt = performance.now();
-        const workers = await ensureSearchPool();
+        const workers = await ensureSearchPool(
+          undefined,
+          effectiveParallelBoostOn ? BOOSTED_WORKER_CAP : undefined,
+        );
         const entriesByIndex = new Map<
           number,
           NonNullable<typeof individualResults>["entries"][number]
@@ -802,6 +1052,9 @@ export function AutoBuild({
               initialQuality: snapshot.initialQuality,
               deepSearch: effectiveDeepSearchOn,
               aggressiveSearch: effectiveAggressiveEvalOn,
+              noiseRestart: effectiveNoiseRestart,
+              noiseRestartCount: effectiveNoiseRestartCount,
+              parallelBoost: effectiveParallelBoostOn,
               progressLabel: snapshot.name || undefined,
             },
             (info) => {
@@ -883,6 +1136,7 @@ export function AutoBuild({
               label,
               name: firstFound.snapshot.name || label,
               steps: firstFound.result.steps,
+              cosmicSteadyHandAllowed: cosmic,
               recipe: {
                 recipeLevel: firstFound.snapshot.recipeLevel,
                 durabilityMax: firstFound.snapshot.durabilityMax,
@@ -909,6 +1163,32 @@ export function AutoBuild({
             initialQuality: Math.max(0, Math.trunc(r.initialQuality ?? 0)),
           };
         });
+        const tailOverrunValue = tailOverrunOn
+          ? Math.min(3, Math.max(1, Math.trunc(tailOverrunCount) || 1))
+          : 0;
+        const maxStepDiffValue = maxStepDiffOn
+          ? Math.max(0, Math.min(60, Math.trunc(maxStepDiffCount) || 0))
+          : null;
+        if (effectiveNoiseRestart === "random") {
+          setNoiseRetryContext({
+            kind: "shared",
+            recipes,
+            stats: { ...stats },
+            allowMeister,
+            cosmic,
+            maxSteps: maxStepsValue,
+            tailOverrunAllowed: tailOverrunValue,
+            maxStepDiff: maxStepDiffValue,
+            groupingStrategy,
+            setName: setName.trim(),
+          });
+          setNoiseAttempts(1);
+          setNoiseSeedTotal(effectiveNoiseRestartCount);
+        } else {
+          setNoiseRetryContext(null);
+          setNoiseAttempts(0);
+          setNoiseSeedTotal(0);
+        }
         const outcome = await searchSharedMacro(
           recipes,
           stats,
@@ -917,14 +1197,13 @@ export function AutoBuild({
             allowMeister,
             allowCosmicSteadyHand: cosmic,
             maxSteps: maxStepsValue,
-            tailOverrunAllowed: tailOverrunOn
-              ? Math.min(3, Math.max(1, Math.trunc(tailOverrunCount) || 1))
-              : 0,
-            maxStepDiff: maxStepDiffOn
-              ? Math.max(0, Math.min(60, Math.trunc(maxStepDiffCount) || 0))
-              : null,
+            tailOverrunAllowed: tailOverrunValue,
+            maxStepDiff: maxStepDiffValue,
             deepSearch: effectiveDeepSearchOn,
             aggressiveSearch: effectiveAggressiveEvalOn,
+            noiseRestart: effectiveNoiseRestart,
+            noiseRestartCount: effectiveNoiseRestartCount,
+            parallelBoost: effectiveParallelBoostOn,
             groupingStrategy,
           },
           (info) => setProgressInfo(info),
@@ -945,6 +1224,7 @@ export function AutoBuild({
               label,
               name: label,
               steps: firstFound.steps,
+              cosmicSteadyHandAllowed: cosmic,
               recipe: {
                 recipeLevel: firstRecipe?.difficulty.label ?? "",
                 durabilityMax: firstRecipe?.durabilityMax ?? null,
@@ -967,6 +1247,285 @@ export function AutoBuild({
       setSearchingRowKey(null);
       setProgressInfo(null);
       if (runFinished && guideActive) setGuideRunDone(true);
+    }
+  };
+
+  // シードランダム retry: rerun only the noise passes with fresh
+  // seeds under the captured conditions (the deterministic passes
+  // are not rerun) and keep the better of the new candidate and
+  // the current best, per recipe (individual) or per outcome
+  // (shared). Attempts accumulate, so the best can only improve.
+  const retryNoise = async () => {
+    if (searching || guideActive || !noiseRetryContext) return;
+    const context = noiseRetryContext;
+    setError("");
+    setNoiseUpdateNote(null);
+    setSearching(true);
+    setRetryingNoise(true);
+    cancelRef.current = false;
+    try {
+      if (context.kind === "individual") {
+        if (!individualResults) return;
+        const workers = await ensureSearchPool(
+          undefined,
+          effectiveParallelBoostOn ? BOOSTED_WORKER_CAP : undefined,
+        );
+        let completed = 0;
+        const rowProgress = new Map<number, SearchRunProgress>();
+        const emitProgress = () => {
+          let explored = 0;
+          const activeTasks: SearchRunProgress["activeTasks"] = [];
+          for (const info of rowProgress.values()) {
+            explored += info.explored;
+            activeTasks.push(...info.activeTasks);
+          }
+          setProgressInfo({
+            label: "ノイズ再スタート再試行中",
+            completed,
+            total: individualResults.entries.length,
+            workers,
+            explored,
+            activeTasks,
+          });
+        };
+        emitProgress();
+        const entries = await Promise.all(
+          individualResults.entries.map(async (entry, idx) => {
+            const difficulty = difficulties.find(
+              (d) => d.label === entry.snapshot.recipeLevel,
+            );
+            if (!difficulty) return entry;
+            const params = {
+              cp: context.stats.cp,
+              craftsmanship: context.stats.craftsmanship,
+              control: context.stats.control,
+              durabilityMax: entry.snapshot.durabilityMax,
+              requiredProgress: entry.snapshot.requiredProgress,
+              requiredQuality: entry.snapshot.requiredQuality,
+              cosmicSteadyHandAllowed: context.cosmic,
+            };
+            const candidate = await searchMacro(
+              params,
+              difficulty,
+              skills,
+              {
+                objective: "steps",
+                allowMeister: context.allowMeister,
+                allowCosmicSteadyHand: context.cosmic,
+                maxSteps: context.maxSteps,
+                initialQuality: entry.snapshot.initialQuality,
+                deepSearch: false,
+                aggressiveSearch: false,
+                noiseRestart: "random",
+                noiseRestartCount: effectiveNoiseRestartCount,
+                parallelBoost: effectiveParallelBoostOn,
+                noiseOnly: true,
+                progressLabel: entry.snapshot.name || undefined,
+              },
+              (info) => {
+                rowProgress.set(idx, info);
+                emitProgress();
+              },
+              () => cancelRef.current,
+            );
+            completed++;
+            emitProgress();
+            let verifyFailed = false;
+            if (candidate.found) {
+              const verify = simulate(
+                params,
+                difficulty,
+                skills,
+                candidate.steps,
+              );
+              verifyFailed =
+                verify.failStep !== null ||
+                verify.completeStep !== candidate.steps.length ||
+                verify.totalCp > context.stats.cp ||
+                verify.totalQuality + entry.snapshot.initialQuality <
+                  entry.snapshot.requiredQuality;
+            }
+            const better =
+              candidate.found &&
+              !verifyFailed &&
+              (!entry.result.found ||
+                entry.verifyFailed ||
+                candidate.steps.length < entry.result.steps.length ||
+                (candidate.steps.length === entry.result.steps.length &&
+                  candidate.totalCp < entry.result.totalCp));
+            if (better) {
+              return {
+                ...entry,
+                verifyFailed: false,
+                result: {
+                  ...candidate,
+                  explored: entry.result.explored + candidate.explored,
+                  elapsedMs: entry.result.elapsedMs + candidate.elapsedMs,
+                },
+              };
+            }
+            return {
+              ...entry,
+              result: {
+                ...entry.result,
+                explored: entry.result.explored + candidate.explored,
+              },
+            };
+          }),
+        );
+        if (cancelRef.current) {
+          setError("自動構築を中止しました。");
+          return;
+        }
+        setIndividualResults({
+          ...individualResults,
+          entries,
+          parallelWorkers: workers,
+        });
+        {
+          const updated = entries
+            .map((entry, i) => ({ entry, before: individualResults.entries[i] }))
+            .filter(
+              ({ entry, before }) =>
+                entry.result.found &&
+                !entry.verifyFailed &&
+                (!before?.result.found ||
+                  before.verifyFailed ||
+                  entry.result.steps.length < before.result.steps.length ||
+                  (entry.result.steps.length === before.result.steps.length &&
+                    entry.result.totalCp < before.result.totalCp)),
+            );
+          setNoiseUpdateNote(
+            updated.length > 0
+              ? `ノイズ再スタート再試行：更新あり（${updated
+                  .map(
+                    ({ entry, before }) =>
+                      `${entry.snapshot.name || "レシピ"} ${before?.result.found && !before.verifyFailed ? `${before.result.steps.length}手・CP${before.result.totalCp}` : "見つからず"}→${entry.result.steps.length}手・CP${entry.result.totalCp}`,
+                  )
+                  .join("、")}）`
+              : "ノイズ再スタート再試行：更新なし（前回までの最良を維持）",
+          );
+        }
+        setNoiseAttempts((a) => a + 1);
+        setNoiseSeedTotal((a) => a + effectiveNoiseRestartCount);
+        const firstFound = entries.find(
+          (e) => e.result.found && !e.verifyFailed,
+        );
+        if (firstFound) {
+          const label = singleResultLabel(
+            firstFound.snapshot,
+            firstFound.result.objective,
+          );
+          showInCopyArea(
+            {
+              label,
+              name: firstFound.snapshot.name || label,
+              steps: firstFound.result.steps,
+              cosmicSteadyHandAllowed: cosmic,
+              recipe: {
+                recipeLevel: firstFound.snapshot.recipeLevel,
+                durabilityMax: firstFound.snapshot.durabilityMax,
+                requiredProgress: firstFound.snapshot.requiredProgress,
+                requiredQuality: firstFound.snapshot.requiredQuality,
+                initialQuality: firstFound.snapshot.initialQuality || null,
+              },
+            },
+            false,
+          );
+        }
+      } else {
+        if (!sharedResult) return;
+        const outcome = await searchSharedMacro(
+          context.recipes,
+          context.stats,
+          skills,
+          {
+            allowMeister: context.allowMeister,
+            allowCosmicSteadyHand: context.cosmic,
+            maxSteps: context.maxSteps,
+            tailOverrunAllowed: context.tailOverrunAllowed,
+            maxStepDiff: context.maxStepDiff,
+            deepSearch: false,
+            aggressiveSearch: false,
+            noiseRestart: "random",
+            noiseRestartCount: effectiveNoiseRestartCount,
+            parallelBoost: effectiveParallelBoostOn,
+            noiseOnly: true,
+            groupingStrategy: context.groupingStrategy,
+          },
+          (info) =>
+            setProgressInfo({ ...info, label: "ノイズ再スタート再試行中" }),
+          () => cancelRef.current,
+        );
+        if (cancelRef.current) {
+          setError("自動構築を中止しました。");
+          return;
+        }
+        setNoiseAttempts((a) => a + 1);
+        setNoiseSeedTotal((a) => a + effectiveNoiseRestartCount);
+        {
+          const totalSteps = (groups: typeof sharedResult.groups) =>
+            groups.reduce(
+              (sum, g) => sum + (g.found ? g.steps.length : 0),
+              0,
+            );
+          const totalCp = (groups: typeof sharedResult.groups) =>
+            groups.reduce((sum, g) => sum + (g.found ? g.totalCp : 0), 0);
+          setNoiseUpdateNote(
+            sharedOutcomeBetter(outcome, sharedResult)
+              ? `ノイズ再スタート再試行：更新あり（${sharedResult.groups.length}グループ・合計${totalSteps(sharedResult.groups)}手・CP${totalCp(sharedResult.groups)}→${outcome.groups.length}グループ・合計${totalSteps(outcome.groups)}手・CP${totalCp(outcome.groups)}）`
+              : "ノイズ再スタート再試行：更新なし（前回までの最良を維持）",
+          );
+        }
+        if (sharedOutcomeBetter(outcome, sharedResult)) {
+          setSharedResult({
+            ...outcome,
+            explored: sharedResult.explored + outcome.explored,
+            elapsedMs: sharedResult.elapsedMs + outcome.elapsedMs,
+          });
+          const firstFound = outcome.groups.find((g) => g.found);
+          if (firstFound) {
+            const label = groupLabel(
+              firstFound,
+              context.recipes,
+              context.setName,
+            );
+            const firstRecipe =
+              context.recipes[firstFound.recipeIndices[0] ?? -1];
+            showInCopyArea(
+              {
+                label,
+                name: label,
+                steps: firstFound.steps,
+                cosmicSteadyHandAllowed: context.cosmic,
+                recipe: {
+                  recipeLevel: firstRecipe?.difficulty.label ?? "",
+                  durabilityMax: firstRecipe?.durabilityMax ?? null,
+                  requiredProgress: firstRecipe?.requiredProgress ?? null,
+                  requiredQuality: firstRecipe?.requiredQuality ?? null,
+                  initialQuality: firstRecipe?.initialQuality || null,
+                },
+              },
+              false,
+            );
+          }
+        } else {
+          setSharedResult({
+            ...sharedResult,
+            explored: sharedResult.explored + outcome.explored,
+            elapsedMs: sharedResult.elapsedMs + outcome.elapsedMs,
+            parallelWorkers: outcome.parallelWorkers,
+          });
+        }
+      }
+    } catch (e) {
+      setError(
+        `自動構築中にエラーが発生しました：${e instanceof Error ? e.message : String(e)}`,
+      );
+    } finally {
+      setSearching(false);
+      setRetryingNoise(false);
+      setProgressInfo(null);
     }
   };
 
@@ -1059,10 +1618,10 @@ export function AutoBuild({
         <>
           <p>探索の精度と時間のバランスを調整する設定です。</p>
           <p className="mt-1">
-            「深掘りモード」は途中で残す候補を大幅に増やして短い手順を見つけやすくする設定で、時間はおおむね10倍前後かかります。「積極評価」は手数を減らすことを優先した評価でも探索し、短い方を採用する設定です。どちらも既定はオン（結果優先）です。遅い場合はまず深掘りモードを切り、それでも遅ければ積極評価も切ってください。
+            「深掘りモード」は途中で残す候補を大幅に増やして短い手順を見つけやすくする設定で、時間はおおむね10倍前後かかります。「積極評価」は手数を減らすことを優先した評価でも探索し、短い方を採用する設定です。どちらも既定はオン（結果優先）です。遅い場合はまず深掘りモードを切り、それでも遅ければ積極評価も切ってください。「ノイズ再スタート」は高性能なPC向けの追加設定で、既定はオフです。「並列実行数引き上げ」は同時実行数を増やす設定で、既定はオフです（実際に増えるかどうかはCPUのスレッド数次第です）。
           </p>
           <p className="mt-1">
-            ガイド中はお試しのため両方オフの最軽量設定になっていて、ガイドを終えると元の設定に戻ります。
+            ガイド中はお試しのため最軽量設定になっていて、ガイドを終えると元の設定に戻ります。
           </p>
         </>
       ),
@@ -1092,7 +1651,7 @@ export function AutoBuild({
         <>
           <p>見つかった手順はこのコピペ欄に表示されます。</p>
           <p className="mt-1">
-            1マクロ15行までに分割されているので、「コピー」してゲーム内のマクロに貼り付けます。自分で手順を調整したい場合は、結果の「手動構築タブへ送る」を使います。「共有リンクをコピー」で、ステータスやレシピ条件ごとこのマクロを開けるリンクも作れます。
+            1マクロ15行までに分割されているので、「コピー」してゲーム内のマクロに貼り付けます。自分で手順を調整したい場合は、結果の「手動構築レシピに送る」を使います。「共有リンクをコピー」で、ステータスやレシピ条件ごとこのマクロを開けるリンクも作れます。
           </p>
           <p className="mt-1">
             手順が見つからなかった場合は、ステータスや食事・薬品、最大手数を見直して再実行してください（「戻る」で自動構築のステップに戻れます）。
@@ -1102,96 +1661,74 @@ export function AutoBuild({
     },
   ];
 
+  // 探索の強さ is folded by default, but the guide's 探索の強さ step
+  // explains these very options, so force it open for that step
+  // (the pre-guide open/closed state is restored when the guide
+  // ends, via the snapshot).
+  const guideOnStrengthStep =
+    guideStep !== null &&
+    guideSteps[guideStep]?.target === '[data-guide="strength"]';
+  const strengthOpenEffective = strengthOpen || guideOnStrengthStep;
+  const strengthSummary = [
+    `深掘り${effectiveDeepSearchOn ? "オン" : "オフ"}`,
+    `積極評価${effectiveAggressiveEvalOn ? "オン" : "オフ"}`,
+    effectiveNoiseRestart === "off"
+      ? "ノイズ再スタートなし"
+      : `ノイズ再スタート${effectiveNoiseRestartCount}回（${
+          effectiveNoiseRestart === "fixed" ? "シード固定" : "シードランダム"
+        }）`,
+    `並列実行数引き上げ${effectiveParallelBoostOn ? "オン" : "オフ"}`,
+  ].join("／");
+
+  // The same save buttons appear above the ステータス section
+  // (mirroring the manual tab) and below the recipe rows, so saving
+  // after entering recipes is not far away.
+  const renderSaveButtons = () => (
+    <>
+          {loadedSet ? (
+            <>
+              <button
+                type="button"
+                className={btnCls}
+                disabled={setMutationPending || rows.length === 0}
+                onClick={() => saveCurrentSet(loadedSet.id)}
+              >
+                {saveSet.isPending && saveSet.variables?.overwrite
+                  ? "セットを上書き保存中…"
+                  : `セットを上書き保存${dirty ? "（未保存の変更あり）" : ""}`}
+              </button>
+              <button
+                type="button"
+                className={btnCls}
+                disabled={setMutationPending || rows.length === 0}
+                onClick={() => saveCurrentSet(null)}
+              >
+                {saveSet.isPending && !saveSet.variables?.overwrite
+                  ? "セットを新規保存中…"
+                  : "セットを別名で新規保存"}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className={btnCls}
+              disabled={setMutationPending || rows.length === 0}
+              onClick={() => saveCurrentSet(null)}
+            >
+              {saveSet.isPending
+                ? "セットを新規保存中…"
+                : "セットに名前を付けて新規保存"}
+            </button>
+          )}
+          <span role="status" className="self-center text-xs text-[var(--dim)]">
+            {saveStatus}
+          </span>
+    </>
+  );
+
   return (
     <>
-      <section
-        aria-label="自動構築"
-        className="mt-4 rounded-lg border border-[var(--border)] p-3"
-      >
-        <h2 className="mb-1 text-base font-bold">自動構築</h2>
-        <Note label="自動構築の仕様・注意" className="mb-2">
-          <p>
-            登録したレシピに対して、条件を満たすスキル手順を探します。探索方法はビームサーチ（途中の候補手順を評価して有望なものだけを残しながら1手ずつ伸ばしていく方法）です。詳しい仕様は「計算ロジック解説」タブにあります。
-          </p>
-          <p className="mt-2">
-            <strong>モード：</strong>
-            「個別マクロ」（既定。レシピごとに別々のマクロを探します。目的は全レシピ共通）と「共用マクロ」（複数レシピ向け・上級者向け。全レシピを1つのマクロで完成させます。目的は手数最小に固定で、共用マクロ専用の設定が増えます）から選べます。
-          </p>
-          <p className="mt-2">
-            <strong>ステータスと対象スキル：</strong>
-            実効ステータス（CP {stats.cp}／作業精度{" "}
-            {stats.craftsmanship}／加工精度 {stats.control}
-            、食事・薬品込み）で探します。
-            {cosmic
-              ? "コスモステディハンドの効果中は、ヘイスティタッチ／デアリングタッチ／突貫作業も候補に含めます（効果外では使いません）。"
-              : "成功率が100%でないスキル（ヘイスティタッチ／デアリングタッチ／突貫作業）は候補に含めません。"}
-            匠の早業・設計変更・経過観察は候補から除外し、秘訣／集中加工／集中作業は一心不乱の効果中のみ使います。
-          </p>
-          <p className="mt-2">
-            <strong>目的：</strong>
-            「手数最小」は最も短い手順、「実行時間最小」はマクロの&lt;wait.X&gt;の合計が最も短い手順、「品質の余裕最大」はCP上限内で到達品質が最大になる手順です。品質の余裕最大では、品質が必要値に届かない場合も到達品質と必要初期品質を表示します。
-          </p>
-          <p className="mt-2">
-            <strong>共用マクロの条件：</strong>
-            品質は各レシピで必要値に届けばよく、超過しても構いません。品質に届く前に完成する手順は認めず、既定では全レシピが同じ最終手で完成する形を探します。末尾はみ出しの許容や手数差の制限など、共用マクロ専用の設定は、共用マクロを選んだときに表示されます。
-          </p>
-          <p className="mt-2">
-            <strong>グループ分け：</strong>
-            全レシピを1つにまとめられない場合は、グループに分けた分割案を提示します（単独でも手順が見つからないレシピは別に表示します）。分割の試し方は「グループ分け方式」で選べます。結果には、レシピごとに個別マクロより何手増えるかも表示します。
-          </p>
-          <p className="mt-2">
-            <strong>並列探索：</strong>
-            互いに独立した探索は並列に実行します（同時に実行する数はCPUのスレッド数から決め、最大6）。並列に実行しても、採用される結果は1つずつ順に実行した場合と同じになるよう調整しています。並列実行が使えない環境では、自動的に1つずつ順に実行します。
-          </p>
-          <p className="mt-2">
-            <strong>注意：</strong>
-            探索は候補を絞り込みながら進めるため、最適な手順が必ず見つかる保証はなく、手順が見つからなくても存在しないことの証明にはなりません。条件によっては数十秒〜数分かかることがあります（途中で中止できます）。遅い場合は「探索の強さ」の2設定を切ってください。
-          </p>
-        </Note>
-        <div data-guide="mode" className="mb-3 flex flex-wrap items-center gap-2">
-          <span id="auto-mode-label" className="text-sm font-bold">
-            自動構築モード
-          </span>
-          <div
-            role="group"
-            aria-labelledby="auto-mode-label"
-            className="flex overflow-hidden rounded-md border border-[var(--border)]"
-          >
-            {(
-              [
-                ["individual", "個別マクロ"],
-                ["shared", "共用マクロ"],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={mode === value}
-                disabled={searching}
-                className={`px-4 py-1.5 text-sm disabled:opacity-50 ${
-                  mode === value
-                    ? "bg-[var(--accent)] font-bold text-[var(--on-accent)]"
-                    : "bg-[var(--surface-alt)] text-[var(--text)]"
-                }`}
-                onClick={() => {
-                  if (mode === value) return;
-                  setMode(value);
-                  setIndividualResults(null);
-                  setSharedResult(null);
-                  setError("");
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <span className="text-xs text-[var(--dim)]">
-            {mode === "shared"
-              ? "複数レシピ向け（上級者向け）：全レシピを1つのマクロで完成"
-              : "レシピごとに別々のマクロを自動構築"}
-          </span>
-        </div>
-
+      <div className="mb-4">
         <div className="flex flex-wrap items-center gap-2">
           <label className="sr-only" htmlFor="recipe-set-select">
             保存済みレシピセット
@@ -1299,11 +1836,12 @@ export function AutoBuild({
                 セットを削除
               </button>
             ))}
+          <div className="ml-auto">{guideButton}</div>
         </div>
         <p className="mt-2 text-xs text-[var(--dim)]">
           {loadedSet
             ? dirty
-              ? `読み込み中：「${loadedSet.name}」— 未保存の変更があります（「上書き保存」でこのセットに反映されます）`
+              ? `読み込み中：「${loadedSet.name}」— 未保存の変更があります（「セットを上書き保存」で反映されます）`
               : `読み込み中：「${loadedSet.name}」`
             : "未保存の新規セットです。"}
         </p>
@@ -1326,6 +1864,101 @@ export function AutoBuild({
               setSetName(e.target.value);
             }}
           />
+        </div>
+
+        <div className="mt-2 flex flex-wrap gap-2">
+          {renderSaveButtons()}
+        </div>
+      </div>
+      {statsSection}
+      <section
+        aria-label="レシピ"
+        className="mt-4 rounded-lg border border-[var(--border)] p-3"
+      >
+        <h2 className="mb-1 text-base font-bold">レシピ</h2>
+        <Note label="自動構築の仕様・注意" className="mb-2">
+          <p>
+            登録したレシピに対して、条件を満たすスキル手順を探します。探索方法はビームサーチ（途中の候補手順を評価して有望なものだけを残しながら1手ずつ伸ばしていく方法）です。詳しい仕様は「計算ロジック解説」タブにあります。
+          </p>
+          <p className="mt-2">
+            <strong>モード：</strong>
+            「個別マクロ」（既定。レシピごとに別々のマクロを探します。目的は全レシピ共通）と「共用マクロ」（複数レシピ向け・上級者向け。全レシピを1つのマクロで完成させます。目的は手数最小に固定で、共用マクロ専用の設定が増えます）から選べます。
+          </p>
+          <p className="mt-2">
+            <strong>ステータスと対象スキル：</strong>
+            実効ステータス（CP {stats.cp}／作業精度{" "}
+            {stats.craftsmanship}／加工精度 {stats.control}
+            、食事・薬品込み）で探します。
+            {cosmic
+              ? "コスモステディハンドの効果中は、ヘイスティタッチ／デアリングタッチ／突貫作業も候補に含めます（効果外では使いません）。"
+              : "成功率が100%でないスキル（ヘイスティタッチ／デアリングタッチ／突貫作業）は候補に含めません。"}
+            匠の早業・設計変更・経過観察は候補から除外し、秘訣／集中加工／集中作業は一心不乱の効果中のみ使います。
+          </p>
+          <p className="mt-2">
+            <strong>目的：</strong>
+            「手数最小」は最も短い手順、「実行時間最小」はマクロの&lt;wait.X&gt;の合計が最も短い手順、「品質の余裕最大」はCP上限内で到達品質が最大になる手順です。品質の余裕最大では、品質が必要値に届かない場合も到達品質と必要初期品質を表示します。
+          </p>
+          <p className="mt-2">
+            <strong>共用マクロの条件：</strong>
+            品質は各レシピで必要値に届けばよく、超過しても構いません。品質に届く前に完成する手順は認めず、既定では全レシピが同じ最終手で完成する形を探します。末尾はみ出しの許容や手数差の制限など、共用マクロ専用の設定は、共用マクロを選んだときに表示されます。
+          </p>
+          <p className="mt-2">
+            <strong>グループ分け：</strong>
+            全レシピを1つにまとめられない場合は、グループに分けた分割案を提示します（単独でも手順が見つからないレシピは別に表示します）。分割の試し方は「グループ分け方式」で選べます。結果には、レシピごとに個別マクロより何手増えるかも表示します。
+          </p>
+          <p className="mt-2">
+            <strong>並列探索：</strong>
+            互いに独立した探索は並列に実行します（同時に実行する数はCPUのスレッド数から決めます。「並列実行数引き上げ」がオンならスレッド数−1・最大15、オフ（既定）なら最大6です）。並列に実行しても、採用される結果は1つずつ順に実行した場合と同じになるよう調整しています（ノイズ再スタートの「シードランダム」では、実行ごとに結果が変わることがあります）。並列実行が使えない環境では、自動的に1つずつ順に実行します。
+          </p>
+          <p className="mt-2">
+            <strong>注意：</strong>
+            探索は候補を絞り込みながら進めるため、最適な手順が必ず見つかる保証はなく、手順が見つからなくても存在しないことの証明にはなりません。条件によっては数十秒〜数分かかることがあります（途中で中止できます）。遅い場合は「探索の強さ」で深掘りモード・積極評価を切り、ノイズ再スタートを使わないでください。
+          </p>
+        </Note>
+        <div data-guide="mode" className="mb-3 flex flex-wrap items-center gap-2">
+          <span id="auto-mode-label" className="text-sm font-bold">
+            自動構築モード
+          </span>
+          <div
+            role="group"
+            aria-labelledby="auto-mode-label"
+            className="flex overflow-hidden rounded-md border border-[var(--border)]"
+          >
+            {(
+              [
+                ["individual", "個別マクロ"],
+                ["shared", "共用マクロ"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={mode === value}
+                disabled={searching}
+                className={`px-4 py-1.5 text-sm disabled:opacity-50 ${
+                  mode === value
+                    ? "bg-[var(--accent)] font-bold text-[var(--on-accent)]"
+                    : "bg-[var(--surface-alt)] text-[var(--text)]"
+                }`}
+                onClick={() => {
+                  if (mode === value) return;
+                  setMode(value);
+                  setIndividualResults(null);
+                  setSharedResult(null);
+                  setNoiseRetryContext(null);
+                  setNoiseAttempts(0);
+                  setError("");
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className="text-xs text-[var(--dim)]">
+            {mode === "shared"
+              ? "複数レシピ向け（上級者向け）：全レシピを1つのマクロで完成"
+              : "レシピごとに別々のマクロを自動構築"}
+          </span>
         </div>
 
         <ol className="mt-3 space-y-2">
@@ -1479,6 +2112,7 @@ export function AutoBuild({
             className={btnCls}
             onClick={() => {
               markDirty();
+              onCosmicChange(currentRecipe.cosmicSteadyHandAllowed);
               setRows((prev) => [
                 ...prev,
                 {
@@ -1492,46 +2126,9 @@ export function AutoBuild({
               ]);
             }}
           >
-            手動構築のレシピ設定から追加
+            手動構築レシピから追加
           </button>
-          {loadedSet ? (
-            <>
-              <button
-                type="button"
-                className={btnCls}
-                disabled={setMutationPending || rows.length === 0}
-                onClick={() => saveCurrentSet(loadedSet.id)}
-              >
-                {saveSet.isPending && saveSet.variables?.overwrite
-                  ? "上書き保存中…"
-                  : `上書き保存${dirty ? "（未保存の変更あり）" : ""}`}
-              </button>
-              <button
-                type="button"
-                className={btnCls}
-                disabled={setMutationPending || rows.length === 0}
-                onClick={() => saveCurrentSet(null)}
-              >
-                {saveSet.isPending && !saveSet.variables?.overwrite
-                  ? "新規保存中…"
-                  : "別名で新規保存"}
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              className={btnCls}
-              disabled={setMutationPending || rows.length === 0}
-              onClick={() => saveCurrentSet(null)}
-            >
-              {saveSet.isPending
-                ? "新規保存中…"
-                : "名前を付けて新規保存"}
-            </button>
-          )}
-          <span role="status" className="self-center text-xs text-[var(--dim)]">
-            {saveStatus}
-          </span>
+          {renderSaveButtons()}
         </div>
 
         <div data-guide="skills" className="mt-4 border-t border-[var(--border)] pt-3">
@@ -1543,14 +2140,17 @@ export function AutoBuild({
               className="mt-1"
               checked={allowMeister}
               disabled={searching}
-              onChange={(e) => setAllowMeister(e.target.checked)}
+              onChange={(e) => {
+                markDirty();
+                setAllowMeister(e.target.checked);
+              }}
             />
             <div className="text-sm">
               <label htmlFor="auto-meister" className="font-bold">
                 マイスター専用スキルを許可
               </label>
               <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                マイスタークラスで製作する場合にオンにしてください（候補にクイックイノベーション・一心不乱を含めます。設計変更は対象外）。
+                マイスタークラスで製作する場合にオンにしてください（候補にクイックイノベーション・一心不乱を含めます。設計変更は対象外）。セットと一緒に保存されます。
               </span>
             </div>
           </div>
@@ -1567,7 +2167,7 @@ export function AutoBuild({
             />
             <div className="text-sm">
               <label htmlFor="auto-cosmic" className="font-bold">
-                コスモステディハンド使用可（手動構築と共通）
+                コスモステディハンド使用可
               </label>
               <Note label="コスモステディハンドとは・複数レシピでの扱い">
                 コンテンツアクション2が使えるレシピの場合にオンにします。CP消費なし・1製作1回までで、続く3ターンのアクションが確実に成功するため、効果中に限りヘイスティタッチ／デアリングタッチ／突貫作業も候補に含めます。
@@ -1577,7 +2177,14 @@ export function AutoBuild({
           </div>
         </div>
 
-        <div data-guide="objective" className="mt-4 border-t border-[var(--border)] pt-3">
+      </section>
+
+      <section
+        aria-label="構築設定"
+        className="mt-4 rounded-lg border border-[var(--border)] p-3"
+      >
+        <h2 className="mb-1 text-base font-bold">構築設定</h2>
+        <div data-guide="objective">
           <h3 className="text-sm font-bold">目的と手数の設定</h3>
           <div className="mt-2 flex flex-wrap items-end gap-3">
             <div>
@@ -1616,12 +2223,12 @@ export function AutoBuild({
                 max={60}
                 className={`${inputCls} w-24`}
                 value={maxSteps}
-                disabled={searching}
-                onChange={(e) => setMaxSteps(Number(e.target.value))}
+                disabled={searching || guideActive}
+                onChange={(e) => onMaxStepsChange(Number(e.target.value))}
               />
             </div>
             <span className="pb-2 text-xs text-[var(--dim)]">
-              既定30手（マクロ2本分）
+              既定30手（マクロ2本分）。設定は保存されます
             </span>
           </div>
 
@@ -1633,7 +2240,7 @@ export function AutoBuild({
                 className="mt-1"
                 checked={tailOverrunOn}
                 disabled={searching}
-                onChange={(e) => setTailOverrunOn(e.target.checked)}
+                onChange={(e) => onTailOverrunOnChange(e.target.checked)}
               />
               <div className="text-sm">
                 <label htmlFor="auto-tail-overrun" className="font-bold">
@@ -1657,7 +2264,7 @@ export function AutoBuild({
                     value={tailOverrunCount}
                     disabled={searching || !tailOverrunOn}
                     onChange={(e) =>
-                      setTailOverrunCount(Number(e.target.value))
+                      onTailOverrunCountChange(Number(e.target.value))
                     }
                   />
                   回まで
@@ -1677,7 +2284,7 @@ export function AutoBuild({
                 className="mt-1"
                 checked={maxStepDiffOn}
                 disabled={searching}
-                onChange={(e) => setMaxStepDiffOn(e.target.checked)}
+                onChange={(e) => onMaxStepDiffOnChange(e.target.checked)}
               />
               <div className="text-sm">
                 <label htmlFor="auto-max-step-diff-on" className="font-bold">
@@ -1698,7 +2305,7 @@ export function AutoBuild({
                     value={maxStepDiffCount}
                     disabled={searching || !maxStepDiffOn}
                     onChange={(e) =>
-                      setMaxStepDiffCount(Number(e.target.value))
+                      onMaxStepDiffCountChange(Number(e.target.value))
                     }
                   />
                   手まで
@@ -1764,12 +2371,31 @@ export function AutoBuild({
         </div>
 
         <div data-guide="strength" className="mt-4 border-t border-[var(--border)] pt-3">
-          <h3 className="text-sm font-bold">
-            探索の強さ
-          </h3>
-          <p className="mt-0.5 text-xs text-[var(--dim)]">
-            下の2つは既定でオンです。遅い場合は、まず時間のかかる深掘りモードを切り、それでも遅ければ積極評価も切ってください。設定は保存されます。{guideActive && "（ガイド中はお試しのため両方オフです。ガイドを終えると元の設定に戻ります）"}
-          </p>
+          <details
+            open={strengthOpenEffective}
+            onToggle={(e) => {
+              // The guide force-opens this section on its 探索の強さ
+              // step; do not let a toggle there overwrite the saved
+              // open/closed state restored after the guide.
+              if (!guideOnStrengthStep) {
+                setStrengthOpen(e.currentTarget.open);
+              }
+            }}
+          >
+            <summary
+              className="cursor-pointer py-0.5"
+              onClick={(e) => {
+                if (guideOnStrengthStep) e.preventDefault();
+              }}
+            >
+              <span className="text-sm font-bold">探索の強さ</span>
+              <span className="ml-2 text-xs text-[var(--dim)]">
+                {strengthSummary}
+              </span>
+            </summary>
+            <p className="mt-1 text-xs text-[var(--dim)]">
+              深掘りモードと積極評価は既定でオン、ノイズ再スタートと並列実行数引き上げは既定でオフです。遅い場合は、まず時間のかかる深掘りモードを切り、それでも遅ければ積極評価も切ってください。設定は保存されます。{guideActive && "（ガイド中はお試しのため最軽量設定です。ガイドを終えると元の設定に戻ります）"}
+            </p>
           <div className="mt-2 flex items-start gap-2">
             <input
               id="auto-deep-search"
@@ -1806,18 +2432,119 @@ export function AutoBuild({
                 積極評価
               </label>
               <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                手数最小（共用マクロ含む）では、通常の評価に加えて「手数を減らすことを優先し、CPの消費をあまり気にしない」評価でも探索し、短い方を採用します。探索時間は増えます。
+                手数最小（共用マクロ含む）では、通常の評価に加えて「手数を減らすことを優先し、CPの消費をあまり気にしない」評価と、インナークワイエットの価値を比例で見る「線形評価」でも探索し、最も短い方を採用します。探索時間は増えます。
               </span>
               <Note label="積極評価の仕様・所要時間">
                 通常の評価は、手数の少なさだけでなくCPの効率も見て候補を残します。そのためCPに余裕がある条件では、CPを節約する候補ばかりが残り、CPを多く使って手数を減らす構成が途中で候補から外れて、手数の多い結果になることがあります。
                 積極評価は、手数の少なさと残り耐久・インナークワイエット・バフの価値を重視し、CP消費の重みを下げた評価です。通常の評価と両方を実行して、良い方（手数が少ない方、同点ならCPが小さい方）を採用します。CPが厳しい条件では積極評価だけでは手順を取りこぼすことがあるため、両方を実行します。
                 オフにすると通常の評価のみ実行します（速くなりますが、CPに余裕がある条件で手数が増えることがあります）。目的「品質の余裕最大」「実行時間最小」には影響しません。
+                線形評価は、通常の評価がインナークワイエットを「ビエルゴの祝福の締め」として強く評価するのに対し、スタック数に比例した控えめな価値（スタック数×5、上限60）で評価します。通常の評価では、精密作業のように工数と品質を同時に稼ぐ手順が途中で候補から外れることがあり、線形評価ではその手順が残ることがあります。積極評価をオフにすると線形評価も実行しません（軽量化のため）。
               </Note>
             </div>
           </div>
+          <div className="mt-3 text-sm">
+            <p className="font-bold">ノイズ再スタート</p>
+            <p className="mt-0.5 text-xs text-[var(--dim)]">
+              超ハイスペック向け。手数最小（共用マクロ含む）で、評価に±5%の揺らぎを入れた探索を指定回数追加実行し、最も良い結果を採用します。回数はシード固定・シードランダム共通で、設定は保存されます。
+            </p>
+            <div
+              role="radiogroup"
+              aria-label="ノイズ再スタート"
+              className="mt-1.5 space-y-1"
+            >
+              {(
+                [
+                  ["off", "使わない（既定）", false],
+                  [
+                    "fixed",
+                    "シード固定：毎回同じ揺らぎで実行します。同じ条件なら同じ結果になります。",
+                    true,
+                  ],
+                  [
+                    "random",
+                    "シードランダム：毎回違う揺らぎで実行します。より短い手順が見つかることがありますが、同じ条件でも結果が変わることがあります。",
+                    true,
+                  ],
+                ] as [NoiseRestartMode, string, boolean][]
+              ).map(([value, label, withCount]) => (
+                <div key={value} className="flex flex-wrap items-start gap-2 py-0.5">
+                  <label className="flex min-w-0 flex-1 items-start gap-2">
+                    <input
+                      type="radio"
+                      name="auto-noise-restart"
+                      className="mt-1 shrink-0"
+                      checked={effectiveNoiseRestart === value}
+                      disabled={searching || guideActive}
+                      onChange={() => onNoiseRestartChange(value)}
+                    />
+                    <span>{label}</span>
+                  </label>
+                  {withCount && (
+                    <label className="num flex shrink-0 items-center gap-1 text-xs text-[var(--dim)]">
+                      <input
+                        type="number"
+                        min={1}
+                        max={MAX_NOISE_RESTART_COUNT}
+                        step={1}
+                        value={effectiveNoiseRestartCount}
+                        disabled={searching || guideActive}
+                        aria-label={`${value === "fixed" ? "シード固定" : "シードランダム"}のノイズ再スタート回数`}
+                        className="w-16 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-base text-[var(--text)]"
+                        onChange={(e) =>
+                          onNoiseRestartCountChange(
+                            normalizeNoiseRestartCount(
+                              Number(e.target.value),
+                            ),
+                          )
+                        }
+                      />
+                      回
+                    </label>
+                  )}
+                </div>
+              ))}
+            </div>
+            <Note label="ノイズ再スタートの仕様・所要時間">
+              通常の評価は決まった基準で候補を残すため、ある系統の手順ばかりが残り、別の系統の短い手順が途中で候補から外れることがあります。ノイズ再スタートは、候補の評価に±5%のランダムな揺らぎを入れた探索を指定回数（既定8回、1〜32回）実行し、通常・深掘り・積極・線形の各評価と合わせて最も良い結果（手数が少ない方、同点ならCPが小さい方）を採用します。揺らぎの種（シード）を固定すれば、同じ条件では毎回同じ結果になります（ただし、見つかる手順の良さはシード次第です）。シードランダムでは実行ごとに種が変わるため、同じ条件でも結果が変わることがあります。代わりに、条件次第では通常の評価だけでは見つからない短い手順が見つかることがあります。
+              シードランダムでは、結果の下に「もう一度試す」ボタンが出ます。再試行では決定的な探索（通常・深掘り・積極・線形）は再実行せず、新しいシードのノイズ指定回数分だけを実行して、前回までの最良と比較し良い方を残します。試行回数と現在の最良も表示されます。シード固定では再試行しても同じ結果になるため、このボタンは出ません。
+              追加分は通常の候補上限で実行します。1回あたり通常評価の探索1回分ほどの計算量なので、総計算量はおおむね「回数×通常探索1回分」増えます。並列に空きがある多コアのPCでは所要時間の増加は抑えられますが、並列が埋まっている環境や並列実行が使えない環境では、その分だけ時間がかかります。共用マクロでは組み合わせの試行ごとに実行されるため、特に時間がかかることがあります。目的「品質の余裕最大」「実行時間最小」には影響しません。
+            </Note>
+          </div>
+          <div className="mt-3 flex items-start gap-2">
+            <input
+              id="auto-parallel-boost"
+              type="checkbox"
+              className="mt-1"
+              checked={effectiveParallelBoostOn}
+              disabled={searching || guideActive}
+              onChange={(e) => onParallelBoostChange(e.target.checked)}
+            />
+            <div className="text-sm">
+              <label htmlFor="auto-parallel-boost" className="font-bold">
+                並列実行数引き上げ
+              </label>
+              <span className="mt-0.5 block text-xs text-[var(--dim)]">
+                すべての並列探索に適用されます。
+                {parallelWorkerCapWithBoost > parallelWorkerCapWithoutBoost
+                  ? `現在の環境では上限${parallelWorkerCapWithoutBoost}件 → ${parallelWorkerCapWithBoost}件です。`
+                  : `現在の環境では上限${parallelWorkerCapWithoutBoost}件のままです。`}
+              </span>
+              <Note label="並列実行数引き上げの仕様">
+                引き上げても、実行する探索の種類や採用される結果は変わりません（シードランダムの結果が実行ごとに変わるのはシード自体が変わるためです）。増えるのは同時に進める探索数だけです。多コアのPCでは、個別マクロのレシピごと・共用マクロの組み合わせごと・各評価の探索をより多く同時に進められますが、深掘りモードの探索を多く同時に実行するとメモリ使用量も増えます。画面操作やゲームなど他の作業が重くなる場合はオフにしてください。
+              </Note>
+            </div>
+          </div>
+          </details>
         </div>
 
-        <div data-guide="run" className="mt-4 flex flex-wrap items-center gap-3">
+      </section>
+
+      <section
+        aria-label="構築実行"
+        className="mt-4 rounded-lg border border-[var(--border)] p-3"
+      >
+        <h2 className="mb-2 text-base font-bold">構築実行</h2>
+        <div data-guide="run" className="flex flex-wrap items-center gap-3">
           {searching ? (
             <button
               type="button"
@@ -1859,7 +2586,9 @@ export function AutoBuild({
             <div className="flex flex-wrap items-baseline justify-between gap-x-3">
               <span className="font-bold">
                 {progressInfo?.label ?? "自動構築中"}
-                {effectiveDeepSearchOn ? "（深掘りモード）" : ""}
+                {effectiveDeepSearchOn && !retryingNoise
+                  ? "（深掘りモード）"
+                  : ""}
               </span>
               <span className="text-[var(--dim)]">
                 経過 {Math.floor(searchElapsedSec / 60)}:
@@ -1906,10 +2635,10 @@ export function AutoBuild({
             </p>
             {progressInfo && progressInfo.activeTasks.length > 0 && (
               <ul
-                className="mt-2 grid gap-1.5 sm:grid-cols-2"
+                className="mt-2 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3"
                 aria-label="並列探索の状況"
               >
-                {progressInfo.activeTasks.slice(0, 6).map((task, i) => (
+                {progressInfo.activeTasks.slice(0, 15).map((task, i) => (
                   <li
                     key={i}
                     className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5"
@@ -1939,6 +2668,47 @@ export function AutoBuild({
 
         {individualResults && individualResults.entries.length > 0 && (
           <div>
+            {noiseRetryContext?.kind === "individual" && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2">
+                <span className="num text-sm">
+                  ノイズ再スタート（シードランダム）：合計{noiseAttempts}
+                  回試行（計{noiseSeedTotal}シード分）／
+                  {(() => {
+                    const found = individualResults.entries.filter(
+                      (e) => e.result.found && !e.verifyFailed,
+                    );
+                    if (found.length === 0)
+                      return "現在の最良：まだ見つかっていません";
+                    if (individualResults.total === 1) {
+                      const best = found[0];
+                      return best
+                        ? `現在の最良：${best.result.steps.length}手・CP${best.result.totalCp}`
+                        : "";
+                    }
+                    return `現在の最良：${found.length}件で合計${found.reduce(
+                      (sum, e) => sum + e.result.steps.length,
+                      0,
+                    )}手`;
+                  })()}
+                </span>
+                <button
+                  type="button"
+                  className={btnCls}
+                  disabled={searching || guideActive}
+                  onClick={() => void retryNoise()}
+                >
+                  もう一度試す（ノイズ{effectiveNoiseRestartCount}回分のみ再実行）
+                </button>
+              </div>
+            )}
+            {noiseUpdateNote && (
+              <p
+                role="status"
+                className="num mt-2 rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2 text-sm"
+              >
+                {noiseUpdateNote}
+              </p>
+            )}
             {individualResults.total > 1 && (
               <>
                 <p
@@ -2011,6 +2781,7 @@ export function AutoBuild({
                       label,
                       name: entry.snapshot.name || label,
                       steps,
+                      cosmicSteadyHandAllowed: cosmic,
                       recipe: {
                         recipeLevel: entry.snapshot.recipeLevel,
                         durabilityMax: entry.snapshot.durabilityMax,
@@ -2030,6 +2801,7 @@ export function AutoBuild({
                           entry.result.objective,
                         ),
                       steps: entry.result.steps,
+                      cosmicSteadyHandAllowed: cosmic,
                       recipe: {
                         recipeLevel: entry.snapshot.recipeLevel,
                         durabilityMax: entry.snapshot.durabilityMax,
@@ -2071,6 +2843,39 @@ export function AutoBuild({
                 : "（並列探索なし）"}
 。
             </p>
+            {noiseRetryContext?.kind === "shared" && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2">
+                <span className="num text-sm">
+                  ノイズ再スタート（シードランダム）：合計{noiseAttempts}
+                  回試行（計{noiseSeedTotal}シード分）／
+                  現在の最良：{sharedResult.groups.length}グループ・合計
+                  {sharedResult.groups.reduce(
+                    (sum, g) => sum + (g.found ? g.steps.length : 0),
+                    0,
+                  )}
+                  手
+                  {sharedResult.allCovered
+                    ? ""
+                    : "（見つからないレシピあり）"}
+                </span>
+                <button
+                  type="button"
+                  className={btnCls}
+                  disabled={searching || guideActive}
+                  onClick={() => void retryNoise()}
+                >
+                  もう一度試す（ノイズ{effectiveNoiseRestartCount}回分のみ再実行）
+                </button>
+              </div>
+            )}
+            {noiseUpdateNote && (
+              <p
+                role="status"
+                className="num mt-2 rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2 text-sm"
+              >
+                {noiseUpdateNote}
+              </p>
+            )}
             {sharedResult.strategyComparison.length > 1 && (
               <p className="num mt-1 text-xs text-[var(--dim)]">
                 グループ分けの比較：
@@ -2118,6 +2923,7 @@ export function AutoBuild({
                 individualSteps={sharedResult.individualSteps}
                 setName={setName.trim()}
                 cpLimit={stats.cp}
+                cosmic={cosmic}
                 onShowInCopyArea={(payload) => showInCopyArea(payload)}
                 onLoadToManual={onLoadToManual}
               />
@@ -2134,7 +2940,7 @@ export function AutoBuild({
         splitSeOn={splitSeOn}
         onSplitSeChange={onSplitSeChange}
         sourceLabel={copyArea ? `表示中：${copyArea.label}` : undefined}
-        emptyText="自動構築の結果がここに表示されます。編集する場合は、結果の「手動構築タブへ送る」を使ってください。"
+        emptyText="自動構築の結果がここに表示されます。編集する場合は、結果の「手動構築レシピに送る」を使ってください。"
       />
       {copyArea && (
         <div className="mt-2">
@@ -2306,7 +3112,7 @@ function SingleResult({
           コピペ欄に反映
         </button>
         <button type="button" className={btnCls} onClick={onLoadToManual}>
-          手動構築タブへ送る（新規マクロとして読み込む）
+          手動構築レシピに送る（新規マクロとして読み込む）
         </button>
       </div>
     </div>
@@ -2415,6 +3221,7 @@ function GroupResult({
   individualSteps,
   setName,
   cpLimit,
+  cosmic,
   onShowInCopyArea,
   onLoadToManual,
 }: {
@@ -2429,6 +3236,7 @@ function GroupResult({
   individualSteps: (number | null)[];
   setName: string;
   cpLimit: number;
+  cosmic: boolean;
   onShowInCopyArea: (payload: CopyAreaPayload) => void;
   onLoadToManual: (payload: LoadToManualPayload) => void;
 }) {
@@ -2631,6 +3439,7 @@ function GroupResult({
               label,
               name: label,
               steps: group.steps,
+              cosmicSteadyHandAllowed: cosmic,
               recipe: {
                 recipeLevel: firstRecipe?.difficulty.label ?? "",
                 durabilityMax: firstRecipe?.durabilityMax ?? null,
@@ -2650,6 +3459,7 @@ function GroupResult({
             onLoadToManual({
               name: label,
               steps: group.steps,
+              cosmicSteadyHandAllowed: cosmic,
               recipe: {
                 recipeLevel: firstRecipe?.difficulty.label ?? "",
                 durabilityMax: firstRecipe?.durabilityMax ?? null,
@@ -2660,7 +3470,7 @@ function GroupResult({
             })
           }
         >
-          手動構築タブへ送る（新規マクロとして読み込む）
+          手動構築レシピに送る（新規マクロとして読み込む）
         </button>
       </div>
     </div>

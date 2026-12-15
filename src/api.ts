@@ -71,6 +71,25 @@ const profileSchema = z.object({
   deepSearchOn: z.boolean(),
   aggressiveEvalOn: z.boolean(),
   groupingStrategy: z.enum(["mid", "legacy", "both"]),
+  // ノイズ再スタート mode. The default keeps state documents and
+  // backups saved before this preference existed readable (they
+  // read as "off") instead of failing the parse and starting fresh.
+  noiseRestart: z.enum(["off", "fixed", "random"]).default("off"),
+  // Noise-restart passes per search (shared by シード固定 /
+  // シードランダム）. Older documents read as the previous fixed 8.
+  noiseRestartCount: z.number().int().min(1).max(32).default(8),
+  // 並列実行数引き上げ: independent of ノイズ再スタート, default
+  // off. Older documents read as off; the actual worker count
+  // still depends on the reported thread count (threads-1,
+  // capped at 15 instead of 6).
+  parallelBoostOn: z.boolean().default(false),
+  // Search preferences independent of recipe sets. Defaults keep
+  // older stored profiles and backups readable.
+  autoMaxSteps: z.number().int().min(5).max(60).default(30),
+  sharedTailOverrunOn: z.boolean().default(false),
+  sharedTailOverrunCount: z.number().int().min(1).max(3).default(2),
+  sharedMaxStepDiffOn: z.boolean().default(false),
+  sharedMaxStepDiffCount: z.number().int().min(0).max(60).default(2),
 });
 
 const macroSchema = z.object({
@@ -126,6 +145,17 @@ const recipeSetSchema = z.object({
   id: z.number(),
   name: z.string(),
   cosmicSteadyHandAllowed: z.boolean(),
+  // Added after recipe sets already existed; older stored sets and
+  // backups read as Meister skills not allowed.
+  meisterAllowed: z.boolean().default(false),
+  // Base stats and food/medicine toggles, as in a saved manual macro.
+  // Null in sets saved before these fields existed: loading such a
+  // set leaves the current common settings untouched.
+  cp: z.number().int().min(0).max(9999).nullable().default(null),
+  craftsmanship: z.number().int().min(0).max(99999).nullable().default(null),
+  control: z.number().int().min(0).max(99999).nullable().default(null),
+  foodOn: z.boolean().nullable().default(null),
+  medicineOn: z.boolean().nullable().default(null),
   items: z.array(recipeSetItemSchema),
   updatedAt: z.string(),
 });
@@ -194,6 +224,12 @@ const recipeSetInputSchema = z.object({
   id: z.number().int().positive().nullable(),
   name: z.string().trim().min(1).max(80),
   cosmicSteadyHandAllowed: z.boolean(),
+  meisterAllowed: z.boolean().default(false),
+  cp: z.number().int().min(0).max(9999).nullable().default(null),
+  craftsmanship: z.number().int().min(0).max(99999).nullable().default(null),
+  control: z.number().int().min(0).max(99999).nullable().default(null),
+  foodOn: z.boolean().nullable().default(null),
+  medicineOn: z.boolean().nullable().default(null),
   items: z.array(recipeSetItemSchema).min(1).max(12),
 });
 
@@ -211,6 +247,18 @@ const importDataSchema = z.object({
       z.object({
         name: z.string().trim().min(1).max(80),
         cosmicSteadyHandAllowed: z.boolean(),
+        meisterAllowed: z.boolean().default(false),
+        cp: z.number().int().min(0).max(9999).nullable().default(null),
+        craftsmanship: z
+          .number()
+          .int()
+          .min(0)
+          .max(99999)
+          .nullable()
+          .default(null),
+        control: z.number().int().min(0).max(99999).nullable().default(null),
+        foodOn: z.boolean().nullable().default(null),
+        medicineOn: z.boolean().nullable().default(null),
         items: z.array(recipeSetItemSchema).min(1).max(12),
       }),
     )
@@ -452,6 +500,12 @@ export const api = {
     const values = {
       name: input.name,
       cosmicSteadyHandAllowed: input.cosmicSteadyHandAllowed,
+      meisterAllowed: input.meisterAllowed,
+      cp: input.cp,
+      craftsmanship: input.craftsmanship,
+      control: input.control,
+      foodOn: input.foodOn,
+      medicineOn: input.medicineOn,
       items: input.items.map((item) => ({
         ...item,
         recipeLevel: normalizeDifficultyLabel(item.recipeLevel),
