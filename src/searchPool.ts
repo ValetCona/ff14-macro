@@ -219,12 +219,20 @@ let queue: Pending[] = [];
  *  heavy shared trials queue instead of piling up. It only
  *  changes when searches run, never which run or what is adopted.
  *  navigator.deviceMemory (Chrome, capped at 8) shrinks the
- *  budget on low-memory devices. */
+ *  budget on low-memory devices. 並列実行数引き上げ raises both
+ *  the worker cap (6 -> 15) and this budget (18 -> 27): it is
+ *  the 超ハイスペック向け switch, and the crash that motivated
+ *  the budget happened at an estimated concurrent weight of
+ *  37-54, so 27 keeps a margin while letting a full-set deep
+ *  shared search (18) run alongside normal passes. */
+let budgetBoosted = false;
+
 function memoryBudget(): number {
+  const base = budgetBoosted ? 27 : 18;
   const dm = (navigator as { deviceMemory?: number }).deviceMemory;
-  if (dm !== undefined && dm <= 2) return 6;
-  if (dm !== undefined && dm <= 4) return 9;
-  return 18;
+  if (dm !== undefined && dm <= 2) return base / 3;
+  if (dm !== undefined && dm <= 4) return base / 2;
+  return base;
 }
 
 function taskWeight(task: SearchTask): number {
@@ -372,6 +380,24 @@ function failoverToLocal(): void {
 
 let workerCodeUrl: string | null = null;
 
+/** A worker that just ran a heavy search keeps a large heap
+ *  resident for its next task, so tab memory ratchets up over a
+ *  long run. Terminate and recreate it instead: startup cost is
+ *  negligible next to a deep shared search. The fresh worker
+ *  queues messages until its module evaluates, so dispatch can
+ *  hand it work immediately. */
+function recycleIfHeavy(slot: Slot, task: SearchTask): void {
+  if (taskWeight(task) < 7) return;
+  const idx = slots.indexOf(slot);
+  if (idx < 0) return;
+  try {
+    slot.worker.terminate();
+  } catch {
+    // already gone
+  }
+  slots[idx] = createSlot();
+}
+
 function createSlot(): Slot {
   // One shared Blob URL for every worker; not revoked, because the
   // hosting layer tracks page-created object URLs and the pool may
@@ -404,11 +430,13 @@ function createSlot(): Slot {
     } else if (msg.type === "result") {
       slot.pending = null;
       settle(pending, msg.result);
+      recycleIfHeavy(slot, pending.task);
       dispatch();
     } else if (msg.type === "error") {
       // A task-level error (not a dead worker): retry it locally once.
       slot.pending = null;
       void runLocally(pending);
+      recycleIfHeavy(slot, pending.task);
       dispatch();
     }
   };
@@ -465,6 +493,8 @@ export async function ensureSearchPool(
   if (target <= 1) return 1;
   if (poolAvailable === false) return 1;
   activeWorkerCap = target;
+  budgetBoosted = workerCap !== undefined;
+  dispatch();
   if (slots.length >= target) return target;
   if (!poolPromise) {
     poolPromise = (async () => {
