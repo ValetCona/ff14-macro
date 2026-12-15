@@ -49,6 +49,7 @@ import {
   cancelSearchPool,
   ensureSearchPool,
   intendedWorkerCount,
+  searchMemoryLimited,
 } from "./searchPool";
 
 type State = ApiResponse<typeof api, "getState">;
@@ -1618,7 +1619,7 @@ export function AutoBuild({
         <>
           <p>探索の精度と時間のバランスを調整する設定です。</p>
           <p className="mt-1">
-            「深掘りモード」は途中で残す候補を大幅に増やして短い手順を見つけやすくする設定で、時間はおおむね10倍前後かかります。「積極評価」は手数を減らすことを優先した評価でも探索し、短い方を採用する設定です。どちらも既定はオン（結果優先）です。遅い場合はまず深掘りモードを切り、それでも遅ければ積極評価も切ってください。「ノイズ再スタート」は高性能なPC向けの追加設定で、既定はオフです。「並列実行数引き上げ」は同時実行数を増やす設定で、既定はオフです（実際に増えるかどうかはCPUのスレッド数次第です）。
+            「深掘りモード」は途中で残す候補を大幅に増やして短い手順を見つけやすくする設定で、時間はおおむね10倍前後かかります。「積極評価」は手数を減らすことを優先した評価でも探索し、短い方を採用する設定です。どちらも既定はオン（結果優先）です。遅い場合はまず深掘りモードを切り、それでも遅ければ積極評価も切ってください。「ノイズ再スタート」は高性能なPC向けの追加設定で、既定はオフです。「並列実行数引き上げ（高速化）」はマクロの品質を変えずに探索を速くする設定で、CPUとメモリを多く使うため既定はオフです（実際に増えるかどうかはCPUのスレッド数次第です）。
           </p>
           <p className="mt-1">
             ガイド中はお試しのため最軽量設定になっていて、ガイドを終えると元の設定に戻ります。
@@ -2454,25 +2455,28 @@ export function AutoBuild({
             >
               {(
                 [
-                  ["off", "使わない（既定）", false],
+                  ["off", "使わない（既定）", "", false],
                   [
                     "fixed",
-                    "シード固定：毎回同じ揺らぎで実行します。同じ条件なら同じ結果になります。",
+                    "シード固定",
+                    "毎回同じ揺らぎで実行します。同じ条件なら同じ結果になります。",
                     true,
                   ],
                   [
                     "random",
-                    "シードランダム：毎回違う揺らぎで実行します。より短い手順が見つかることがありますが、同じ条件でも結果が変わることがあります。",
+                    "シードランダム",
+                    "毎回違う揺らぎで実行します。より短い手順が見つかることがありますが、同じ条件でも結果が変わることがあります。",
                     true,
                   ],
-                ] as [NoiseRestartMode, string, boolean][]
-              ).map(([value, label, withCount]) => (
-                <div key={value} className="flex flex-wrap items-start gap-2 py-0.5">
-                  <label className="flex min-w-0 flex-1 items-start gap-2">
+                ] as [NoiseRestartMode, string, string, boolean][]
+              ).map(([value, label, description, withCount]) => (
+                <div key={value} className="py-0.5">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <label className="flex min-w-0 items-center gap-2">
                     <input
                       type="radio"
                       name="auto-noise-restart"
-                      className="mt-1 shrink-0"
+                      className="shrink-0"
                       checked={effectiveNoiseRestart === value}
                       disabled={searching || guideActive}
                       onChange={() => onNoiseRestartChange(value)}
@@ -2501,6 +2505,12 @@ export function AutoBuild({
                       回
                     </label>
                   )}
+                  </div>
+                  {description && (
+                    <p className="mt-0.5 pl-6 text-xs text-[var(--dim)]">
+                      {description}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
@@ -2521,16 +2531,16 @@ export function AutoBuild({
             />
             <div className="text-sm">
               <label htmlFor="auto-parallel-boost" className="font-bold">
-                並列実行数引き上げ
+                並列実行数引き上げ（高速化）
               </label>
               <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                すべての並列探索に適用されます。
+                マクロの品質は変わらず、探索が速くなります。CPUとメモリを多く使う高負荷な設定です。すべての並列探索に適用されます。
                 {parallelWorkerCapWithBoost > parallelWorkerCapWithoutBoost
                   ? `現在の環境では上限${parallelWorkerCapWithoutBoost}件 → ${parallelWorkerCapWithBoost}件です。`
                   : `現在の環境では上限${parallelWorkerCapWithoutBoost}件のままです。`}
               </span>
               <Note label="並列実行数引き上げの仕様">
-                引き上げても、実行する探索の種類や採用される結果は変わりません（シードランダムの結果が実行ごとに変わるのはシード自体が変わるためです）。増えるのは同時に進める探索数だけです。多コアのPCでは、個別マクロのレシピごと・共用マクロの組み合わせごと・各評価の探索をより多く同時に進められますが、深掘りモードの探索を多く同時に実行するとメモリ使用量も増えます。画面操作やゲームなど他の作業が重くなる場合はオフにしてください。
+                引き上げても、実行する探索の種類や採用される結果は変わりません（シードランダムの結果が実行ごとに変わるのはシード自体が変わるためです）。増えるのは同時に進める探索数だけです。多コアのPCでは、個別マクロのレシピごと・共用マクロの組み合わせごと・各評価の探索をより多く同時に進められます。メモリ使用量が増えすぎないよう、候補を多く保持する探索（深掘りモードや共用マクロ）は同時実行数を自動で絞り、残りは順番待ちにします。この引き上げは、その絞り込みの上限（メモリ予算）もあわせて引き上げます。画面操作やゲームなど他の作業が重くなる場合はオフにしてください。
               </Note>
             </div>
           </div>
@@ -2632,6 +2642,9 @@ export function AutoBuild({
                   }`
                 : ""}
               {progressInfo?.detail ? `／${progressInfo.detail}` : ""}
+              {progressInfo && searchMemoryLimited()
+                ? "／メモリ使用量を抑えるため一部の探索は順番待ち中"
+                : ""}
             </p>
             {progressInfo && progressInfo.activeTasks.length > 0 && (
               <ul
