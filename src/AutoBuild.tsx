@@ -224,10 +224,11 @@ export interface AutoBuildProps {
    *  draws fresh seeds (the result may change between runs). */
   noiseRestart: NoiseRestartMode;
   onNoiseRestartChange: (mode: NoiseRestartMode) => void;
-  /** Noise-restart passes per search (saved preference, default 8,
-   *  shared by fixed/random). */
-  noiseRestartCount: number;
-  onNoiseRestartCountChange: (count: number) => void;
+  /** Noise-restart passes per search (saved preferences, default 8
+   *  each; fixed and random are independent). */
+  noiseRestartCountFixed: number;
+  noiseRestartCountRandom: number;
+  onNoiseRestartCountChange: (mode: "fixed" | "random", count: number) => void;
   /** 並列実行数引き上げ (saved preference, default off): raise the
    *  worker cap to threads-1 (max 15) instead of 6, independently
    *  of ノイズ再スタート. The actual count is spec-dependent. */
@@ -356,7 +357,8 @@ export function AutoBuild({
   onGroupingStrategyChange,
   noiseRestart,
   onNoiseRestartChange,
-  noiseRestartCount,
+  noiseRestartCountFixed,
+  noiseRestartCountRandom,
   onNoiseRestartCountChange,
   parallelBoostOn,
   onParallelBoostChange,
@@ -537,8 +539,11 @@ export function AutoBuild({
   const effectiveNoiseRestart: NoiseRestartMode = guideActive
     ? "off"
     : noiseRestart;
-  const effectiveNoiseRestartCount =
-    normalizeNoiseRestartCount(noiseRestartCount);
+  const effectiveNoiseRestartCount = normalizeNoiseRestartCount(
+    effectiveNoiseRestart === "random"
+      ? noiseRestartCountRandom
+      : noiseRestartCountFixed,
+  );
   const effectiveParallelBoostOn = guideActive ? false : parallelBoostOn;
   const maxSteps = guideActive ? 30 : savedMaxSteps;
   const parallelWorkerCapWithoutBoost = intendedWorkerCount();
@@ -2521,11 +2526,20 @@ export function AutoBuild({
                       <CountInput
                         min={1}
                         max={MAX_NOISE_RESTART_COUNT}
-                        value={effectiveNoiseRestartCount}
+                        value={
+                          value === "fixed"
+                            ? noiseRestartCountFixed
+                            : noiseRestartCountRandom
+                        }
                         disabled={searching || guideActive}
                         ariaLabel={`${value === "fixed" ? "シード固定" : "シードランダム"}のノイズ再スタート回数`}
                         className="w-16 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-base text-[var(--text)]"
-                        onCommit={onNoiseRestartCountChange}
+                        onCommit={(count) =>
+                          onNoiseRestartCountChange(
+                            value === "fixed" ? "fixed" : "random",
+                            count,
+                          )
+                        }
                       />
                       回
                     </label>
