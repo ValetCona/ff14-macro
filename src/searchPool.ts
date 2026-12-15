@@ -205,6 +205,70 @@ interface Slot {
 
 let slots: Slot[] = [];
 let queue: Pending[] = [];
+
+/** Memory budget for concurrent searches, in units where 1 = one
+ *  normal single-recipe search (beam width 10000). Deep search
+ *  keeps 4x the beam; a shared search's states carry per-recipe
+ *  arrays and longer signatures, so it weighs more per beam slot.
+ *  Without a budget, 並列実行数引き上げ at 15 workers running
+ *  deep shared subset trials (beam 20000, candidate pool an order
+ *  of magnitude larger per depth) OOM-crashed the tab on a 32GB
+ *  desktop: the renderer limit hits long before system memory.
+ *  The budget keeps light searches at full parallelism (a deep
+ *  pass at 4 plus fourteen normal passes fits exactly) while
+ *  heavy shared trials queue instead of piling up. It only
+ *  changes when searches run, never which run or what is adopted.
+ *  navigator.deviceMemory (Chrome, capped at 8) shrinks the
+ *  budget on low-memory devices. */
+function memoryBudget(): number {
+  const dm = (navigator as { deviceMemory?: number }).deviceMemory;
+  if (dm !== undefined && dm <= 2) return 6;
+  if (dm !== undefined && dm <= 4) return 9;
+  return 18;
+}
+
+function taskWeight(task: SearchTask): number {
+  const beam = (task.options.beamWidth ?? 10000) / 10000;
+  const deep = task.options.deepSearch ? 4 : 1;
+  if (task.kind === "sharedSetCore") {
+    return beam * deep * (1 + task.recipes.length * 0.5);
+  }
+  return beam * deep;
+}
+
+/** True while queued searches are waiting on the memory budget
+ *  rather than on a free worker (for the progress display). */
+export function searchMemoryLimited(): boolean {
+  if (queue.length === 0) return false;
+  const busy = slots.filter((s) => s.pending);
+  if (busy.length >= activeWorkerCap) return false;
+  const running = busy.reduce(
+    (sum, s) => sum + (s.pending ? taskWeight(s.pending.task) : 0),
+    0,
+  );
+  return queue.every((p) => running + taskWeight(p.task) > memoryBudget());
+}
+
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Terminate idle workers so their heaps return to the browser
+ *  between searches instead of staying resident in the tab. The
+ *  pool recreates workers on the next search. */
+function scheduleIdleTerminate(): void {
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    if (queue.length > 0 || slots.some((s) => s.pending)) return;
+    for (const slot of slots) {
+      try {
+        slot.worker.terminate();
+      } catch {
+        // already gone
+      }
+    }
+    slots = [];
+  }, 20000);
+}
 /** Concurrency cap of the current run, set by ensureSearchPool.
  *  The pool may hold more workers than the cap (grown for a
  *  ノイズ再スタート run); dispatch keeps the extras idle so a later
@@ -224,16 +288,33 @@ function settle(pending: Pending, result: unknown): void {
 }
 
 function dispatch(): void {
+  if (idleTimer) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
   let busy = slots.filter((s) => s.pending).length;
+  let runningWeight = slots.reduce(
+    (sum, s) => sum + (s.pending ? taskWeight(s.pending.task) : 0),
+    0,
+  );
+  const budget = memoryBudget();
   for (const slot of slots) {
     if (busy >= activeWorkerCap) return;
     if (slot.pending) continue;
-    const pending = queue.shift();
+    // First queued task that fits the memory budget; a task heavier
+    // than the whole budget still runs when nothing else is running.
+    const idx = queue.findIndex(
+      (p) => busy === 0 || runningWeight + taskWeight(p.task) <= budget,
+    );
+    if (idx < 0) return;
+    const [pending] = queue.splice(idx, 1);
     if (!pending) return;
     slot.pending = pending;
     busy++;
+    runningWeight += taskWeight(pending.task);
     slot.worker.postMessage({ type: "task", id: pending.id, task: pending.task });
   }
+  if (queue.length === 0 && busy === 0) scheduleIdleTerminate();
 }
 
 async function runLocally(pending: Pending, cancelled?: () => boolean): Promise<void> {

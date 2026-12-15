@@ -49,6 +49,7 @@ import {
   cancelSearchPool,
   ensureSearchPool,
   intendedWorkerCount,
+  searchMemoryLimited,
 } from "./searchPool";
 
 type State = ApiResponse<typeof api, "getState">;
@@ -2539,7 +2540,7 @@ export function AutoBuild({
                   : `現在の環境では上限${parallelWorkerCapWithoutBoost}件のままです。`}
               </span>
               <Note label="並列実行数引き上げの仕様">
-                引き上げても、実行する探索の種類や採用される結果は変わりません（シードランダムの結果が実行ごとに変わるのはシード自体が変わるためです）。増えるのは同時に進める探索数だけです。多コアのPCでは、個別マクロのレシピごと・共用マクロの組み合わせごと・各評価の探索をより多く同時に進められますが、深掘りモードの探索を多く同時に実行するとメモリ使用量も増えます。画面操作やゲームなど他の作業が重くなる場合はオフにしてください。
+                引き上げても、実行する探索の種類や採用される結果は変わりません（シードランダムの結果が実行ごとに変わるのはシード自体が変わるためです）。増えるのは同時に進める探索数だけです。多コアのPCでは、個別マクロのレシピごと・共用マクロの組み合わせごと・各評価の探索をより多く同時に進められます。メモリ使用量が増えすぎないよう、候補を多く保持する探索（深掘りモードや共用マクロ）は同時実行数を自動で絞り、残りは順番待ちにします。画面操作やゲームなど他の作業が重くなる場合はオフにしてください。
               </Note>
             </div>
           </div>
@@ -2641,6 +2642,9 @@ export function AutoBuild({
                   }`
                 : ""}
               {progressInfo?.detail ? `／${progressInfo.detail}` : ""}
+              {progressInfo && searchMemoryLimited()
+                ? "／メモリ使用量を抑えるため一部の探索は順番待ち中"
+                : ""}
             </p>
             {progressInfo && progressInfo.activeTasks.length > 0 && (
               <ul
