@@ -48,6 +48,12 @@ function buildExport(data: State): ImportPayload & {
     recipeSets: data.recipeSets.map((r) => ({
       name: r.name,
       cosmicSteadyHandAllowed: r.cosmicSteadyHandAllowed,
+      meisterAllowed: r.meisterAllowed,
+      cp: r.cp,
+      craftsmanship: r.craftsmanship,
+      control: r.control,
+      foodOn: r.foodOn,
+      medicineOn: r.medicineOn,
       items: r.items,
     })),
     profile: data.profile,

@@ -112,13 +112,24 @@ export function GuideOverlay({
         setRect((prev) => (prev === null ? prev : null));
       } else {
         const r = node.getBoundingClientRect();
+        // Sections separated by a top border carry padding above
+        // their content; including that strip makes the spotlight
+        // look like it has a large blank area at the top (most
+        // noticeable on the 自動構築する step). Exclude the border
+        // and top padding so the frame hugs the content.
+        const style = getComputedStyle(node);
+        const borderTop = parseFloat(style.borderTopWidth) || 0;
+        const topInset =
+          borderTop > 0
+            ? borderTop + (parseFloat(style.paddingTop) || 0)
+            : 0;
         const next: Rect = {
-          docTop: r.top + window.scrollY,
+          docTop: r.top + topInset + window.scrollY,
           docLeft: r.left + window.scrollX,
-          viewTop: r.top,
+          viewTop: r.top + topInset,
           viewLeft: r.left,
           width: r.width,
-          height: r.height,
+          height: r.height - topInset,
         };
         setRect((prev) => (prev && sameRect(prev, next) ? prev : next));
       }

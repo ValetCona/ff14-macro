@@ -2,11 +2,12 @@
 //
 // The beam search itself stays sequential (search.ts); what runs in
 // parallel is the set of independent core searches around it: the
-// normal / deep / aggressive passes of one macro search, the
-// single-recipe searches grouping runs first, and speculative
-// subset trials within one size tier. Each of those is a SearchTask
-// submitted here; workers execute tasks from a shared queue, so
-// nested submissions (a subset trial submitting its three passes
+// normal / deep / aggressive / linear / noise-restart passes of
+// one macro search, the single-recipe searches grouping runs first,
+// and speculative subset trials within one size tier. Each of those
+// is a SearchTask submitted here; workers execute tasks from a
+// shared queue, so nested submissions (a subset trial submitting
+// its passes
 // while other trials do the same) simply queue instead of
 // oversubscribing.
 //
@@ -100,18 +101,29 @@ interface RunOptions {
   /** 1 forces sequential local execution (verification / fallback);
    *  larger values cap the pool size. Undefined = pool default. */
   maxWorkers?: number;
+  /** Raises the intended pool size cap above the default 6 (the
+   *  independent 並列実行数引き上げ option passes
+   *  BOOSTED_WORKER_CAP so a high-end machine's cores can be used,
+   *  whether or not ノイズ再スタート is on). */
+  workerCap?: number;
 }
+
+/** Worker cap while 並列実行数引き上げ is on: cores-1 up to 15.
+ *  This is independent of ノイズ再スタート; it only changes how
+ *  many independent searches run at once, never which searches run
+ *  or which result is adopted. */
+export const BOOSTED_WORKER_CAP = 15;
 
 /** Intended pool size: one core left for the UI, capped at 6 so
  *  concurrent deep searches (beam width 40000 states each) stay
  *  within a sane memory envelope on phones. A 16-thread desktop
  *  gets 6 workers; an 8-thread machine gets 6 as well, 4 threads
  *  get 3. */
-export function intendedWorkerCount(): number {
+export function intendedWorkerCount(cap = 6): number {
   const hc =
     typeof navigator !== "undefined" ? navigator.hardwareConcurrency : 0;
   if (!hc || hc <= 2) return 1;
-  return Math.min(6, hc - 1);
+  return Math.min(cap, hc - 1);
 }
 
 // --- Worker-side handler -------------------------------------------------
@@ -193,6 +205,11 @@ interface Slot {
 
 let slots: Slot[] = [];
 let queue: Pending[] = [];
+/** Concurrency cap of the current run, set by ensureSearchPool.
+ *  The pool may hold more workers than the cap (grown for a
+ *  ノイズ再スタート run); dispatch keeps the extras idle so a later
+ *  normal run is back to the default cap. */
+let activeWorkerCap = 6;
 let nextId = 1;
 let poolAvailable: boolean | null = null;
 let poolPromise: Promise<number> | null = null;
@@ -207,11 +224,14 @@ function settle(pending: Pending, result: unknown): void {
 }
 
 function dispatch(): void {
+  let busy = slots.filter((s) => s.pending).length;
   for (const slot of slots) {
+    if (busy >= activeWorkerCap) return;
     if (slot.pending) continue;
     const pending = queue.shift();
     if (!pending) return;
     slot.pending = pending;
+    busy++;
     slot.worker.postMessage({ type: "task", id: pending.id, task: pending.task });
   }
 }
@@ -348,19 +368,23 @@ function pingSlot(slot: Slot): Promise<boolean> {
 /** Start the pool if needed and return the effective parallelism
  *  (1 = sequential local execution). Safe to call before every
  *  search; workers are reused across searches. */
-export async function ensureSearchPool(maxWorkers?: number): Promise<number> {
+export async function ensureSearchPool(
+  maxWorkers?: number,
+  workerCap?: number,
+): Promise<number> {
   // Inside a worker there is no pool: core searches never submit
   // further tasks, and anything submitted there runs locally.
   // Empty embedded code (worker bundle generation failed at build
   // time) likewise means sequential execution.
   if (workerScope || !SEARCH_WORKER_CODE) return 1;
   const target = Math.min(
-    intendedWorkerCount(),
+    intendedWorkerCount(workerCap ?? 6),
     maxWorkers === undefined ? Infinity : Math.max(1, Math.trunc(maxWorkers)),
   );
   if (target <= 1) return 1;
   if (poolAvailable === false) return 1;
-  if (slots.length >= target) return slots.length;
+  activeWorkerCap = target;
+  if (slots.length >= target) return target;
   if (!poolPromise) {
     poolPromise = (async () => {
       try {
@@ -392,7 +416,7 @@ export async function ensureSearchPool(maxWorkers?: number): Promise<number> {
       }
     })();
   }
-  return poolPromise;
+  return poolPromise.then((n) => Math.min(n, target));
 }
 
 /** Terminate all workers and resolve every unfinished task with its
@@ -423,7 +447,10 @@ export async function runSearchTasks<T>(
   tasks: SearchTask[],
   options: RunOptions = {},
 ): Promise<T[]> {
-  const workers = await ensureSearchPool(options.maxWorkers);
+  const workers = await ensureSearchPool(
+    options.maxWorkers,
+    options.workerCap,
+  );
   let completed = 0;
   let lastAggregateAt = 0;
   const exploredByTask = tasks.map(() => 0);
