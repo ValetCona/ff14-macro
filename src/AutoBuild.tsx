@@ -1884,15 +1884,17 @@ export function AutoBuild({
                 セットを削除
               </button>
             ))}
-          <div className="ml-auto">{guideButton}</div>
         </div>
-        <p className="mt-2 text-xs text-[var(--dim)]">
-          {loadedSet
-            ? dirty
-              ? `読み込み中：「${loadedSet.name}」— 未保存の変更があります（「セットを上書き保存」で反映されます）`
-              : `読み込み中：「${loadedSet.name}」`
-            : "未保存の新規セットです。"}
-        </p>
+        <div className="mt-2 flex items-start gap-2">
+          <p className="min-w-0 flex-1 text-xs text-[var(--dim)]">
+            {loadedSet
+              ? dirty
+                ? `読み込み中：「${loadedSet.name}」— 未保存の変更があります（「セットを上書き保存」で反映されます）`
+                : `読み込み中：「${loadedSet.name}」`
+              : "未保存の新規セットです。"}
+          </p>
+          <div className="shrink-0">{guideButton}</div>
+        </div>
 
         <div className="mt-3">
           <label
@@ -3164,7 +3166,7 @@ function SingleResult({
           コピペ欄に反映
         </button>
         <button type="button" className={btnCls} onClick={onLoadToManual}>
-          手動構築レシピに送る（新規マクロとして読み込む）
+          手動構築レシピに送る
         </button>
       </div>
     </div>
@@ -3522,7 +3524,7 @@ function GroupResult({
             })
           }
         >
-          手動構築レシピに送る（新規マクロとして読み込む）
+          手動構築レシピに送る
         </button>
       </div>
     </div>
