@@ -1783,7 +1783,7 @@ export function AutoBuild({
           </label>
           <select
             id="recipe-set-select"
-            className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs"
+            className="min-w-0 basis-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs sm:flex-1 sm:basis-auto"
             disabled={setMutationPending}
             value={
               selectedSetId === null || deletedSetIds.has(selectedSetId)
