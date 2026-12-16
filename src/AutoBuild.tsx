@@ -2486,7 +2486,7 @@ export function AutoBuild({
           <div className="mt-3 text-sm">
             <p className="font-bold">ノイズ再スタート</p>
             <p className="mt-0.5 text-xs text-[var(--dim)]">
-              超ハイスペック向け。手数最小（共用マクロ含む）で、評価に±5%の揺らぎを入れた探索を指定回数追加実行し、最も良い結果を採用します。回数はシード固定・シードランダムで別々に設定でき、保存されます。
+              手数最小（共用マクロ含む）で、評価に±5%の揺らぎを入れた探索を指定回数追加実行し、最も良い結果を採用します。回数はシード固定・シードランダムで別々に設定でき、保存されます。
             </p>
             <div
               role="radiogroup"
@@ -2575,7 +2575,7 @@ export function AutoBuild({
                 並列実行数引き上げ（高速化）
               </label>
               <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                マクロの品質は変わらず、探索が速くなります。CPUとメモリを多く使う高負荷な設定です。すべての並列探索に適用されます。
+                超ハイスペック向け。マクロの品質は変わらず、探索が速くなります。CPUとメモリを多く使う高負荷な設定です。すべての並列探索に適用されます。
                 {parallelWorkerCapWithBoost > parallelWorkerCapWithoutBoost
                   ? `現在の環境では上限${parallelWorkerCapWithoutBoost}件 → ${parallelWorkerCapWithBoost}件です。`
                   : `現在の環境では上限${parallelWorkerCapWithoutBoost}件のままです。`}
