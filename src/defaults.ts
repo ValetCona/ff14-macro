@@ -203,6 +203,8 @@ export const DEFAULT_PROFILE: Profile = {
   groupingStrategy: "mid",
   noiseRestart: "off",
   noiseRestartCount: 8,
+  noiseRestartCountFixed: 8,
+  noiseRestartCountRandom: 8,
   parallelBoostOn: false,
   autoMaxSteps: 30,
   sharedTailOverrunOn: false,

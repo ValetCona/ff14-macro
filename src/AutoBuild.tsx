@@ -64,6 +64,48 @@ const smallBtnCls =
 const accentBtnCls =
   "rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] disabled:opacity-50";
 
+/** Numeric count input that can be emptied while editing (e.g. 8 -> ""
+ *  -> 4). Empty/invalid text stays a local draft; a valid number is
+ *  clamped and committed immediately, and blurring with an empty draft
+ *  reverts to the committed value. */
+function CountInput(props: {
+  id?: string;
+  value: number;
+  min: number;
+  max: number;
+  disabled?: boolean;
+  ariaLabel?: string;
+  className: string;
+  onCommit: (count: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      id={props.id}
+      type="number"
+      inputMode="numeric"
+      min={props.min}
+      max={props.max}
+      step={1}
+      className={props.className}
+      value={draft ?? props.value}
+      disabled={props.disabled}
+      aria-label={props.ariaLabel}
+      onChange={(e) => {
+        const text = e.target.value;
+        setDraft(text);
+        const n = Number(text);
+        if (text !== "" && Number.isFinite(n)) {
+          props.onCommit(
+            Math.min(props.max, Math.max(props.min, Math.trunc(n))),
+          );
+        }
+      }}
+      onBlur={() => setDraft(null)}
+    />
+  );
+}
+
 // Same display-only difficulty annotations as the manual recipe form.
 const DIFFICULTY_NOTES: Record<string, string> = {
   "100◆": "高難易度レシピ",
@@ -182,10 +224,11 @@ export interface AutoBuildProps {
    *  draws fresh seeds (the result may change between runs). */
   noiseRestart: NoiseRestartMode;
   onNoiseRestartChange: (mode: NoiseRestartMode) => void;
-  /** Noise-restart passes per search (saved preference, default 8,
-   *  shared by fixed/random). */
-  noiseRestartCount: number;
-  onNoiseRestartCountChange: (count: number) => void;
+  /** Noise-restart passes per search (saved preferences, default 8
+   *  each; fixed and random are independent). */
+  noiseRestartCountFixed: number;
+  noiseRestartCountRandom: number;
+  onNoiseRestartCountChange: (mode: "fixed" | "random", count: number) => void;
   /** 並列実行数引き上げ (saved preference, default off): raise the
    *  worker cap to threads-1 (max 15) instead of 6, independently
    *  of ノイズ再スタート. The actual count is spec-dependent. */
@@ -314,7 +357,8 @@ export function AutoBuild({
   onGroupingStrategyChange,
   noiseRestart,
   onNoiseRestartChange,
-  noiseRestartCount,
+  noiseRestartCountFixed,
+  noiseRestartCountRandom,
   onNoiseRestartCountChange,
   parallelBoostOn,
   onParallelBoostChange,
@@ -495,8 +539,11 @@ export function AutoBuild({
   const effectiveNoiseRestart: NoiseRestartMode = guideActive
     ? "off"
     : noiseRestart;
-  const effectiveNoiseRestartCount =
-    normalizeNoiseRestartCount(noiseRestartCount);
+  const effectiveNoiseRestartCount = normalizeNoiseRestartCount(
+    effectiveNoiseRestart === "random"
+      ? noiseRestartCountRandom
+      : noiseRestartCountFixed,
+  );
   const effectiveParallelBoostOn = guideActive ? false : parallelBoostOn;
   const maxSteps = guideActive ? 30 : savedMaxSteps;
   const parallelWorkerCapWithoutBoost = intendedWorkerCount();
@@ -1730,13 +1777,16 @@ export function AutoBuild({
   return (
     <>
       <div className="mb-4">
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Guide button pinned top-right (float); the set controls
+            flow beside it when they fit and wrap below when narrow. */}
+        <div className="float-right mb-2 ml-2">{guideButton}</div>
+        <div className="flex flex-wrap items-center gap-2 overflow-hidden">
           <label className="sr-only" htmlFor="recipe-set-select">
             保存済みレシピセット
           </label>
           <select
             id="recipe-set-select"
-            className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs"
+            className="min-w-0 basis-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs sm:flex-1 sm:basis-auto"
             disabled={setMutationPending}
             value={
               selectedSetId === null || deletedSetIds.has(selectedSetId)
@@ -1837,14 +1887,13 @@ export function AutoBuild({
                 セットを削除
               </button>
             ))}
-          <div className="ml-auto">{guideButton}</div>
         </div>
-        <p className="mt-2 text-xs text-[var(--dim)]">
-          {loadedSet
-            ? dirty
-              ? `読み込み中：「${loadedSet.name}」— 未保存の変更があります（「セットを上書き保存」で反映されます）`
-              : `読み込み中：「${loadedSet.name}」`
-            : "未保存の新規セットです。"}
+        <p className="mt-2 clear-both text-xs text-[var(--dim)]">
+            {loadedSet
+              ? dirty
+                ? `読み込み中：「${loadedSet.name}」— 未保存の変更があります（「セットを上書き保存」で反映されます）`
+                : `読み込み中：「${loadedSet.name}」`
+              : "未保存の新規セットです。"}
         </p>
 
         <div className="mt-3">
@@ -2217,15 +2266,14 @@ export function AutoBuild({
               >
                 最大手数
               </label>
-              <input
+              <CountInput
                 id="auto-max-steps"
-                type="number"
                 min={5}
                 max={60}
                 className={`${inputCls} w-24`}
                 value={maxSteps}
                 disabled={searching || guideActive}
-                onChange={(e) => onMaxStepsChange(Number(e.target.value))}
+                onCommit={onMaxStepsChange}
               />
             </div>
             <span className="pb-2 text-xs text-[var(--dim)]">
@@ -2255,18 +2303,14 @@ export function AutoBuild({
                   >
                     許容する空振り回数
                   </label>
-                  <input
+                  <CountInput
                     id="auto-tail-overrun-count"
-                    type="number"
-                    inputMode="numeric"
                     min={1}
                     max={3}
                     className="num w-16 shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)]"
                     value={tailOverrunCount}
                     disabled={searching || !tailOverrunOn}
-                    onChange={(e) =>
-                      onTailOverrunCountChange(Number(e.target.value))
-                    }
+                    onCommit={onTailOverrunCountChange}
                   />
                   回まで
                 </span>
@@ -2296,18 +2340,14 @@ export function AutoBuild({
                   <label htmlFor="auto-max-step-diff" className="sr-only">
                     許容する手数差
                   </label>
-                  <input
+                  <CountInput
                     id="auto-max-step-diff"
-                    type="number"
-                    inputMode="numeric"
                     min={0}
                     max={60}
                     className="num w-16 shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)]"
                     value={maxStepDiffCount}
                     disabled={searching || !maxStepDiffOn}
-                    onChange={(e) =>
-                      onMaxStepDiffCountChange(Number(e.target.value))
-                    }
+                    onCommit={onMaxStepDiffCountChange}
                   />
                   手まで
                 </span>
@@ -2485,20 +2525,21 @@ export function AutoBuild({
                   </label>
                   {withCount && (
                     <label className="num flex shrink-0 items-center gap-1 text-xs text-[var(--dim)]">
-                      <input
-                        type="number"
+                      <CountInput
                         min={1}
                         max={MAX_NOISE_RESTART_COUNT}
-                        step={1}
-                        value={effectiveNoiseRestartCount}
+                        value={
+                          value === "fixed"
+                            ? noiseRestartCountFixed
+                            : noiseRestartCountRandom
+                        }
                         disabled={searching || guideActive}
-                        aria-label={`${value === "fixed" ? "シード固定" : "シードランダム"}のノイズ再スタート回数`}
+                        ariaLabel={`${value === "fixed" ? "シード固定" : "シードランダム"}のノイズ再スタート回数`}
                         className="w-16 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-base text-[var(--text)]"
-                        onChange={(e) =>
+                        onCommit={(count) =>
                           onNoiseRestartCountChange(
-                            normalizeNoiseRestartCount(
-                              Number(e.target.value),
-                            ),
+                            value === "fixed" ? "fixed" : "random",
+                            count,
                           )
                         }
                       />
@@ -2654,7 +2695,7 @@ export function AutoBuild({
                 {progressInfo.activeTasks.slice(0, 15).map((task, i) => (
                   <li
                     key={i}
-                    className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5"
+                    className="min-w-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5"
                   >
                     <p className="truncate text-xs font-bold" title={task.label}>
                       {task.label}
@@ -3125,7 +3166,7 @@ function SingleResult({
           コピペ欄に反映
         </button>
         <button type="button" className={btnCls} onClick={onLoadToManual}>
-          手動構築レシピに送る（新規マクロとして読み込む）
+          手動構築レシピに送る
         </button>
       </div>
     </div>
@@ -3483,7 +3524,7 @@ function GroupResult({
             })
           }
         >
-          手動構築レシピに送る（新規マクロとして読み込む）
+          手動構築レシピに送る
         </button>
       </div>
     </div>

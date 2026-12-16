@@ -79,10 +79,11 @@ interface ProfileDraft {
   groupingStrategy: "mid" | "legacy" | "both";
   // ノイズ再スタート mode （超ハイスペック向け): "off" (default),
   // "fixed" (same seeds every run, idempotent), or "random" (fresh
-  // seeds; the result may change between runs). The count is shared
-  // by fixed/random and defaults to 8.
+  // seeds; the result may change between runs). Fixed and random
+  // keep independent counts, each defaulting to 8.
   noiseRestart: "off" | "fixed" | "random";
-  noiseRestartCount: number;
+  noiseRestartCountFixed: number;
+  noiseRestartCountRandom: number;
   // 並列実行数引き上げ (default off, spec-dependent): raise the
   // worker cap from 6 to threads-1 (max 15), independently of
   // ノイズ再スタート.
@@ -109,7 +110,8 @@ function toProfileDraft(p: Profile): ProfileDraft {
     aggressiveEvalOn: p.aggressiveEvalOn,
     groupingStrategy: p.groupingStrategy,
     noiseRestart: p.noiseRestart,
-    noiseRestartCount: p.noiseRestartCount,
+    noiseRestartCountFixed: p.noiseRestartCountFixed ?? p.noiseRestartCount,
+    noiseRestartCountRandom: p.noiseRestartCountRandom ?? p.noiseRestartCount,
     parallelBoostOn: p.parallelBoostOn,
     autoMaxSteps: p.autoMaxSteps,
     sharedTailOverrunOn: p.sharedTailOverrunOn,
@@ -145,9 +147,19 @@ function fromProfileDraft(p: ProfileDraft): Profile {
     aggressiveEvalOn: p.aggressiveEvalOn,
     groupingStrategy: p.groupingStrategy,
     noiseRestart: p.noiseRestart,
+    // Legacy shared count kept for older readers; per-mode counts
+    // below are authoritative.
     noiseRestartCount: Math.min(
       32,
-      Math.max(1, Math.trunc(p.noiseRestartCount) || 8),
+      Math.max(1, Math.trunc(p.noiseRestartCountFixed) || 8),
+    ),
+    noiseRestartCountFixed: Math.min(
+      32,
+      Math.max(1, Math.trunc(p.noiseRestartCountFixed) || 8),
+    ),
+    noiseRestartCountRandom: Math.min(
+      32,
+      Math.max(1, Math.trunc(p.noiseRestartCountRandom) || 8),
     ),
     parallelBoostOn: p.parallelBoostOn,
     autoMaxSteps: Math.min(
@@ -1399,7 +1411,8 @@ export function App() {
   const aggressiveEvalOn = profileDraft?.aggressiveEvalOn ?? true;
   const groupingStrategy = profileDraft?.groupingStrategy ?? "mid";
   const noiseRestart = profileDraft?.noiseRestart ?? "off";
-  const noiseRestartCount = profileDraft?.noiseRestartCount ?? 8;
+  const noiseRestartCountFixed = profileDraft?.noiseRestartCountFixed ?? 8;
+  const noiseRestartCountRandom = profileDraft?.noiseRestartCountRandom ?? 8;
   const parallelBoostOn = profileDraft?.parallelBoostOn ?? false;
   const autoMaxSteps = profileDraft?.autoMaxSteps ?? 30;
   const sharedTailOverrunOn = profileDraft?.sharedTailOverrunOn ?? false;
@@ -2670,9 +2683,14 @@ export function App() {
                 onNoiseRestartChange={(mode) =>
                   updateProfile({ noiseRestart: mode })
                 }
-                noiseRestartCount={noiseRestartCount}
-                onNoiseRestartCountChange={(count) =>
-                  updateProfile({ noiseRestartCount: count })
+                noiseRestartCountFixed={noiseRestartCountFixed}
+                noiseRestartCountRandom={noiseRestartCountRandom}
+                onNoiseRestartCountChange={(mode, count) =>
+                  updateProfile(
+                    mode === "fixed"
+                      ? { noiseRestartCountFixed: count }
+                      : { noiseRestartCountRandom: count },
+                  )
                 }
                 parallelBoostOn={parallelBoostOn}
                 onParallelBoostChange={(on) =>
