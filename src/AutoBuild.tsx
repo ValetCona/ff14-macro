@@ -1777,7 +1777,10 @@ export function AutoBuild({
   return (
     <>
       <div className="mb-4">
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Guide button pinned top-right (float); the set controls
+            flow beside it when they fit and wrap below when narrow. */}
+        <div className="float-right mb-2 ml-2">{guideButton}</div>
+        <div className="flex flex-wrap items-center gap-2 overflow-hidden">
           <label className="sr-only" htmlFor="recipe-set-select">
             保存済みレシピセット
           </label>
@@ -1885,16 +1888,13 @@ export function AutoBuild({
               </button>
             ))}
         </div>
-        <div className="mt-2 flex items-start gap-2">
-          <p className="min-w-0 flex-1 text-xs text-[var(--dim)]">
+        <p className="mt-2 clear-both text-xs text-[var(--dim)]">
             {loadedSet
               ? dirty
                 ? `読み込み中：「${loadedSet.name}」— 未保存の変更があります（「セットを上書き保存」で反映されます）`
                 : `読み込み中：「${loadedSet.name}」`
               : "未保存の新規セットです。"}
-          </p>
-          <div className="shrink-0">{guideButton}</div>
-        </div>
+        </p>
 
         <div className="mt-3">
           <label
