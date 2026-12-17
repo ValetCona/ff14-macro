@@ -22,8 +22,17 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, AUTO_DRAFT_KEY, type ApiResponse } from "./api";
 import { FIELDS } from "./fields";
-import { simulate, type DifficultyDef, type SkillDef } from "./calc";
-import { MacroTextSection, formatSeconds } from "./MacroText";
+import {
+  reverseRequirementsMulti,
+  simulate,
+  type DifficultyDef,
+  type SkillDef,
+} from "./calc";
+import {
+  buildMacroChunks,
+  MacroTextSection,
+  formatSeconds,
+} from "./MacroText";
 import { ShareLinkButton, ShareLinkNote } from "./ShareLink";
 import type { ShareSnapshot } from "./share";
 import { GuideOverlay, type GuideStep } from "./Guide";
@@ -215,6 +224,17 @@ export interface LoadToManualPayload {
  *  medicine come from shareBase, captured when the result is shown). */
 export interface CopyAreaPayload extends LoadToManualPayload {
   label: string;
+  /** Every recipe this macro covers (one for single/individual, the
+   *  whole group for a shared macro); drives the 必要能力値（逆算）
+   *  below the copy-paste area. */
+  recipes?: {
+    name: string;
+    recipeLevel: string;
+    durabilityMax: number | null;
+    requiredProgress: number | null;
+    requiredQuality: number | null;
+    initialQuality: number | null;
+  }[];
 }
 
 export interface AutoBuildProps {
@@ -3099,6 +3119,18 @@ export function AutoBuild({
                     showInCopyArea({
                       label,
                       name: entry.snapshot.name || label,
+                      recipes: [
+                        {
+                          name: entry.snapshot.name || label,
+                          recipeLevel: entry.snapshot.recipeLevel,
+                          durabilityMax: entry.snapshot.durabilityMax,
+                          requiredProgress:
+                            entry.snapshot.requiredProgress,
+                          requiredQuality: entry.snapshot.requiredQuality,
+                          initialQuality:
+                            entry.snapshot.initialQuality || null,
+                        },
+                      ],
                       steps,
                       cosmicSteadyHandAllowed: cosmic,
                       recipe: {
@@ -3286,6 +3318,16 @@ export function AutoBuild({
           <ShareLinkNote />
         </div>
       )}
+      {copyArea && (
+        <CopyAreaReverse
+          copyArea={copyArea}
+          difficulties={difficulties}
+          skills={skills}
+          stats={stats}
+          cosmic={cosmic}
+          splitSeOn={splitSeOn}
+        />
+      )}
 
       {guideStep !== null && (
         <GuideOverlay
@@ -3327,6 +3369,273 @@ function groupLabel(
   return setName
     ? `共用：${setName}（${names.join("＋")}）`
     : `共用マクロ（${names.join("＋")}）`;
+}
+
+
+/** 必要能力値（逆算） for the macro in the copy-paste area, in the
+ *  same format as the manual tab. For a shared macro the range is
+ *  the intersection over every covered recipe: the craftsmanship
+ *  lower bound comes from the hardest progress requirement, the
+ *  upper bound from the recipe that would complete during its
+ *  quality phase first. */
+function CopyAreaReverse({
+  copyArea,
+  difficulties,
+  skills,
+  stats,
+  cosmic,
+  splitSeOn,
+}: {
+  copyArea: CopyAreaPayload;
+  difficulties: (DifficultyDef & { id: number })[];
+  skills: SkillDef[];
+  stats: { cp: number; craftsmanship: number; control: number };
+  cosmic: boolean;
+  splitSeOn: boolean;
+}) {
+  const [copyNotice, setCopyNotice] = useState("");
+  const recipes = copyArea.recipes ?? [
+    {
+      name: copyArea.name,
+      recipeLevel: copyArea.recipe.recipeLevel,
+      durabilityMax: copyArea.recipe.durabilityMax,
+      requiredProgress: copyArea.recipe.requiredProgress,
+      requiredQuality: copyArea.recipe.requiredQuality,
+      initialQuality: copyArea.recipe.initialQuality,
+    },
+  ];
+  const reverse = reverseRequirementsMulti(
+    { ...stats, cosmicSteadyHandAllowed: cosmic },
+    recipes.map((r) => ({
+      name: r.name,
+      difficulty: difficulties.find((d) => d.label === r.recipeLevel),
+      durabilityMax: r.durabilityMax,
+      requiredProgress: r.requiredProgress,
+      requiredQuality: r.requiredQuality,
+      initialQuality: r.initialQuality,
+    })),
+    skills,
+    copyArea.steps,
+  );
+  const multi = recipes.length > 1;
+  const craft = reverse.craftsmanship;
+  const craftImpossible =
+    craft !== null && craft.max !== null && craft.max < craft.min;
+  const craftRange = craft
+    ? `${craft.min}${craft.max !== null && !craftImpossible ? `～${craft.max}` : "以上"}`
+    : "";
+  const specLine = (r: (typeof recipes)[number]) =>
+    `${r.name}（${r.recipeLevel}）初期耐久 ${r.durabilityMax ?? "未入力"}／必要工数 ${r.requiredProgress ?? "未入力"}／最大品質 ${r.requiredQuality ?? "未入力"}／初期品質 ${r.initialQuality ?? 0}`;
+  const shareLines = [
+    copyArea.name.trim() || "無題マクロ",
+    ...recipes.map(specLine),
+    "",
+    "必要能力値",
+    `CP：${reverse.cpRequired}`,
+    ...(craft ? [`作業精度：${craftRange}`] : []),
+    ...(reverse.control
+      ? [
+          `加工精度：${reverse.control.min}`,
+          `必要初期品質：${reverse.control.initialQualityNeeded}`,
+        ]
+      : []),
+  ];
+  const lodestoneLines = [
+    `[size=18][b]${copyArea.name.trim() || "無題マクロ"}[/b][/size]`,
+    "",
+    "[b]必要能力値[/b]",
+    `[color=#9900FF]CP：[b]${reverse.cpRequired}[/b][/color]`,
+    ...(craft
+      ? [`[color=#009900]作業精度：[b]${craftRange}[/b][/color]`]
+      : []),
+    ...(reverse.control
+      ? [
+          `[color=#0066FF]加工精度：[b]${reverse.control.min}[/b][/color]`,
+          "",
+          "[b]必要初期品質[/b]",
+          `[color=#FF00FF][b]${reverse.control.initialQualityNeeded}[/b][/color]`,
+        ]
+      : []),
+    "",
+    "[b]マクロコマンド[/b]",
+    `[hb]${buildMacroChunks(copyArea.steps, skills, splitSeOn)
+      .map((chunk) => chunk.join("\n"))
+      .join("\n\n")}[/hb]`,
+  ];
+  const copyText = async (lines: string[], label: string) => {
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopyNotice(`${label}をコピーしました`);
+    } catch {
+      setCopyNotice("コピーできませんでした。テキストを選択してコピーしてください");
+    }
+  };
+  return (
+    <section
+      aria-label="必要能力値（逆算）"
+      className="mt-4 rounded-lg border border-[var(--border)] p-3"
+    >
+      <details>
+        <summary className="cursor-pointer text-base font-bold">
+          必要能力値（逆算）
+          {multi && (
+            <span className="ml-2 text-sm font-normal text-[var(--dim)]">
+              共用{recipes.length}レシピ全てを完成させられる範囲
+            </span>
+          )}
+        </summary>
+        <dl className="num mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+          <dt className="text-[var(--dim)]">CP</dt>
+          <dd>
+            <strong>{reverse.cpRequired}</strong>
+            {stats.cp >= reverse.cpRequired ? (
+              <span className="ml-2 text-[var(--good)]">
+                現在のCP（実効）{stats.cp} で足ります
+              </span>
+            ) : (
+              <span className="ml-2 font-bold text-[var(--bad)]">
+                現在のCP（実効）{stats.cp} では不足
+              </span>
+            )}
+          </dd>
+          <dt className="text-[var(--dim)]">作業精度</dt>
+          <dd>
+            {craft ? (
+              <>
+                <strong>{craftRange}</strong>
+                {multi && (
+                  <span className="ml-2 text-[var(--dim)]">
+                    下限は{craft.minRecipe}
+                    {craft.maxRecipe &&
+                      `／上限は${craft.maxRecipe}（超えると品質作業の途中で完成）`}
+                  </span>
+                )}
+                {!multi && craft.max !== null && !craftImpossible && (
+                  <>
+                    <br />
+                    <span className="text-[var(--dim)]">
+                      （{craft.max + 1}以上は品質作業の途中で完成）
+                    </span>
+                  </>
+                )}
+                {stats.craftsmanship < craft.min ? (
+                  <span className="ml-2 font-bold text-[var(--bad)]">
+                    現在（実効）{stats.craftsmanship} は下限未満
+                  </span>
+                ) : craft.max !== null && stats.craftsmanship > craft.max ? (
+                  <span className="ml-2 font-bold text-[var(--bad)]">
+                    現在（実効）{stats.craftsmanship}{" "}
+                    は上限超過（品質作業の途中で完成）
+                  </span>
+                ) : craft.wasted.length > 0 ? (
+                  <span className="ml-2 font-bold text-[var(--warn)]">
+                    現在（実効）{stats.craftsmanship} は末尾はみ出しで完成（
+                    {craft.wasted
+                      .map((w) => `${w.name} 空振り${w.steps}回`)
+                      .join("／")}
+                    ）
+                  </span>
+                ) : (
+                  <span className="ml-2 text-[var(--good)]">
+                    現在（実効）{stats.craftsmanship} は範囲内
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="text-[var(--dim)]">逆算できませんでした</span>
+            )}
+          </dd>
+          <dt className="text-[var(--dim)]">加工精度</dt>
+          <dd>
+            {reverse.control ? (
+              <>
+                <strong>{reverse.control.min}</strong>
+                {multi && (
+                  <span className="ml-2 text-[var(--dim)]">
+                    下限は{reverse.control.minRecipe}
+                  </span>
+                )}
+                {stats.control >= reverse.control.min ? (
+                  <span className="ml-2 text-[var(--good)]">
+                    現在（実効）{stats.control} で足ります
+                  </span>
+                ) : (
+                  <span className="ml-2 font-bold text-[var(--warn)]">
+                    現在（実効）{stats.control} では不足
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="text-[var(--dim)]">逆算できませんでした</span>
+            )}
+          </dd>
+          {reverse.control && (
+            <>
+              <dt className="text-[var(--dim)]">必要初期品質</dt>
+              <dd>
+                <strong>{reverse.control.initialQualityNeeded}</strong>
+                {multi && reverse.control.initialQualityNeeded > 0 && (
+                  <span className="ml-2 text-[var(--dim)]">
+                    （{reverse.control.initialQualityRecipe}）
+                  </span>
+                )}
+              </dd>
+            </>
+          )}
+          <dt className="text-[var(--dim)]">必要耐久値</dt>
+          <dd>
+            {reverse.perRecipe
+              .map(
+                (pr) =>
+                  `${multi ? `${pr.name} ` : ""}${pr.requiredDurability ?? "—"}${pr.durabilityMax !== null ? `／最大${pr.durabilityMax}` : ""}`,
+              )
+              .join("、")}
+          </dd>
+        </dl>
+        {reverse.warnings.map((w) => (
+          <p
+            key={w}
+            className="mt-2 rounded-md bg-[var(--warn-bg)] px-3 py-1 text-sm font-bold text-[var(--warn)]"
+          >
+            {w}
+          </p>
+        ))}
+        {(
+          [
+            ["共有用テキスト", shareLines],
+            ["Lodestone日記用テキスト", lodestoneLines],
+          ] as const
+        ).map(([label, lines]) => (
+          <div key={label} className="mt-3">
+            <div className="mb-1 flex items-center gap-2">
+              <span className="text-sm font-bold">{label}</span>
+              <button
+                type="button"
+                className={smallBtnCls}
+                aria-label={`${label}をコピー`}
+                onClick={() => void copyText([...lines], label)}
+              >
+                コピー
+              </button>
+            </div>
+            <textarea
+              aria-label={label}
+              onFocus={(e) => e.currentTarget.select()}
+              className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+              rows={lines.join("\n").split("\n").length}
+              readOnly
+              value={lines.join("\n")}
+            />
+          </div>
+        ))}
+        {copyNotice && (
+          <p role="status" className="mt-1 text-sm text-[var(--dim)]">
+            {copyNotice}
+          </p>
+        )}
+      </details>
+    </section>
+  );
 }
 
 function SingleResult({
@@ -3774,6 +4083,17 @@ function GroupResult({
             onShowInCopyArea({
               label,
               name: label,
+              recipes: group.recipeIndices.map((recipeIndex, k) => {
+                const r = recipes[recipeIndex];
+                return {
+                  name: names[k] ?? `レシピ${recipeIndex + 1}`,
+                  recipeLevel: r?.difficulty.label ?? "",
+                  durabilityMax: r?.durabilityMax ?? null,
+                  requiredProgress: r?.requiredProgress ?? null,
+                  requiredQuality: r?.requiredQuality ?? null,
+                  initialQuality: r?.initialQuality || null,
+                };
+              }),
               steps: group.steps,
               cosmicSteadyHandAllowed: cosmic,
               recipe: {
