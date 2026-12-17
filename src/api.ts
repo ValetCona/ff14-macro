@@ -47,7 +47,7 @@ const STATE_KEY = `ff14-macro-tool:${NAMESPACE}:state`;
 export const SELECTED_MACRO_KEY = `ff14-macro-tool:${NAMESPACE}:selected-id`;
 /** Auto-tab draft (unsaved recipe rows etc.), same namespace split. */
 export const AUTO_DRAFT_KEY = `ff14-macro-tool:${NAMESPACE}:auto-draft`;
-const STEP_DIFF_DEFAULT_MIGRATED_KEY = `ff14-macro-tool:${NAMESPACE}:step-diff-default-3`;
+const STEP_DIFF_DEFAULT_MIGRATED_KEY = `ff14-macro-tool:${NAMESPACE}:step-diff-default-3-v2`;
 
 // --- Schemas (same shapes and limits as the Space version's actions) ---
 
@@ -359,6 +359,7 @@ function normalizeDifficultyLabel(label: string): string {
  *  Lv90 / Lv80 / Lv70 / Lv50 per-star labels to 100★〜★★★★ /
  *  90★〜★★★★ / 80★〜★★★★ / 70★〜★★★★ / 50★〜★★★★, Lv80 expert
  *  per-star labels to 80◆, plain 50 to 50以下). */
+let stepDiffMigrated = false;
 function migrateStored(raw: unknown): StoredDocument | null {
   if (typeof raw !== "object" || raw === null) return null;
   const doc = raw as Partial<StoredDocument>;
@@ -374,6 +375,7 @@ function migrateStored(raw: unknown): StoredDocument | null {
       localStorage.getItem(STEP_DIFF_DEFAULT_MIGRATED_KEY) === null
     ) {
       state.data.profile.sharedMaxStepDiffCount = 3;
+      stepDiffMigrated = true;
       localStorage.setItem(STEP_DIFF_DEFAULT_MIGRATED_KEY, "1");
     }
   } catch {
@@ -422,6 +424,14 @@ function loadDocument(): StoredDocument {
     doc = null;
   }
   cached = doc ?? defaultDocument();
+  if (stepDiffMigrated) {
+    stepDiffMigrated = false;
+    try {
+      persist(cached);
+    } catch {
+      // In-memory value is already migrated for this session.
+    }
+  }
   return cached;
 }
 
