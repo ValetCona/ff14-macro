@@ -3078,18 +3078,8 @@ export function AutoBuild({
                 </div>
               ) : (
                 <div key={i}>
-                  {entry.provisional && (
-                    <p
-                      role="status"
-                      className="num mt-3 rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2 text-sm"
-                    >
-                      暫定結果（探索中）：現在の最良は
-                      {entry.result.steps.length}手・CP
-                      {entry.result.totalCp}
-                      。深掘りなどの残りの探索で更新されることがあります。
-                    </p>
-                  )}
                   <SingleResult
+                    provisional={entry.provisional}
                   key={i}
                   title={
                     individualResults.total > 1 || entry.snapshot.name
@@ -3341,6 +3331,7 @@ function groupLabel(
 
 function SingleResult({
   title,
+  provisional,
   result,
   snapshot,
   cpLimit,
@@ -3351,6 +3342,10 @@ function SingleResult({
 }: {
   /** Recipe heading, shown in 個別モード where results are listed. */
   title?: string;
+  /** Anytime provisional result: same frame as the final result so
+   *  the layout does not jump when the search completes; only the
+   *  label and frame style differ. */
+  provisional?: boolean;
   result: SearchResult;
   snapshot: SingleSnapshot;
   cpLimit: number;
@@ -3405,16 +3400,25 @@ function SingleResult({
   return (
     <div
       className={`mt-3 rounded-md px-3 py-2 ${
-        qualityShort ? "bg-[var(--warn-bg)]" : "bg-[var(--buff-bg)]"
+        provisional
+          ? "border border-dashed border-[var(--border)] bg-[var(--surface-alt)]"
+          : qualityShort
+            ? "bg-[var(--warn-bg)]"
+            : "bg-[var(--buff-bg)]"
       }`}
     >
       {title && <p className="text-sm font-bold">{title}</p>}
       <p
         className={`num text-sm font-bold ${
-          qualityShort ? "text-[var(--warn)]" : "text-[var(--good)]"
+          provisional
+            ? "text-[var(--text)]"
+            : qualityShort
+              ? "text-[var(--warn)]"
+              : "text-[var(--good)]"
         }`}
       >
-        見つかりました：{result.steps.length}手／CP {result.totalCp}
+        {provisional ? "暫定結果（探索中）：" : "見つかりました："}
+        {result.steps.length}手／CP {result.totalCp}
         （上限 {cpLimit}）／工数 {result.totalProgress}
         （必要 {snapshot.requiredProgress}）／
         {result.objective === "quality" ? "到達品質" : "品質"} {reachedQuality}
@@ -3432,6 +3436,8 @@ function SingleResult({
       <p className="num mt-1 text-xs text-[var(--dim)]">
         {result.explored.toLocaleString()}通りを評価／
         {(result.elapsedMs / 1000).toFixed(1)}秒。
+        {provisional &&
+          "深掘りなどの残りの探索で更新されることがあります。"}
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         <button
