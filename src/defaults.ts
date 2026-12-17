@@ -210,5 +210,5 @@ export const DEFAULT_PROFILE: Profile = {
   sharedTailOverrunOn: false,
   sharedTailOverrunCount: 2,
   sharedMaxStepDiffOn: false,
-  sharedMaxStepDiffCount: 2,
+  sharedMaxStepDiffCount: 3,
 };

@@ -45,6 +45,9 @@ const NAMESPACE = storageNamespace();
 const STATE_KEY = `ff14-macro-tool:${NAMESPACE}:state`;
 /** Selected macro id, kept beside the state document. */
 export const SELECTED_MACRO_KEY = `ff14-macro-tool:${NAMESPACE}:selected-id`;
+/** Auto-tab draft (unsaved recipe rows etc.), same namespace split. */
+export const AUTO_DRAFT_KEY = `ff14-macro-tool:${NAMESPACE}:auto-draft`;
+const STEP_DIFF_DEFAULT_MIGRATED_KEY = `ff14-macro-tool:${NAMESPACE}:step-diff-default-3`;
 
 // --- Schemas (same shapes and limits as the Space version's actions) ---
 
@@ -93,7 +96,7 @@ const profileSchema = z.object({
   sharedTailOverrunOn: z.boolean().default(false),
   sharedTailOverrunCount: z.number().int().min(1).max(3).default(2),
   sharedMaxStepDiffOn: z.boolean().default(false),
-  sharedMaxStepDiffCount: z.number().int().min(0).max(60).default(2),
+  sharedMaxStepDiffCount: z.number().int().min(0).max(60).default(3),
 });
 
 const macroSchema = z.object({
@@ -234,7 +237,7 @@ const recipeSetInputSchema = z.object({
   control: z.number().int().min(0).max(99999).nullable().default(null),
   foodOn: z.boolean().nullable().default(null),
   medicineOn: z.boolean().nullable().default(null),
-  items: z.array(recipeSetItemSchema).min(1).max(12),
+  items: z.array(recipeSetItemSchema).min(1).max(30),
 });
 
 // Full-data import (backup restore): replaces macros, recipe sets,
@@ -263,7 +266,7 @@ const importDataSchema = z.object({
         control: z.number().int().min(0).max(99999).nullable().default(null),
         foodOn: z.boolean().nullable().default(null),
         medicineOn: z.boolean().nullable().default(null),
-        items: z.array(recipeSetItemSchema).min(1).max(12),
+        items: z.array(recipeSetItemSchema).min(1).max(30),
       }),
     )
     .max(200),
@@ -362,6 +365,20 @@ function migrateStored(raw: unknown): StoredDocument | null {
   if (doc.schemaVersion !== STORAGE_SCHEMA_VERSION) return null;
   const state = stateSchema.safeParse(doc.state);
   if (!state.success) return null;
+  // One-time default change (2026-12-18): step-difference limit
+  // default +2 -> +3. Existing profiles still at the old default
+  // move to +3 once; a later deliberate +2 is kept.
+  try {
+    if (
+      state.data.profile.sharedMaxStepDiffCount === 2 &&
+      localStorage.getItem(STEP_DIFF_DEFAULT_MIGRATED_KEY) === null
+    ) {
+      state.data.profile.sharedMaxStepDiffCount = 3;
+      localStorage.setItem(STEP_DIFF_DEFAULT_MIGRATED_KEY, "1");
+    }
+  } catch {
+    // Migration is best-effort.
+  }
   const maxMacroId = state.data.macros.reduce((m, x) => Math.max(m, x.id), 0);
   const maxSetId = state.data.recipeSets.reduce(
     (m, x) => Math.max(m, x.id),

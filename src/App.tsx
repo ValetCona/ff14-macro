@@ -1418,7 +1418,7 @@ export function App() {
   const sharedTailOverrunOn = profileDraft?.sharedTailOverrunOn ?? false;
   const sharedTailOverrunCount = profileDraft?.sharedTailOverrunCount ?? 2;
   const sharedMaxStepDiffOn = profileDraft?.sharedMaxStepDiffOn ?? false;
-  const sharedMaxStepDiffCount = profileDraft?.sharedMaxStepDiffCount ?? 2;
+  const sharedMaxStepDiffCount = profileDraft?.sharedMaxStepDiffCount ?? 3;
 
   // Presentation text for sharing: macro name + recipe specs + the
   // reverse-calculated requirements (no 必要耐久値).
@@ -2529,7 +2529,7 @@ export function App() {
                 完成しない場合は、消費直後に残り耐久が0以下になった時点で製作失敗とします（マニピュレーションの回復で持ち直しても失敗のまま）。
                 </p>
                 <p className="mt-2">
-                下地作業は、実行時点の残り耐久が耐久消費（20）に満たない場合、作業効率が半減します（360→180）。
+                下地作業は、実行時点の残り耐久が実際の耐久消費（通常20、倹約／長期倹約中は10、匠の絶技中は0）に満たない場合、作業効率が半減します（360→180）。
                 耐久は累計消費量で管理し、パーフェクトメンドは累計消費をゼロに、マスターズメンドとマニピュレーションの回復は累計消費を下限0まで減らします。
                 「必要耐久値」は、初期耐久がその値のときに失敗せず（完成できるマクロでは完成し）、それより小さい5刻みの値ではそうならない最小の値で、下地作業の半減も考慮して候補ごとにシミュレーションして求めます。
                 </p>

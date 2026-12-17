@@ -96,6 +96,8 @@ export interface SearchTaskAggregate {
 
 interface RunOptions {
   onProgress?: (taskIndex: number, p: SearchProgress) => void;
+  /** Called as each task finishes (anytime provisional results). */
+  onTaskResult?: (taskIndex: number, result: unknown) => void;
   onAggregate?: (a: SearchTaskAggregate) => void;
   cancelled?: () => boolean;
   /** 1 forces sequential local execution (verification / fallback);
@@ -624,6 +626,7 @@ export async function runSearchTasks<T>(
         void runLocally(pending, options.cancelled);
       });
       results.push(result as T);
+      options.onTaskResult?.(i, result);
     }
     emitAggregate(true);
     return results;
@@ -652,6 +655,9 @@ export async function runSearchTasks<T>(
           },
         };
         queue.push(pending);
+      }).then((result) => {
+        options.onTaskResult?.(i, result);
+        return result;
       }),
   );
   dispatch();

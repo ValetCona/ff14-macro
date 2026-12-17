@@ -642,8 +642,14 @@ function candidateActions(ctx: Context, s: State): string[] {
   }
   add("模範作業");
   if (s.buffs.wasteNot === 0) add("倹約作業");
-  // 下地作業 halved is rarely useful while quality work remains.
-  if (durabilityRemaining >= 20 || s.buffs.trainedPerfection) add("下地作業");
+  // 下地作業 halved is rarely useful while quality work remains. The
+  // halving threshold is the actual cost after 倹約系 / 匠の絶技.
+  const groundworkActualCost = s.buffs.trainedPerfection
+    ? 0
+    : s.buffs.wasteNot > 0
+      ? 10
+      : 20;
+  if (durabilityRemaining >= groundworkActualCost) add("下地作業");
   add("精密作業");
   if (s.buffs.cosmicSteadyHand > 0) add("突貫作業");
 
@@ -693,9 +699,17 @@ function transition(ctx: Context, s: State, skillName: string): State | null {
   const cpTotal = s.cpTotal + cpCost;
   if (cpTotal > params.cp) return null;
 
-  // Progress (下地作業 halving, 最終確認 cap).
+  // Progress (下地作業 halving, 最終確認 cap). Halving compares the
+  // remaining durability with the actual cost after 倹約系 / 匠の絶技.
+  const groundworkActualCost = buffs.trainedPerfection
+    ? 0
+    : buffs.wasteNot > 0
+      ? skill.durability / 2
+      : skill.durability;
   const groundworkHalved =
-    skillName === "下地作業" && skill.durability > 0 && durabilityBefore < skill.durability;
+    skillName === "下地作業" &&
+    skill.durability > 0 &&
+    durabilityBefore < groundworkActualCost;
   const progBuff = (buffs.muscle > 0 ? 1 : 0) + (buffs.veneration > 0 ? 0.5 : 0);
   const progressEff = skill.progressEff * (groundworkHalved ? 0.5 : 1) * (1 + progBuff);
   let progressGain = Math.floor((ctx.progressUnit * progressEff) / 100);
@@ -1056,6 +1070,7 @@ export async function searchMacro(
   options: SearchOptions,
   onProgress?: (info: SearchRunProgress) => void,
   cancelled?: () => boolean,
+  onInterimResult?: (result: SearchResult) => void,
 ): Promise<SearchResult> {
   const started = performance.now();
   // The passes are independent core searches, so they run in
@@ -1159,10 +1174,46 @@ export async function searchMacro(
   });
   let workers = 1;
   let detail: string | undefined;
+  // Anytime provisional result: report the best finished pass so far
+  // while slower passes (deep / noise) are still running. The final
+  // adoption below is unchanged, so this never worsens the result.
+  let interimBest: SearchResult | null = null;
+  const isBetterInterim = (candidate: SearchResult): boolean => {
+    if (!candidate.found) return false;
+    if (!interimBest || !interimBest.found) return true;
+    if (options.objective === "quality") {
+      return (
+        candidate.totalQuality > interimBest.totalQuality ||
+        (candidate.totalQuality === interimBest.totalQuality &&
+          (candidate.steps.length < interimBest.steps.length ||
+            (candidate.steps.length === interimBest.steps.length &&
+              candidate.totalCp < interimBest.totalCp)))
+      );
+    }
+    if (options.objective === "time") {
+      return (
+        candidate.timeSeconds < interimBest.timeSeconds ||
+        (candidate.timeSeconds === interimBest.timeSeconds &&
+          candidate.totalCp < interimBest.totalCp)
+      );
+    }
+    return (
+      candidate.steps.length < interimBest.steps.length ||
+      (candidate.steps.length === interimBest.steps.length &&
+        candidate.totalCp < interimBest.totalCp)
+    );
+  };
   const results = await runSearchTasks<SearchResult>(tasks, {
     maxWorkers: options.maxParallelWorkers,
     workerCap: options.parallelBoost ? BOOSTED_WORKER_CAP : undefined,
     cancelled,
+    onTaskResult: (_i, result) => {
+      const candidate = result as SearchResult;
+      if (isBetterInterim(candidate)) {
+        interimBest = candidate;
+        onInterimResult?.(candidate);
+      }
+    },
     onProgress: (_i, prog) => {
       detail = `${prog.depth}手目まで／候補${prog.beamSize.toLocaleString()}件`;
     },
@@ -2093,9 +2144,14 @@ function sharedCandidateActions(ctx: SharedContext, s: SharedState): string[] {
   if (s.buffs.wasteNot === 0) add("倹約作業");
   // 下地作業 halved for the smallest-durability recipe is rarely useful
   // while quality work remains, unless 最終確認 caps that recipe anyway.
+  // The halving threshold is the actual cost after 倹約系 / 匠の絶技.
+  const groundworkActualCost = s.buffs.trainedPerfection
+    ? 0
+    : s.buffs.wasteNot > 0
+      ? 10
+      : 20;
   if (
-    durabilityRemaining >= 20 ||
-    s.buffs.trainedPerfection ||
+    durabilityRemaining >= groundworkActualCost ||
     s.buffs.finalAppraisal > 0
   ) {
     add("下地作業");
@@ -2195,10 +2251,16 @@ function sharedTransition(
       return;
     }
     // 下地作業 halving is per recipe: remaining durability differs.
+    // The comparison cost is the actual cost after 倹約系 / 匠の絶技.
+    const groundworkActualCost = s.buffs.trainedPerfection
+      ? 0
+      : s.buffs.wasteNot > 0
+        ? skill.durability / 2
+        : skill.durability;
     const groundworkHalved =
       skillName === "下地作業" &&
       skill.durability > 0 &&
-      r.input.durabilityMax - s.cumulative < skill.durability;
+      r.input.durabilityMax - s.cumulative < groundworkActualCost;
     const progressEff =
       skill.progressEff * (groundworkHalved ? 0.5 : 1) * (1 + progBuff);
     let progressGain = Math.floor((r.progressUnit * progressEff) / 100);
