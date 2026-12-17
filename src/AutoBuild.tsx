@@ -3488,7 +3488,7 @@ function CopyAreaReverse({
           <dt className="text-[var(--dim)]">CP</dt>
           <dd>
             <strong>{reverse.cpRequired}</strong>
-            {stats.cp >= reverse.cpRequired ? (
+            {stats.cp > 0 && (stats.cp >= reverse.cpRequired ? (
               <span className="ml-2 text-[var(--good)]">
                 現在のCP（実効）{stats.cp} で足ります
               </span>
@@ -3496,7 +3496,7 @@ function CopyAreaReverse({
               <span className="ml-2 font-bold text-[var(--bad)]">
                 現在のCP（実効）{stats.cp} では不足
               </span>
-            )}
+            ))}
           </dd>
           <dt className="text-[var(--dim)]">作業精度</dt>
           <dd>
@@ -3518,7 +3518,7 @@ function CopyAreaReverse({
                     </span>
                   </>
                 )}
-                {stats.craftsmanship < craft.min ? (
+                {stats.craftsmanship > 0 && (stats.craftsmanship < craft.min ? (
                   <span className="ml-2 font-bold text-[var(--bad)]">
                     現在（実効）{stats.craftsmanship} は下限未満
                   </span>
@@ -3539,7 +3539,7 @@ function CopyAreaReverse({
                   <span className="ml-2 text-[var(--good)]">
                     現在（実効）{stats.craftsmanship} は範囲内
                   </span>
-                )}
+                ))}
               </>
             ) : (
               <span className="text-[var(--dim)]">逆算できませんでした</span>
@@ -3555,7 +3555,7 @@ function CopyAreaReverse({
                     下限は{reverse.control.minRecipe}
                   </span>
                 )}
-                {stats.control >= reverse.control.min ? (
+                {stats.control > 0 && (stats.control >= reverse.control.min ? (
                   <span className="ml-2 text-[var(--good)]">
                     現在（実効）{stats.control} で足ります
                   </span>
@@ -3563,7 +3563,7 @@ function CopyAreaReverse({
                   <span className="ml-2 font-bold text-[var(--warn)]">
                     現在（実効）{stats.control} では不足
                   </span>
-                )}
+                ))}
               </>
             ) : (
               <span className="text-[var(--dim)]">逆算できませんでした</span>
