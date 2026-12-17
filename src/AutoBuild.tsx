@@ -20,7 +20,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, type ApiResponse } from "./api";
+import { api, AUTO_DRAFT_KEY, type ApiResponse } from "./api";
 import { FIELDS } from "./fields";
 import { simulate, type DifficultyDef, type SkillDef } from "./calc";
 import { MacroTextSection, formatSeconds } from "./MacroText";
@@ -54,6 +54,8 @@ import {
 
 type State = ApiResponse<typeof api, "getState">;
 type RecipeSet = State["recipeSets"][number];
+
+const MAX_RECIPE_SET_ITEMS = 30;
 
 const inputCls =
   "w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)] num";
@@ -134,6 +136,63 @@ function blankRow(recipeLevel = ""): RowDraft {
     requiredQuality: null,
     initialQuality: null,
   };
+}
+
+/** Unsaved auto-tab input, autosaved on this device so a reload or a
+ *  tool update does not lose typed recipe rows (mirrors the Space
+ *  version). Guide trial input is never saved. */
+interface AutoDraft {
+  rows: Omit<RowDraft, "key">[];
+  setName: string;
+  selectedSetId: number | null;
+  mode: "shared" | "individual";
+  objective: SearchObjective;
+  allowMeister: boolean;
+  dirty: boolean;
+  sortCriterion: "difficulty" | "name" | "durability" | "progress" | "quality";
+}
+
+function loadAutoDraft(): AutoDraft | null {
+  try {
+    const raw = localStorage.getItem(AUTO_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AutoDraft>;
+    if (!Array.isArray(parsed.rows) || parsed.rows.length === 0) return null;
+    const rows = parsed.rows.slice(0, MAX_RECIPE_SET_ITEMS).map((r) => ({
+      name: typeof r?.name === "string" ? r.name : "",
+      recipeLevel: typeof r?.recipeLevel === "string" ? r.recipeLevel : "",
+      durabilityMax:
+        typeof r?.durabilityMax === "number" ? r.durabilityMax : null,
+      requiredProgress:
+        typeof r?.requiredProgress === "number" ? r.requiredProgress : null,
+      requiredQuality:
+        typeof r?.requiredQuality === "number" ? r.requiredQuality : null,
+      initialQuality:
+        typeof r?.initialQuality === "number" ? r.initialQuality : null,
+    }));
+    return {
+      rows,
+      setName: typeof parsed.setName === "string" ? parsed.setName : "",
+      selectedSetId:
+        typeof parsed.selectedSetId === "number" ? parsed.selectedSetId : null,
+      mode: parsed.mode === "shared" ? "shared" : "individual",
+      objective:
+        parsed.objective === "quality" || parsed.objective === "time"
+          ? parsed.objective
+          : "steps",
+      allowMeister: parsed.allowMeister === true,
+      dirty: parsed.dirty === true,
+      sortCriterion:
+        parsed.sortCriterion === "name" ||
+        parsed.sortCriterion === "durability" ||
+        parsed.sortCriterion === "progress" ||
+        parsed.sortCriterion === "quality"
+          ? parsed.sortCriterion
+          : "difficulty",
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Recipe settings carried into the manual tab with a found sequence. */
@@ -397,22 +456,31 @@ export function AutoBuild({
   // Bumped on every edit, so a save/delete finishing late can tell
   // whether the editor changed while the request was in flight.
   const editRevisionRef = useRef(0);
-  const [selectedSetId, setSelectedSetId] = useState<number | null>(null);
-  const [setName, setSetName] = useState("");
-  // Start with one row carrying the manual tab's recipe, so the common
-  // single-recipe case needs no re-entry.
-  const [rows, setRows] = useState<RowDraft[]>(() => [
-    {
-      ...blankRow(currentRecipe.recipeLevel),
-      name: currentRecipe.name,
-      durabilityMax: currentRecipe.durabilityMax,
-      requiredProgress: currentRecipe.requiredProgress,
-      requiredQuality: currentRecipe.requiredQuality,
-      initialQuality: currentRecipe.initialQuality,
-    },
-  ]);
-  const [dirty, setDirty] = useState(false);
-  const [saveStatus, setSaveStatus] = useState("");
+  const [initialDraft] = useState(loadAutoDraft);
+  const [selectedSetId, setSelectedSetId] = useState<number | null>(
+    initialDraft?.selectedSetId ?? null,
+  );
+  const [setName, setSetName] = useState(initialDraft?.setName ?? "");
+  // Start with the restored draft rows, or one row carrying the manual
+  // tab's recipe so the common single-recipe case needs no re-entry.
+  const [rows, setRows] = useState<RowDraft[]>(() =>
+    initialDraft
+      ? initialDraft.rows.map((r) => ({ ...blankRow(r.recipeLevel), ...r }))
+      : [
+          {
+            ...blankRow(currentRecipe.recipeLevel),
+            name: currentRecipe.name,
+            durabilityMax: currentRecipe.durabilityMax,
+            requiredProgress: currentRecipe.requiredProgress,
+            requiredQuality: currentRecipe.requiredQuality,
+            initialQuality: currentRecipe.initialQuality,
+          },
+        ],
+  );
+  const [dirty, setDirty] = useState(initialDraft?.dirty ?? false);
+  const [saveStatus, setSaveStatus] = useState(
+    initialDraft ? "前回の入力を復元しました" : "",
+  );
   const [confirmDelete, setConfirmDelete] = useState(false);
   // 「新規セット」pressed while there are unsaved edits: ask before
   // discarding them (inline, like the delete confirmation).
@@ -424,9 +492,18 @@ export function AutoBuild({
   // the simpler 個別 is what a first-time user lands on. The mode is not
   // persisted, so this initial value is the only default. With a single
   // row both modes run the same single-recipe search.
-  const [mode, setMode] = useState<"shared" | "individual">("individual");
-  const [objective, setObjective] = useState<SearchObjective>("steps");
-  const [allowMeister, setAllowMeister] = useState(false);
+  const [mode, setMode] = useState<"shared" | "individual">(
+    initialDraft?.mode ?? "individual",
+  );
+  const [sortCriterion, setSortCriterion] = useState<
+    "difficulty" | "name" | "durability" | "progress" | "quality"
+  >(initialDraft?.sortCriterion ?? "difficulty");
+  const [objective, setObjective] = useState<SearchObjective>(
+    initialDraft?.objective ?? "steps",
+  );
+  const [allowMeister, setAllowMeister] = useState(
+    initialDraft?.allowMeister ?? false,
+  );
   // 末尾はみ出し許容 (shared search only): recipes may complete at
   // different points of the final progress-action run, wasting up to
   // this many lines after their own completion.
@@ -469,6 +546,10 @@ export function AutoBuild({
       snapshot: SingleSnapshot;
       result: SearchResult;
       verifyFailed: boolean;
+      /** Anytime provisional result: a finished pass shown while
+       *  slower passes are still running; replaced by the final
+       *  adopted result when the search completes. */
+      provisional?: boolean;
     }[];
   } | null>(null);
   const [sharedResult, setSharedResult] = useState<SharedSearchOutcome | null>(
@@ -531,6 +612,35 @@ export function AutoBuild({
     strengthOpen: boolean;
   } | null>(null);
   const guideActive = guideStep !== null;
+  // Autosave the unsaved input on every edit (guide trial excluded).
+  useEffect(() => {
+    if (guideActive) return;
+    try {
+      const draft: AutoDraft = {
+        rows: rows.map(({ key: _key, ...rest }) => rest),
+        setName,
+        selectedSetId,
+        mode,
+        objective,
+        allowMeister,
+        dirty,
+        sortCriterion,
+      };
+      localStorage.setItem(AUTO_DRAFT_KEY, JSON.stringify(draft));
+    } catch {
+      // Draft autosave is best-effort; explicit set saving still works.
+    }
+  }, [
+    guideActive,
+    rows,
+    setName,
+    selectedSetId,
+    mode,
+    objective,
+    allowMeister,
+    dirty,
+    sortCriterion,
+  ]);
   const effectiveDeepSearchOn = guideActive ? false : deepSearchOn;
   const effectiveAggressiveEvalOn = guideActive ? false : aggressiveEvalOn;
   // The guide also forces ノイズ再スタート and 並列実行数引き上げ
@@ -680,6 +790,70 @@ export function AutoBuild({
     editRevisionRef.current += 1;
     setDirty(true);
     setSaveStatus("");
+  };
+
+  const sortRows = () => {
+    const difficultyRank = (label: string) => {
+      const index = difficulties.findIndex((d) => d.label === label);
+      // The difficulty list runs high to low; sorting is low to high.
+      return index < 0 ? Number.POSITIVE_INFINITY : difficulties.length - index;
+    };
+    const numberRank = (value: number | null) =>
+      value === null ? Number.POSITIVE_INFINITY : value;
+    const compareRank = (a: number, b: number) =>
+      a === b ? 0 : a < b ? -1 : 1;
+    const compareName = (a: RowDraft, b: RowDraft) =>
+      a.name.localeCompare(b.name, "ja");
+    const sorted = [...rows].sort((a, b) => {
+      let primary = 0;
+      if (sortCriterion === "difficulty") {
+        primary = compareRank(
+          difficultyRank(a.recipeLevel),
+          difficultyRank(b.recipeLevel),
+        );
+      } else if (sortCriterion === "name") {
+        primary = compareName(a, b);
+      } else if (sortCriterion === "durability") {
+        primary = compareRank(
+          numberRank(a.durabilityMax),
+          numberRank(b.durabilityMax),
+        );
+      } else if (sortCriterion === "progress") {
+        primary = compareRank(
+          numberRank(a.requiredProgress),
+          numberRank(b.requiredProgress),
+        );
+      } else {
+        primary = compareRank(
+          numberRank(a.requiredQuality),
+          numberRank(b.requiredQuality),
+        );
+      }
+      if (primary !== 0) return primary;
+      // Stable, predictable tie-breaks: difficulty, durability,
+      // progress, quality, then name. This keeps e.g. Lv93中間素材
+      // (durability 40) before Lv93完成品 (durability 80).
+      return (
+        compareRank(
+          difficultyRank(a.recipeLevel),
+          difficultyRank(b.recipeLevel),
+        ) ||
+        compareRank(numberRank(a.durabilityMax), numberRank(b.durabilityMax)) ||
+        compareRank(
+          numberRank(a.requiredProgress),
+          numberRank(b.requiredProgress),
+        ) ||
+        compareRank(
+          numberRank(a.requiredQuality),
+          numberRank(b.requiredQuality),
+        ) ||
+        compareName(a, b)
+      );
+    });
+    if (sorted.some((row, i) => row.key !== rows[i]?.key)) {
+      markDirty();
+      setRows(sorted);
+    }
   };
 
   // Base stats and food/medicine toggles are part of the set, but
@@ -904,6 +1078,12 @@ export function AutoBuild({
   // （名前を付けて新規保存 / 別名で新規保存）, which then becomes the
   // loaded set.
   const saveCurrentSet = (id: number | null) => {
+    if (rows.length > MAX_RECIPE_SET_ITEMS) {
+      setSaveStatus(
+        `セットの保存エラー: レシピは最大${MAX_RECIPE_SET_ITEMS}件まで保存できます（現在${rows.length}件）`,
+      );
+      return;
+    }
     saveSet.mutate({
       id,
       overwrite: id !== null,
@@ -1088,6 +1268,34 @@ export function AutoBuild({
             requiredQuality: snapshot.requiredQuality,
             cosmicSteadyHandAllowed: cosmic,
           };
+          const verifyResult = (candidate: SearchResult): boolean => {
+            if (!candidate.found) return false;
+            const verify = simulate(params, difficulty, skills, candidate.steps);
+            return (
+              verify.failStep !== null ||
+              verify.completeStep !== candidate.steps.length ||
+              verify.totalCp > stats.cp ||
+              (candidate.objective !== "quality" &&
+                verify.totalQuality + snapshot.initialQuality <
+                  snapshot.requiredQuality)
+            );
+          };
+          const publishEntries = () => {
+            setIndividualResults({
+              total: targetRows.length,
+              elapsedSec: (performance.now() - runStartedAt) / 1000,
+              parallelWorkers: workers,
+              entries: targetRows
+                .map((r) => entriesByIndex.get(rows.indexOf(r)))
+                .filter(
+                  (
+                    e,
+                  ): e is NonNullable<
+                    typeof individualResults
+                  >["entries"][number] => e !== undefined,
+                ),
+            });
+          };
           const result = await searchMacro(
             params,
             difficulty,
@@ -1110,44 +1318,28 @@ export function AutoBuild({
               emitRowProgress();
             },
             () => cancelRef.current,
+            (interim) => {
+              if (cancelRef.current) return;
+              if (verifyResult(interim)) return;
+              entriesByIndex.set(i, {
+                snapshot,
+                result: interim,
+                verifyFailed: false,
+                provisional: true,
+              });
+              publishEntries();
+            },
           );
           if (cancelRef.current) return;
           // Verify with the simulator before showing (same engine the
           // manual tab displays the sequence with after sending it over).
-          let verifyFailed = false;
-          if (result.found) {
-            const verify = simulate(params, difficulty, skills, result.steps);
-            verifyFailed =
-              verify.failStep !== null ||
-              // Completion must be the final step (no post-completion
-              // quality, which cannot happen in game).
-              verify.completeStep !== result.steps.length ||
-              verify.totalCp > stats.cp ||
-              // 品質の余裕最大 may legitimately finish below the quality
-              // target; its result reports the required initial quality.
-              (result.objective !== "quality" &&
-                verify.totalQuality + snapshot.initialQuality <
-                  snapshot.requiredQuality);
-          }
+          const verifyFailed = verifyResult(result);
           entriesByIndex.set(i, { snapshot, result, verifyFailed });
           completedRows++;
           emitRowProgress();
           // Show finished recipes as they come in, so a long 個別 run
           // (or cancelling it) still leaves usable results on screen.
-          setIndividualResults({
-            total: targetRows.length,
-            elapsedSec: (performance.now() - runStartedAt) / 1000,
-            parallelWorkers: workers,
-            entries: targetRows
-              .map((r) => entriesByIndex.get(rows.indexOf(r)))
-              .filter(
-                (
-                  e,
-                ): e is NonNullable<
-                  typeof individualResults
-                >["entries"][number] => e !== undefined,
-              ),
-          });
+          publishEntries();
         };
         if (workers > 1) {
           await Promise.all(targetRows.map((row) => searchRow(row)));
@@ -1918,6 +2110,45 @@ export function AutoBuild({
 
         <div className="mt-2 flex flex-wrap gap-2">
           {renderSaveButtons()}
+          <span className="flex items-center gap-1">
+            <label htmlFor="auto-sort-criterion" className="text-xs text-[var(--dim)]">
+              並び替え
+            </label>
+            <select
+              id="auto-sort-criterion"
+              className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--text)]"
+              value={sortCriterion}
+              onChange={(e) =>
+                setSortCriterion(
+                  e.target.value as
+                    | "difficulty"
+                    | "name"
+                    | "durability"
+                    | "progress"
+                    | "quality",
+                )
+              }
+            >
+              <option value="difficulty">製作難易度順</option>
+              <option value="name">名前順</option>
+              <option value="durability">耐久順</option>
+              <option value="progress">必要工数順</option>
+              <option value="quality">最大品質順</option>
+            </select>
+            <button
+              type="button"
+              className={btnCls}
+              disabled={rows.length < 2}
+              onClick={sortRows}
+            >
+              並び替え
+            </button>
+          </span>
+          {rows.length >= MAX_RECIPE_SET_ITEMS && (
+            <span className="self-center text-xs text-[var(--dim)]">
+              レシピは最大{MAX_RECIPE_SET_ITEMS}件までです
+            </span>
+          )}
         </div>
       </div>
       {statsSection}
@@ -2037,6 +2268,7 @@ export function AutoBuild({
                   type="button"
                   className={smallBtnCls}
                   aria-label={`レシピ${i + 1}を複製`}
+                  disabled={rows.length >= MAX_RECIPE_SET_ITEMS}
                   onClick={() => {
                     markDirty();
                     setRows((prev) => {
@@ -2150,6 +2382,7 @@ export function AutoBuild({
           <button
             type="button"
             className={btnCls}
+            disabled={rows.length >= MAX_RECIPE_SET_ITEMS}
             onClick={() => {
               markDirty();
               setRows((prev) => [...prev, blankRow(currentRecipe.recipeLevel)]);
@@ -2160,6 +2393,7 @@ export function AutoBuild({
           <button
             type="button"
             className={btnCls}
+            disabled={rows.length >= MAX_RECIPE_SET_ITEMS}
             onClick={() => {
               markDirty();
               onCosmicChange(currentRecipe.cosmicSteadyHandAllowed);
@@ -2354,7 +2588,7 @@ export function AutoBuild({
                 <Note label="手数差の制限の仕様">
                   共用マクロは、レシピごとに単独で探した個別マクロ（手数最小）より手数が増えることがあります。オンにすると、どれか1レシピでも「共用マクロの手数
                   −
-                  個別マクロの手数」が指定値を超えた共用案は採用せず、より小さい組み合わせを試します。判定は平均ではなく、最も増えたレシピの手数差で行います（例：＋2手までに制限すると、1レシピだけ＋7手になる4レシピ共用は採用されず、そのレシピを外した組み合わせや、＋2手以内に収まる2件の組み合わせが候補になります）。
+                  個別マクロの手数」が指定値を超えた共用案は採用せず、より小さい組み合わせを試します。判定は平均ではなく、最も増えたレシピの手数差で行います（例：＋3手までに制限すると、1レシピだけ＋7手になる4レシピ共用は採用されず、そのレシピを外した組み合わせや、＋3手以内に収まる2件の組み合わせが候補になります）。
                   採用しなかった共用案は結果の下部に畳んで表示します。個別マクロの手数も自動構築の結果のため、本当に最短とは限りません。
                 </Note>
               </div>
@@ -2812,7 +3046,19 @@ export function AutoBuild({
                   </p>
                 </div>
               ) : (
-                <SingleResult
+                <div key={i}>
+                  {entry.provisional && (
+                    <p
+                      role="status"
+                      className="num mt-3 rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2 text-sm"
+                    >
+                      暫定結果（探索中）：現在の最良は
+                      {entry.result.steps.length}手・CP
+                      {entry.result.totalCp}
+                      。深掘りなどの残りの探索で更新されることがあります。
+                    </p>
+                  )}
+                  <SingleResult
                   key={i}
                   title={
                     individualResults.total > 1 || entry.snapshot.name
@@ -2863,7 +3109,8 @@ export function AutoBuild({
                       },
                     })
                   }
-                />
+                  />
+                </div>
               ),
             )}
           </div>

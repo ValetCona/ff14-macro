@@ -25,9 +25,11 @@
 //   last action completes it.
 // 下地作業 (Groundwork) is the one action whose efficiency depends on
 // remaining durability: when the remaining durability at execution is
-// below the action's base durability cost (20), its progress
-// efficiency is halved (360 -> 180, before ヴェネレーション/確信
-// multipliers). The comparison uses the base cost. When the
+// below the action's actual durability cost, its progress efficiency
+// is halved (360 -> 180, before ヴェネレーション/確信 multipliers).
+// The comparison uses the cost after 倹約/長期倹約 and 匠の絶技
+// (20 normally, 10 under 倹約系, 0 under 匠の絶技), verified in game
+// on 2026-12-17. When the
 // initial durability is not entered the halving cannot be judged for
 // the displayed steps (shown unhalved, with a warning), but the
 // required-durability search still accounts for it because it simulates
@@ -372,13 +374,22 @@ function simulateCore(
     // Progress (最終確認 is consumed by the first progress action within
     // its duration; if that action would complete the item, progress is
     // capped at required-1). 下地作業's efficiency is halved when the
-    // remaining durability is below its durability cost.
+    // remaining durability is below its actual durability cost, after
+    // 倹約/長期倹約 and 匠の絶技.
+    const groundworkActualCost =
+      skill === undefined
+        ? 0
+        : buffs.trainedPerfection
+          ? 0
+          : buffs.wasteNot > 0
+            ? skill.durability / 2
+            : skill.durability;
     const groundworkHalved =
       skillName === "下地作業" &&
       skill !== undefined &&
       skill.durability > 0 &&
       durabilityBefore !== null &&
-      durabilityBefore < skill.durability;
+      durabilityBefore < groundworkActualCost;
     const progBuff = (buffs.muscle > 0 ? 1 : 0) + (buffs.veneration > 0 ? 0.5 : 0);
     const progressEff =
       (skill?.progressEff ?? 0) * (groundworkHalved ? 0.5 : 1) * (1 + progBuff);
