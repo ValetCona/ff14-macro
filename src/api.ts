@@ -47,6 +47,7 @@ const STATE_KEY = `ff14-macro-tool:${NAMESPACE}:state`;
 export const SELECTED_MACRO_KEY = `ff14-macro-tool:${NAMESPACE}:selected-id`;
 /** Auto-tab draft (unsaved recipe rows etc.), same namespace split. */
 export const AUTO_DRAFT_KEY = `ff14-macro-tool:${NAMESPACE}:auto-draft`;
+const STEP_DIFF_DEFAULT_MIGRATED_KEY = `ff14-macro-tool:${NAMESPACE}:step-diff-default-3`;
 
 // --- Schemas (same shapes and limits as the Space version's actions) ---
 
@@ -364,6 +365,20 @@ function migrateStored(raw: unknown): StoredDocument | null {
   if (doc.schemaVersion !== STORAGE_SCHEMA_VERSION) return null;
   const state = stateSchema.safeParse(doc.state);
   if (!state.success) return null;
+  // One-time default change (2026-12-18): step-difference limit
+  // default +2 -> +3. Existing profiles still at the old default
+  // move to +3 once; a later deliberate +2 is kept.
+  try {
+    if (
+      state.data.profile.sharedMaxStepDiffCount === 2 &&
+      localStorage.getItem(STEP_DIFF_DEFAULT_MIGRATED_KEY) === null
+    ) {
+      state.data.profile.sharedMaxStepDiffCount = 3;
+      localStorage.setItem(STEP_DIFF_DEFAULT_MIGRATED_KEY, "1");
+    }
+  } catch {
+    // Migration is best-effort.
+  }
   const maxMacroId = state.data.macros.reduce((m, x) => Math.max(m, x.id), 0);
   const maxSetId = state.data.recipeSets.reduce(
     (m, x) => Math.max(m, x.id),
