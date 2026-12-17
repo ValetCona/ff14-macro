@@ -2901,7 +2901,7 @@ export function AutoBuild({
                 <div className="h-full w-1/3 animate-pulse rounded-full bg-[var(--accent)]" />
               )}
             </div>
-            <p className="mt-1.5 text-xs text-[var(--dim)]">
+            <p className="mt-1.5 min-h-[2rem] text-xs text-[var(--dim)]">
               {progressInfo && progressInfo.total > 0
                 ? `${progressInfo.completed}/${progressInfo.total}件完了`
                 : progressInfo
@@ -2919,26 +2919,57 @@ export function AutoBuild({
                 ? "／メモリ使用量を抑えるため一部の探索は順番待ち中"
                 : ""}
             </p>
-            {progressInfo && progressInfo.activeTasks.length > 0 && (
+            {progressInfo && progressInfo.workers > 1 && (
               <ul
                 className="mt-2 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3"
                 aria-label="並列探索の状況"
               >
-                {progressInfo.activeTasks.slice(0, 15).map((task, i) => (
-                  <li
-                    key={i}
-                    className="min-w-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5"
-                  >
-                    <p className="truncate text-xs font-bold" title={task.label}>
-                      {task.label}
-                    </p>
-                    <p className="mt-0.5 text-xs text-[var(--dim)]">
-                      {task.depth > 0
-                        ? `${task.depth}手目まで／候補${task.beamSize.toLocaleString()}件／${task.explored.toLocaleString()}通りを評価`
-                        : "探索を開始しています"}
-                    </p>
-                  </li>
-                ))}
+                {Array.from(
+                  {
+                    length: Math.min(
+                      15,
+                      Math.max(
+                        progressInfo.workers,
+                        progressInfo.activeTasks.length,
+                      ),
+                    ),
+                  },
+                  (_, i) => progressInfo.activeTasks[i] ?? null,
+                ).map((task, i) =>
+                  task ? (
+                    <li
+                      key={i}
+                      className="min-w-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5"
+                    >
+                      <p
+                        className="truncate text-xs font-bold"
+                        title={task.label}
+                      >
+                        {task.label}
+                      </p>
+                      <p
+                        className="mt-0.5 truncate text-xs text-[var(--dim)]"
+                        title={
+                          task.depth > 0
+                            ? `${task.depth}手目まで／候補${task.beamSize.toLocaleString()}件／${task.explored.toLocaleString()}通りを評価`
+                            : "探索を開始しています"
+                        }
+                      >
+                        {task.depth > 0
+                          ? `${task.depth}手目まで／候補${task.beamSize.toLocaleString()}件／${task.explored.toLocaleString()}通りを評価`
+                          : "探索を開始しています"}
+                      </p>
+                    </li>
+                  ) : (
+                    <li
+                      key={i}
+                      className="min-w-0 rounded-md border border-dashed border-[var(--border)] px-2 py-1.5 text-[var(--dim)]"
+                    >
+                      <p className="truncate text-xs font-bold">待機中</p>
+                      <p className="mt-0.5 truncate text-xs">未使用</p>
+                    </li>
+                  ),
+                )}
               </ul>
             )}
           </div>
