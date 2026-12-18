@@ -3422,10 +3422,10 @@ function CopyAreaReverse({
   const craftImpossible =
     craft !== null && craft.max !== null && craft.max < craft.min;
   const craftRange = craft
-    ? `${craft.min}${craft.max !== null && !craftImpossible ? `～${craft.max}` : "以上"}`
+    ? `${craft.min}${craft.max !== null && !craftImpossible ? `～${craft.max}` : ""}`
     : "";
   const specLine = (r: (typeof recipes)[number]) =>
-    `${r.name}（${r.recipeLevel}）初期耐久 ${r.durabilityMax ?? "未入力"}／必要工数 ${r.requiredProgress ?? "未入力"}／最大品質 ${r.requiredQuality ?? "未入力"}／初期品質 ${r.initialQuality ?? 0}`;
+    `${r.name} 初期耐久 ${r.durabilityMax ?? "未入力"}／必要工数 ${r.requiredProgress ?? "未入力"}／最大品質 ${r.requiredQuality ?? "未入力"}／初期品質 ${r.initialQuality ?? 0}`;
   const shareLines = [
     copyArea.name.trim() || "無題マクロ",
     ...recipes.map(specLine),
@@ -3478,11 +3478,6 @@ function CopyAreaReverse({
       <details>
         <summary className="cursor-pointer text-base font-bold">
           必要能力値（逆算）
-          {multi && (
-            <span className="ml-2 text-sm font-normal text-[var(--dim)]">
-              共用{recipes.length}レシピ全てを完成させられる範囲
-            </span>
-          )}
         </summary>
         <dl className="num mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
           <dt className="text-[var(--dim)]">CP</dt>
@@ -3503,13 +3498,6 @@ function CopyAreaReverse({
             {craft ? (
               <>
                 <strong>{craftRange}</strong>
-                {multi && (
-                  <span className="ml-2 text-[var(--dim)]">
-                    下限は{craft.minRecipe}
-                    {craft.maxRecipe &&
-                      `／上限は${craft.maxRecipe}（超えると品質作業の途中で完成）`}
-                  </span>
-                )}
                 {!multi && craft.max !== null && !craftImpossible && (
                   <>
                     <br />
@@ -3550,11 +3538,6 @@ function CopyAreaReverse({
             {reverse.control ? (
               <>
                 <strong>{reverse.control.min}</strong>
-                {multi && (
-                  <span className="ml-2 text-[var(--dim)]">
-                    下限は{reverse.control.minRecipe}
-                  </span>
-                )}
                 {stats.control > 0 && (stats.control >= reverse.control.min ? (
                   <span className="ml-2 text-[var(--good)]">
                     現在（実効）{stats.control} で足ります
@@ -3574,11 +3557,6 @@ function CopyAreaReverse({
               <dt className="text-[var(--dim)]">必要初期品質</dt>
               <dd>
                 <strong>{reverse.control.initialQualityNeeded}</strong>
-                {multi && reverse.control.initialQualityNeeded > 0 && (
-                  <span className="ml-2 text-[var(--dim)]">
-                    （{reverse.control.initialQualityRecipe}）
-                  </span>
-                )}
               </dd>
             </>
           )}
