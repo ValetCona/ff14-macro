@@ -3514,6 +3514,14 @@ const FOOD_PRESETS = [
     craftsmanship: { percent: 5, cap: 150 },
     control: null,
   },
+  {
+    // No current 作業精度+加工精度 food; this older one still helps
+    // when CP is plentiful on low-difficulty recipes.
+    name: "ラセットポポトグラタンHQ",
+    cp: null,
+    craftsmanship: { percent: 5, cap: 66 },
+    control: { percent: 9, cap: 147 },
+  },
 ] as const;
 const MEDICINE_PRESETS = [
   { name: "なし", cp: null, craftsmanship: null, control: null },
@@ -3608,7 +3616,7 @@ function FoodMedicineCombos({
           </p>
         ) : combos.length === 0 ? (
           <p className="mt-1 text-sm">
-            現在のプリセット（食事2種・薬品3種、HQ）のどの組み合わせでも必要能力値に届きません。
+            現在のプリセット（食事3種・薬品3種、HQ）のどの組み合わせでも必要能力値に届きません。
           </p>
         ) : (
           <ul className="num mt-1 space-y-0.5 text-sm">
