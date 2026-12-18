@@ -224,11 +224,11 @@ function bonusText(effect: EffectDraft, bonuses: Stats): string {
   if (bonuses.control > 0) parts.push(`加工精度+${bonuses.control}`);
   if (parts.length > 0) return parts.join("／");
   const formula: string[] = [];
-  if (effect.cpPercent) formula.push(`CP+${effect.cpPercent}%（上限${effect.cpCap ?? 0}）`);
+  if (effect.cpPercent) formula.push(`CP +${effect.cpPercent}% (上限${effect.cpCap ?? 0})`);
   if (effect.craftsmanshipPercent)
-    formula.push(`作業精度+${effect.craftsmanshipPercent}%（上限${effect.craftsmanshipCap ?? 0}）`);
+    formula.push(`作業精度 +${effect.craftsmanshipPercent}% (上限${effect.craftsmanshipCap ?? 0})`);
   if (effect.controlPercent)
-    formula.push(`加工精度+${effect.controlPercent}%（上限${effect.controlCap ?? 0}）`);
+    formula.push(`加工精度 +${effect.controlPercent}% (上限${effect.controlCap ?? 0})`);
   return formula.length > 0 ? formula.join("／") : "効果なし";
 }
 
@@ -3035,13 +3035,13 @@ function presetToDraft(preset: EffectPreset): EffectDraft {
 
 function presetEffectText(preset: EffectPreset): string {
   const parts: string[] = [];
-  if (preset.cp) parts.push(`CP+${preset.cp.percent}%上限${preset.cp.cap}`);
+  if (preset.cp) parts.push(`CP +${preset.cp.percent}% (上限${preset.cp.cap})`);
   if (preset.craftsmanship)
     parts.push(
-      `作業+${preset.craftsmanship.percent}%上限${preset.craftsmanship.cap}`,
+      `作業精度 +${preset.craftsmanship.percent}% (上限${preset.craftsmanship.cap})`,
     );
   if (preset.control)
-    parts.push(`加工+${preset.control.percent}%上限${preset.control.cap}`);
+    parts.push(`加工精度 +${preset.control.percent}% (上限${preset.control.cap})`);
   return parts.join("／");
 }
 
