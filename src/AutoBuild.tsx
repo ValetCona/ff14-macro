@@ -1336,6 +1336,10 @@ export function AutoBuild({
               maxSteps: maxStepsValue,
               initialQuality: snapshot.initialQuality,
               deepSearch: effectiveDeepSearchOn,
+              candidateCpHeadroom: Math.max(
+                0,
+                Math.min(127, (baseStats.cp ?? 0) + 127 - stats.cp),
+              ),
               aggressiveSearch: effectiveAggressiveEvalOn,
               noiseRestart: effectiveNoiseRestart,
               noiseRestartCount: effectiveNoiseRestartCount,
@@ -1469,6 +1473,10 @@ export function AutoBuild({
             tailOverrunAllowed: tailOverrunValue,
             maxStepDiff: maxStepDiffValue,
             deepSearch: effectiveDeepSearchOn,
+            candidateCpHeadroom: Math.max(
+              0,
+              Math.min(127, (baseStats.cp ?? 0) + 127 - stats.cp),
+            ),
             aggressiveSearch: effectiveAggressiveEvalOn,
             noiseRestart: effectiveNoiseRestart,
             noiseRestartCount: effectiveNoiseRestartCount,

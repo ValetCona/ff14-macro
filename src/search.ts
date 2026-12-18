@@ -176,6 +176,13 @@ export interface SearchOptions {
    * requiredQuality - initialQuality. */
   initialQuality: number;
   beamWidth?: number;
+  /** CP headroom for the near-miss candidate side beam: how far
+   *  above the effective CP a candidate sequence may overspend.
+   *  The caller sets it to (base CP + 127) - effective CP, clamped
+   *  to 0..127, so with food/medicine already on the side beam
+   *  only reaches CP values a preset combination can actually
+   *  reach. Undefined = 127. */
+  candidateCpHeadroom?: number;
   /** 深掘りモード: raise the per-bucket beam cap from 20 to 200 and
    *  quadruple the beam width. Slower (roughly 10x), but keeps states
    *  the normal limits prune. */
@@ -1386,7 +1393,10 @@ async function searchMacroCore(
   // narrow beam that may overspend CP. Never affects best/closest.
   const sideCtx: Context = {
     ...ctx,
-    params: { ...ctx.params, cp: params.cp + 127 },
+    params: {
+      ...ctx.params,
+      cp: params.cp + (options.candidateCpHeadroom ?? 127),
+    },
   };
   let sideBeam: State[] = [root];
   const collectNearMiss = (s: State) => {
@@ -1440,7 +1450,7 @@ async function searchMacroCore(
       }
       collectNearMiss(s);
     }
-    if (!best && sideBeam.length > 0) {
+    if (!best && sideBeam.length > 0 && (options.candidateCpHeadroom ?? 127) > 0) {
       const sideCandidates = new Map<string, State>();
       for (const state of sideBeam) {
         for (const action of candidateActions(sideCtx, state)) {
@@ -1773,6 +1783,8 @@ export interface SharedSearchOptions {
   allowCosmicSteadyHand: boolean;
   maxSteps: number;
   beamWidth?: number;
+  /** See SearchOptions.candidateCpHeadroom. */
+  candidateCpHeadroom?: number;
   /** 末尾はみ出し許容: how many wasted lines after its own completion a
    *  recipe may have (0 = off, every recipe completes at the final
    *  step). The UI offers 1, 2 or 3. */
@@ -3088,7 +3100,7 @@ async function searchSharedSetCore(
   // searchMacroCore); never affects best/closest.
   const sideCtx: SharedContext = {
     ...ctx,
-    stats: { ...stats, cp: stats.cp + 127 },
+    stats: { ...stats, cp: stats.cp + (options.candidateCpHeadroom ?? 127) },
   };
   let sideBeam: SharedState[] = [root];
   const collectNearMiss = (s: SharedState) => {
@@ -3157,7 +3169,7 @@ async function searchSharedSetCore(
       }
       collectNearMiss(s);
     }
-    if (!best && sideBeam.length > 0) {
+    if (!best && sideBeam.length > 0 && (options.candidateCpHeadroom ?? 127) > 0) {
       const sideCandidates = new Map<string, SharedState>();
       for (const state of sideBeam) {
         for (const action of sharedCandidateActions(sideCtx, state)) {
@@ -3587,6 +3599,7 @@ export async function searchSharedMacro(
         maxSteps: options.maxSteps,
         initialQuality: recipe.initialQuality,
         deepSearch: options.deepSearch,
+        candidateCpHeadroom: options.candidateCpHeadroom,
         aggressiveSearch: options.aggressiveSearch,
         noiseRestart: options.noiseRestart,
         noiseRestartCount: options.noiseRestartCount,
