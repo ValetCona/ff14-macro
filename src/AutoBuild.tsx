@@ -1818,19 +1818,6 @@ export function AutoBuild({
       ),
     },
     {
-      target: '[data-guide="mode"]',
-      title: "自動構築モード",
-      body: (
-        <>
-          <p>基本は「個別マクロ」（レシピごとに別々のマクロを探す）です。</p>
-          <p className="mt-1">
-            「共用マクロ」は登録した複数レシピを1つのマクロで完成させる上級者向けのモードです。
-          </p>
-          <p className="mt-1">ガイド中は個別マクロになっています。</p>
-        </>
-      ),
-    },
-    {
       target: '[data-guide="recipe"]',
       title: "レシピの数値",
       body: (
@@ -1855,6 +1842,19 @@ export function AutoBuild({
             マイスタークラスで製作する場合は「マイスター専用スキルを許可」をオンにします。「コスモステディハンド使用可」は、コンテンツアクション2が使えるコスモエクスプローラーのレシピの場合だけオンにします。
           </p>
           <p className="mt-1">ガイド中はどちらもオフです。</p>
+        </>
+      ),
+    },
+    {
+      target: '[data-guide="mode"]',
+      title: "自動構築モード",
+      body: (
+        <>
+          <p>基本は「個別マクロ」（レシピごとに別々のマクロを探す）です。</p>
+          <p className="mt-1">
+            「共用マクロ」は登録した複数レシピを1つのマクロで完成させる上級者向けのモードです。
+          </p>
+          <p className="mt-1">ガイド中は個別マクロになっています。</p>
         </>
       ),
     },
@@ -2216,52 +2216,6 @@ export function AutoBuild({
             探索は候補を絞り込みながら進めるため、最適な手順が必ず見つかる保証はなく、手順が見つからなくても存在しないことの証明にはなりません。条件によっては数十秒〜数分かかることがあります（途中で中止できます）。遅い場合は「探索の強さ」で深掘りモード・積極評価を切り、ノイズ再スタートを使わないでください。
           </p>
         </Note>
-        <div data-guide="mode" className="mb-3 flex flex-wrap items-center gap-2">
-          <span id="auto-mode-label" className="text-sm font-bold">
-            自動構築モード
-          </span>
-          <div
-            role="group"
-            aria-labelledby="auto-mode-label"
-            className="flex overflow-hidden rounded-md border border-[var(--border)]"
-          >
-            {(
-              [
-                ["individual", "個別マクロ"],
-                ["shared", "共用マクロ"],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={mode === value}
-                disabled={searching}
-                className={`px-4 py-1.5 text-sm disabled:opacity-50 ${
-                  mode === value
-                    ? "bg-[var(--accent)] font-bold text-[var(--on-accent)]"
-                    : "bg-[var(--surface-alt)] text-[var(--text)]"
-                }`}
-                onClick={() => {
-                  if (mode === value) return;
-                  setMode(value);
-                  setIndividualResults(null);
-                  setSharedResult(null);
-                  setNoiseRetryContext(null);
-                  setNoiseAttempts(0);
-                  setError("");
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <span className="text-xs text-[var(--dim)]">
-            {mode === "shared"
-              ? "複数レシピ向け（上級者向け）：全レシピを1つのマクロで完成"
-              : "レシピごとに別々のマクロを自動構築"}
-          </span>
-        </div>
-
         <ol className="mt-3 space-y-2">
           {rows.map((row, i) => (
             <li
@@ -2488,6 +2442,52 @@ export function AutoBuild({
         className="mt-4 rounded-lg border border-[var(--border)] p-3"
       >
         <h2 className="mb-1 text-base font-bold">構築設定</h2>
+        <div data-guide="mode" className="mb-3 flex flex-wrap items-center gap-2">
+          <span id="auto-mode-label" className="text-sm font-bold">
+            自動構築モード
+          </span>
+          <div
+            role="group"
+            aria-labelledby="auto-mode-label"
+            className="flex overflow-hidden rounded-md border border-[var(--border)]"
+          >
+            {(
+              [
+                ["individual", "個別マクロ"],
+                ["shared", "共用マクロ"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={mode === value}
+                disabled={searching}
+                className={`px-4 py-1.5 text-sm disabled:opacity-50 ${
+                  mode === value
+                    ? "bg-[var(--accent)] font-bold text-[var(--on-accent)]"
+                    : "bg-[var(--surface-alt)] text-[var(--text)]"
+                }`}
+                onClick={() => {
+                  if (mode === value) return;
+                  setMode(value);
+                  setIndividualResults(null);
+                  setSharedResult(null);
+                  setNoiseRetryContext(null);
+                  setNoiseAttempts(0);
+                  setError("");
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className="text-xs text-[var(--dim)]">
+            {mode === "shared"
+              ? "複数レシピ向け（上級者向け）：全レシピを1つのマクロで完成"
+              : "レシピごとに別々のマクロを自動構築"}
+          </span>
+        </div>
+
         <div data-guide="objective">
           <h3 className="text-sm font-bold">目的と手数の設定</h3>
           <div className="mt-2 flex flex-wrap items-end gap-3">
@@ -3319,6 +3319,9 @@ export function AutoBuild({
         </div>
       )}
       {copyArea && (
+        <ProductionPlan steps={copyArea.steps} skills={skills} />
+      )}
+      {copyArea && (
         <CopyAreaReverse
           copyArea={copyArea}
           difficulties={difficulties}
@@ -3378,6 +3381,114 @@ function groupLabel(
  *  lower bound comes from the hardest progress requirement, the
  *  upper bound from the recipe that would complete during its
  *  quality phase first. */
+
+/** 製作計画 for the macro in the copy-paste area: total time for N
+ *  crafts and how many fit in one food / medicine duration. The
+ *  per-cycle overhead (製作開始 press to next 製作開始 available,
+ *  minus macro execution) defaults to 4s from a measured mean of
+ *  about 3.7s (2026-12-18) and is adjustable. Food duration takes
+ *  the カンパニーアクション 食事効果時間延長 grade and a refill
+ *  (継ぎ足し, doubling) into account; medicine is 15 minutes. */
+function ProductionPlan({
+  steps,
+  skills,
+}: {
+  steps: string[];
+  skills: SkillDef[];
+}) {
+  const [count, setCount] = useState("10");
+  const [overhead, setOverhead] = useState("4");
+  const [extension, setExtension] = useState("0");
+  const [refill, setRefill] = useState(false);
+  const byName = new Map(skills.map((sk) => [sk.name, sk]));
+  const macroSeconds = steps.reduce(
+    (sum, name) => sum + (byName.get(name)?.waitSeconds ?? 2),
+    0,
+  );
+  const overheadSeconds = Math.max(0, Number(overhead) || 0);
+  const cycleSeconds = macroSeconds + overheadSeconds;
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  const totalSeconds = n * cycleSeconds;
+  const foodMinutes = (30 + Number(extension)) * (refill ? 2 : 1);
+  const perFood = Math.floor((foodMinutes * 60) / cycleSeconds);
+  const perMedicine = Math.floor((15 * 60) / cycleSeconds);
+  const fmtDuration = (seconds: number) => {
+    const m = Math.floor(seconds / 60);
+    const sec = Math.round(seconds % 60);
+    return m > 0 ? `約${m}分${sec}秒` : `約${sec}秒`;
+  };
+  return (
+    <section
+      aria-label="製作計画"
+      className="mt-4 rounded-lg border border-[var(--border)] p-3"
+    >
+      <details>
+        <summary className="cursor-pointer text-base font-bold">
+          製作計画
+        </summary>
+        <div className="num mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+          <label className="flex items-center gap-1">
+            個数
+            <input
+              type="number"
+              min={0}
+              className={`${inputCls} w-20`}
+              value={count}
+              onChange={(e) => setCount(e.target.value)}
+            />
+          </label>
+          <label className="flex items-center gap-1">
+            製作間インターバル（秒）
+            <input
+              type="number"
+              min={0}
+              step="0.5"
+              className={`${inputCls} w-20`}
+              value={overhead}
+              onChange={(e) => setOverhead(e.target.value)}
+            />
+          </label>
+          <label className="flex items-center gap-1">
+            食事効果時間延長
+            <select
+              className={inputCls}
+              value={extension}
+              onChange={(e) => setExtension(e.target.value)}
+            >
+              <option value="0">なし</option>
+              <option value="5">Ⅰ（+5分）</option>
+              <option value="10">Ⅱ（+10分）</option>
+              <option value="15">Ⅲ（+15分）</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-1">
+            <input
+              type="checkbox"
+              checked={refill}
+              onChange={(e) => setRefill(e.target.checked)}
+            />
+            食事を継ぎ足す（2倍）
+          </label>
+        </div>
+        <ul className="num mt-2 space-y-0.5 text-sm">
+          <li>
+            1個あたり {formatSeconds(cycleSeconds)}秒（マクロ実行{" "}
+            {formatSeconds(macroSeconds)}秒＋インターバル{" "}
+            {formatSeconds(overheadSeconds)}秒）
+          </li>
+          <li>
+            {n}個で {fmtDuration(totalSeconds)}
+          </li>
+          <li>
+            食事1回分（{foodMinutes}分）で {perFood}個／薬品1回分（15分）で{" "}
+            {perMedicine}個
+          </li>
+        </ul>
+      </details>
+    </section>
+  );
+}
+
 function CopyAreaReverse({
   copyArea,
   difficulties,
