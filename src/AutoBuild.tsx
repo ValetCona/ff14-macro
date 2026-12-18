@@ -315,6 +315,12 @@ export interface AutoBuildProps {
    *  of ノイズ再スタート. The actual count is spec-dependent. */
   parallelBoostOn: boolean;
   onParallelBoostChange: (on: boolean) => void;
+  /** 失敗時の食事・薬品提案 (saved preference, default off): keep
+   *  near-miss candidate sequences during search (including a
+   *  CP-headroom side beam) so a failure can propose food/medicine
+   *  combinations instantly. Off = no side beam, no proposal. */
+  foodProposalOn: boolean;
+  onFoodProposalChange: (on: boolean) => void;
   /** Search preferences saved independently of recipe sets. */
   maxSteps: number;
   onMaxStepsChange: (count: number) => void;
@@ -444,6 +450,8 @@ export function AutoBuild({
   onNoiseRestartCountChange,
   parallelBoostOn,
   onParallelBoostChange,
+  foodProposalOn,
+  onFoodProposalChange,
   maxSteps: savedMaxSteps,
   onMaxStepsChange,
   tailOverrunOn,
@@ -678,6 +686,7 @@ export function AutoBuild({
       : noiseRestartCountFixed,
   );
   const effectiveParallelBoostOn = guideActive ? false : parallelBoostOn;
+  const effectiveFoodProposalOn = guideActive ? false : foodProposalOn;
   const maxSteps = guideActive ? 30 : savedMaxSteps;
   const parallelWorkerCapWithoutBoost = intendedWorkerCount();
   const parallelWorkerCapWithBoost = intendedWorkerCount(BOOSTED_WORKER_CAP);
@@ -1336,10 +1345,12 @@ export function AutoBuild({
               maxSteps: maxStepsValue,
               initialQuality: snapshot.initialQuality,
               deepSearch: effectiveDeepSearchOn,
-              candidateCpHeadroom: Math.max(
-                0,
-                Math.min(127, (baseStats.cp ?? 0) + 127 - stats.cp),
-              ),
+              candidateCpHeadroom: effectiveFoodProposalOn
+                ? Math.max(
+                    0,
+                    Math.min(127, (baseStats.cp ?? 0) + 127 - stats.cp),
+                  )
+                : 0,
               aggressiveSearch: effectiveAggressiveEvalOn,
               noiseRestart: effectiveNoiseRestart,
               noiseRestartCount: effectiveNoiseRestartCount,
@@ -1473,10 +1484,12 @@ export function AutoBuild({
             tailOverrunAllowed: tailOverrunValue,
             maxStepDiff: maxStepDiffValue,
             deepSearch: effectiveDeepSearchOn,
-            candidateCpHeadroom: Math.max(
-              0,
-              Math.min(127, (baseStats.cp ?? 0) + 127 - stats.cp),
-            ),
+            candidateCpHeadroom: effectiveFoodProposalOn
+              ? Math.max(
+                  0,
+                  Math.min(127, (baseStats.cp ?? 0) + 127 - stats.cp),
+                )
+              : 0,
             aggressiveSearch: effectiveAggressiveEvalOn,
             noiseRestart: effectiveNoiseRestart,
             noiseRestartCount: effectiveNoiseRestartCount,
@@ -2855,6 +2868,24 @@ export function AutoBuild({
               </Note>
             </div>
           </div>
+          <div className="mt-3 flex items-start gap-2">
+            <input
+              id="auto-food-proposal"
+              type="checkbox"
+              className="mt-1"
+              checked={effectiveFoodProposalOn}
+              disabled={searching || guideActive}
+              onChange={(e) => onFoodProposalChange(e.target.checked)}
+            />
+            <div className="text-sm">
+              <label htmlFor="auto-food-proposal" className="font-bold">
+                失敗時の食事・薬品提案
+              </label>
+              <span className="mt-0.5 block text-xs text-[var(--dim)]">
+                構築できなかった場合に、食事・薬品を変えると通る組み合わせを提案します。探索中に惜しい手順の候補を保持するため、探索が少し重くなります。既定はオフです。
+              </span>
+            </div>
+          </div>
           </details>
         </div>
 
@@ -3131,6 +3162,7 @@ export function AutoBuild({
                   cosmic={cosmic}
                   allowMeister={allowMeister}
                   baseStats={baseStats}
+                  foodProposalOn={effectiveFoodProposalOn}
                   skills={skills}
                   difficulties={difficulties}
                   onShowInCopyArea={(steps) => {
@@ -3299,6 +3331,7 @@ export function AutoBuild({
                 cpLimit={stats.cp}
                 stats={stats}
                 baseStats={baseStats}
+                foodProposalOn={effectiveFoodProposalOn}
                 skills={skills}
                 cosmic={cosmic}
                 onShowInCopyArea={(payload) => showInCopyArea(payload)}
@@ -3906,6 +3939,7 @@ function SingleResult({
   cosmic,
   allowMeister,
   baseStats,
+  foodProposalOn,
   skills,
   difficulties,
   onShowInCopyArea,
@@ -3928,6 +3962,7 @@ function SingleResult({
     craftsmanship: number | null;
     control: number | null;
   };
+  foodProposalOn: boolean;
   skills: SkillDef[];
   difficulties: (DifficultyDef & { id: number })[];
   onShowInCopyArea: (steps: string[]) => void;
@@ -3941,7 +3976,7 @@ function SingleResult({
           条件を満たすマクロは見つかりませんでした
           （存在しないことの証明ではありません）。
         </p>
-        {result.closest && (
+        {foodProposalOn && result.closest && (
           <p className="num mt-1 text-sm">
             最も目標に近かった状態：工数 {result.closest.progress}
             （必要 {snapshot.requiredProgress}）／品質{" "}
@@ -4160,6 +4195,7 @@ function GroupResult({
   cpLimit,
   stats,
   baseStats,
+  foodProposalOn,
   skills,
   cosmic,
   onShowInCopyArea,
@@ -4182,6 +4218,7 @@ function GroupResult({
     craftsmanship: number | null;
     control: number | null;
   };
+  foodProposalOn: boolean;
   skills: SkillDef[];
   cosmic: boolean;
   onShowInCopyArea: (payload: CopyAreaPayload) => void;
@@ -4203,7 +4240,7 @@ function GroupResult({
             ? "単独でも条件を満たすマクロは見つかりませんでした（共用の組み合わせからは外しています。存在しないことの証明ではありません）。"
             : "条件を満たすマクロは見つかりませんでした（存在しないことの証明ではありません）。"}
         </p>
-        {group.closest && (
+        {foodProposalOn && group.closest && (
           <ul className="num mt-1 space-y-0.5 text-sm">
             {group.closest.perRecipe.map((c, k) => {
               const recipe = recipes[group.recipeIndices[k] ?? -1];

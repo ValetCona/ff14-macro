@@ -206,6 +206,7 @@ export const DEFAULT_PROFILE: Profile = {
   noiseRestartCountFixed: 8,
   noiseRestartCountRandom: 8,
   parallelBoostOn: false,
+  foodProposalOn: false,
   autoMaxSteps: 30,
   sharedTailOverrunOn: false,
   sharedTailOverrunCount: 2,

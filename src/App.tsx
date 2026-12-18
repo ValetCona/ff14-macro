@@ -97,6 +97,9 @@ interface ProfileDraft {
   // worker cap from 6 to threads-1 (max 15), independently of
   // ノイズ再スタート.
   parallelBoostOn: boolean;
+  // 失敗時の食事・薬品提案 (default off): keep near-miss candidates
+  // (incl. CP-headroom side beam) during search.
+  foodProposalOn: boolean;
   // Search preferences saved independently of recipe sets.
   autoMaxSteps: number;
   sharedTailOverrunOn: boolean;
@@ -122,6 +125,7 @@ function toProfileDraft(p: Profile): ProfileDraft {
     noiseRestartCountFixed: p.noiseRestartCountFixed ?? p.noiseRestartCount,
     noiseRestartCountRandom: p.noiseRestartCountRandom ?? p.noiseRestartCount,
     parallelBoostOn: p.parallelBoostOn,
+    foodProposalOn: p.foodProposalOn ?? false,
     autoMaxSteps: p.autoMaxSteps,
     sharedTailOverrunOn: p.sharedTailOverrunOn,
     sharedTailOverrunCount: p.sharedTailOverrunCount,
@@ -171,6 +175,7 @@ function fromProfileDraft(p: ProfileDraft): Profile {
       Math.max(1, Math.trunc(p.noiseRestartCountRandom) || 8),
     ),
     parallelBoostOn: p.parallelBoostOn,
+    foodProposalOn: p.foodProposalOn,
     autoMaxSteps: Math.min(
       60,
       Math.max(5, Math.trunc(p.autoMaxSteps) || 30),
@@ -1374,6 +1379,7 @@ export function App() {
   const noiseRestartCountFixed = profileDraft?.noiseRestartCountFixed ?? 8;
   const noiseRestartCountRandom = profileDraft?.noiseRestartCountRandom ?? 8;
   const parallelBoostOn = profileDraft?.parallelBoostOn ?? false;
+  const foodProposalOn = profileDraft?.foodProposalOn ?? false;
   const autoMaxSteps = profileDraft?.autoMaxSteps ?? 30;
   const sharedTailOverrunOn = profileDraft?.sharedTailOverrunOn ?? false;
   const sharedTailOverrunCount = profileDraft?.sharedTailOverrunCount ?? 2;
@@ -2610,6 +2616,10 @@ export function App() {
                 parallelBoostOn={parallelBoostOn}
                 onParallelBoostChange={(on) =>
                   updateProfile({ parallelBoostOn: on })
+                }
+                foodProposalOn={foodProposalOn}
+                onFoodProposalChange={(on) =>
+                  updateProfile({ foodProposalOn: on })
                 }
                 maxSteps={autoMaxSteps}
                 onMaxStepsChange={(count) =>
