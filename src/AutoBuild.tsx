@@ -3496,7 +3496,7 @@ function ProductionPlan({
  *  food/medicine can be tried before gear or materia. Presets as of
  *  2026-12-18: food アリペブレHQ (CP+26% cap100 / 加工精度+5%
  *  cap115) and セビーチェHQ (CP+26% cap96 / 作業精度+5% cap150);
- *  medicine 魔匠の薬液HQ (CP+6% cap27), 名匠の薬液HQ (作業精度+3%
+ *  medicine 魔匠の薬液HQ (CP+7% cap27), 名匠の薬液HQ (作業精度+3%
  *  cap63), 巨匠の薬液HQ (加工精度+3% cap63). No current
  *  作業精度+加工精度 food exists. Bonuses are percent of base,
  *  floored and capped, food and medicine summed. */
@@ -3519,7 +3519,7 @@ const MEDICINE_PRESETS = [
   { name: "なし", cp: null, craftsmanship: null, control: null },
   {
     name: "魔匠の薬液HQ",
-    cp: { percent: 6, cap: 27 },
+    cp: { percent: 7, cap: 27 },
     craftsmanship: null,
     control: null,
   },
