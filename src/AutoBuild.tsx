@@ -3327,6 +3327,7 @@ export function AutoBuild({
           difficulties={difficulties}
           skills={skills}
           stats={stats}
+          baseStats={baseStats}
           cosmic={cosmic}
           splitSeOn={splitSeOn}
         />
@@ -3489,11 +3490,149 @@ function ProductionPlan({
   );
 }
 
+
+/** 食事・薬品の組み合わせ検査 (opt-in): checks the current HQ
+ *  presets against the reverse-calculated requirements, so changing
+ *  food/medicine can be tried before gear or materia. Presets as of
+ *  2026-12-18: food アリペブレHQ (CP+26% cap100 / 加工精度+5%
+ *  cap115) and セビーチェHQ (CP+26% cap96 / 作業精度+5% cap150);
+ *  medicine 魔匠の薬液HQ (CP+6% cap27), 名匠の薬液HQ (作業精度+3%
+ *  cap63), 巨匠の薬液HQ (加工精度+3% cap63). No current
+ *  作業精度+加工精度 food exists. Bonuses are percent of base,
+ *  floored and capped, food and medicine summed. */
+const FOOD_PRESETS = [
+  { name: "なし", cp: null, craftsmanship: null, control: null },
+  {
+    name: "アリペブレHQ",
+    cp: { percent: 26, cap: 100 },
+    craftsmanship: null,
+    control: { percent: 5, cap: 115 },
+  },
+  {
+    name: "セビーチェHQ",
+    cp: { percent: 26, cap: 96 },
+    craftsmanship: { percent: 5, cap: 150 },
+    control: null,
+  },
+] as const;
+const MEDICINE_PRESETS = [
+  { name: "なし", cp: null, craftsmanship: null, control: null },
+  {
+    name: "魔匠の薬液HQ",
+    cp: { percent: 6, cap: 27 },
+    craftsmanship: null,
+    control: null,
+  },
+  {
+    name: "名匠の薬液HQ",
+    cp: null,
+    craftsmanship: { percent: 3, cap: 63 },
+    control: null,
+  },
+  {
+    name: "巨匠の薬液HQ",
+    cp: null,
+    craftsmanship: null,
+    control: { percent: 3, cap: 63 },
+  },
+] as const;
+
+function FoodMedicineCombos({
+  baseStats,
+  cpRequired,
+  craftsmanshipMin,
+  craftsmanshipMax,
+  controlMin,
+}: {
+  baseStats: {
+    cp: number | null;
+    craftsmanship: number | null;
+    control: number | null;
+  };
+  cpRequired: number;
+  craftsmanshipMin: number | null;
+  craftsmanshipMax: number | null;
+  controlMin: number | null;
+}) {
+  const [on, setOn] = useState(false);
+  const base = {
+    cp: baseStats.cp ?? 0,
+    craftsmanship: baseStats.craftsmanship ?? 0,
+    control: baseStats.control ?? 0,
+  };
+  const bonus = (
+    value: number,
+    effect: { percent: number; cap: number } | null,
+  ) => (effect ? Math.min(effect.cap, Math.floor((value * effect.percent) / 100)) : 0);
+  const combos = FOOD_PRESETS.flatMap((food, fi) =>
+    MEDICINE_PRESETS.map((medicine, mi) => {
+      const effective = {
+        cp: base.cp + bonus(base.cp, food.cp) + bonus(base.cp, medicine.cp),
+        craftsmanship:
+          base.craftsmanship +
+          bonus(base.craftsmanship, food.craftsmanship) +
+          bonus(base.craftsmanship, medicine.craftsmanship),
+        control:
+          base.control +
+          bonus(base.control, food.control) +
+          bonus(base.control, medicine.control),
+      };
+      const ok =
+        effective.cp >= cpRequired &&
+        (craftsmanshipMin === null ||
+          (effective.craftsmanship >= craftsmanshipMin &&
+            (craftsmanshipMax === null ||
+              effective.craftsmanship <= craftsmanshipMax))) &&
+        (controlMin === null || effective.control >= controlMin);
+      // Cost order: none, medicine only, food only, both.
+      const cost = (fi > 0 ? 2 : 0) + (mi > 0 ? 1 : 0);
+      return { food: food.name, medicine: medicine.name, effective, ok, cost };
+    }),
+  )
+    .filter((c) => c.ok)
+    .sort((a, b) => a.cost - b.cost);
+  return (
+    <div className="mt-3 border-t border-[var(--border)] pt-2">
+      <label className="flex items-center gap-1 text-sm font-bold">
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(e) => setOn(e.target.checked)}
+        />
+        食事・薬品の組み合わせで通るか調べる
+      </label>
+      {on &&
+        (base.cp === 0 && base.craftsmanship === 0 && base.control === 0 ? (
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            素のステータスが未入力のため調べられません。
+          </p>
+        ) : combos.length === 0 ? (
+          <p className="mt-1 text-sm">
+            現在のプリセット（食事2種・薬品3種、HQ）のどの組み合わせでも必要能力値に届きません。
+          </p>
+        ) : (
+          <ul className="num mt-1 space-y-0.5 text-sm">
+            {combos.map((c) => (
+              <li key={`${c.food}/${c.medicine}`}>
+                食事 {c.food}／薬品 {c.medicine}
+                <span className="ml-2 text-[var(--dim)]">
+                  実効 CP{c.effective.cp}／作業精度{c.effective.craftsmanship}
+                  ／加工精度{c.effective.control}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ))}
+    </div>
+  );
+}
+
 function CopyAreaReverse({
   copyArea,
   difficulties,
   skills,
   stats,
+  baseStats,
   cosmic,
   splitSeOn,
 }: {
@@ -3501,6 +3640,11 @@ function CopyAreaReverse({
   difficulties: (DifficultyDef & { id: number })[];
   skills: SkillDef[];
   stats: { cp: number; craftsmanship: number; control: number };
+  baseStats: {
+    cp: number | null;
+    craftsmanship: number | null;
+    control: number | null;
+  };
   cosmic: boolean;
   splitSeOn: boolean;
 }) {
@@ -3689,6 +3833,13 @@ function CopyAreaReverse({
             {w}
           </p>
         ))}
+        <FoodMedicineCombos
+          baseStats={baseStats}
+          cpRequired={reverse.cpRequired}
+          craftsmanshipMin={craft?.min ?? null}
+          craftsmanshipMax={craft?.max ?? null}
+          controlMin={reverse.control?.min ?? null}
+        />
         {(
           [
             ["共有用テキスト", shareLines],
