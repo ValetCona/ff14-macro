@@ -3483,7 +3483,7 @@ function FoodMedicineCombos({
     value: number,
     effect: { percent: number; cap: number } | null,
   ) => (effect ? Math.min(effect.cap, Math.floor((value * effect.percent) / 100)) : 0);
-  const combos = FOOD_PRESETS.flatMap((food, fi) =>
+  const allCombos = FOOD_PRESETS.flatMap((food, fi) =>
     MEDICINE_PRESETS.map((medicine, mi) => {
       const effective = {
         cp: base.cp + bonus(base.cp, food.cp) + bonus(base.cp, medicine.cp),
@@ -3505,10 +3505,21 @@ function FoodMedicineCombos({
         (controlMin === null || effective.control >= controlMin);
       // Cost order: none, medicine only, food only, both.
       const cost = (fi > 0 ? 2 : 0) + (mi > 0 ? 1 : 0);
-      return { food: food.name, medicine: medicine.name, effective, ok, cost };
+      return { fi, mi, food: food.name, medicine: medicine.name, effective, ok, cost };
     }),
-  )
-    .filter((c) => c.ok)
+  );
+  // Only minimal combinations: dropping the food or the medicine
+  // (to なし) must make it fail. Anything with a passing subset is
+  // redundant information.
+  const okAt = (fi: number, mi: number) =>
+    allCombos.find((c) => c.fi === fi && c.mi === mi)?.ok ?? false;
+  const combos = allCombos
+    .filter(
+      (c) =>
+        c.ok &&
+        (c.fi === 0 || !okAt(0, c.mi)) &&
+        (c.mi === 0 || !okAt(c.fi, 0)),
+    )
     .sort((a, b) => a.cost - b.cost);
   return (
     <div className="mt-3 border-t border-[var(--border)] pt-2">
@@ -3530,6 +3541,10 @@ function FoodMedicineCombos({
             現在のプリセット（食事5種・薬品3種、HQ）のどの組み合わせでも必要能力値に届きません。
           </p>
         ) : (
+          <>
+          <p className="mt-1 text-xs text-[var(--dim)]">
+            通る最小限の組み合わせ（食事・薬品を外すと通らなくなるもの）
+          </p>
           <ul className="num mt-1 space-y-0.5 text-sm">
             {combos.map((c) => (
               <li key={`${c.food}/${c.medicine}`}>
@@ -3541,6 +3556,7 @@ function FoodMedicineCombos({
               </li>
             ))}
           </ul>
+          </>
         ))}
     </div>
   );
