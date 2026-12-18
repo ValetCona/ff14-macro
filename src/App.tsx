@@ -27,6 +27,11 @@ import {
 import { copyText } from "./clipboard";
 import { Note } from "./Note";
 import { BackupSection } from "./Backup";
+import {
+  FOOD_PRESETS,
+  MEDICINE_PRESETS,
+  type EffectPreset,
+} from "./presets";
 import { ShareLinkButton, ShareLinkNote } from "./ShareLink";
 import {
   decodeShareToken,
@@ -2922,8 +2927,30 @@ function StatsSection({
           </Note>
           <details className="mt-2 rounded-md border border-[var(--border)]">
             <summary className="cursor-pointer px-3 py-2 text-sm font-bold">
-              食事・薬品の効果量を編集（パッチ更新時）
+              食事・薬品のアイテム選択・効果量編集
             </summary>
+            <div className="grid gap-4 px-3 pb-2 sm:grid-cols-2">
+              <PresetPicker
+                idPrefix={idPrefix}
+                title="食事"
+                presets={FOOD_PRESETS}
+                effect={profileDraft.food}
+                onPick={(food) => {
+                  onProfileChange({ food });
+                  onFoodOn(true);
+                }}
+              />
+              <PresetPicker
+                idPrefix={idPrefix}
+                title="薬品"
+                presets={MEDICINE_PRESETS}
+                effect={profileDraft.medicine}
+                onPick={(medicine) => {
+                  onProfileChange({ medicine });
+                  onMedicineOn(true);
+                }}
+              />
+            </div>
             <div className="grid gap-4 px-3 pb-2 sm:grid-cols-2">
               <EffectEditor
                 idPrefix={idPrefix}
@@ -2991,6 +3018,101 @@ function NumField({
         }}
       />
     </div>
+  );
+}
+
+function presetToDraft(preset: EffectPreset): EffectDraft {
+  return {
+    name: preset.name,
+    cpPercent: preset.cp?.percent ?? 0,
+    cpCap: preset.cp?.cap ?? 0,
+    craftsmanshipPercent: preset.craftsmanship?.percent ?? 0,
+    craftsmanshipCap: preset.craftsmanship?.cap ?? 0,
+    controlPercent: preset.control?.percent ?? 0,
+    controlCap: preset.control?.cap ?? 0,
+  };
+}
+
+function presetEffectText(preset: EffectPreset): string {
+  const parts: string[] = [];
+  if (preset.cp) parts.push(`CP+${preset.cp.percent}%上限${preset.cp.cap}`);
+  if (preset.craftsmanship)
+    parts.push(
+      `作業+${preset.craftsmanship.percent}%上限${preset.craftsmanship.cap}`,
+    );
+  if (preset.control)
+    parts.push(`加工+${preset.control.percent}%上限${preset.control.cap}`);
+  return parts.join("／");
+}
+
+/** Radio list of HQ presets inside the folded 食事・薬品 area; picking
+ *  one fills the effect editor below and turns the item on. Badges
+ *  say why each item is listed. A hand-edited effect matches no
+ *  preset and shows as カスタム. */
+function PresetPicker({
+  idPrefix,
+  title,
+  presets,
+  effect,
+  onPick,
+}: {
+  idPrefix: string;
+  title: string;
+  presets: EffectPreset[];
+  effect: EffectDraft;
+  onPick: (e: EffectDraft) => void;
+}) {
+  const matched = presets.findIndex((preset) => {
+    const d = presetToDraft(preset);
+    return (
+      effect.name === d.name &&
+      (effect.cpPercent ?? 0) === d.cpPercent &&
+      (effect.cpCap ?? 0) === d.cpCap &&
+      (effect.craftsmanshipPercent ?? 0) === d.craftsmanshipPercent &&
+      (effect.craftsmanshipCap ?? 0) === d.craftsmanshipCap &&
+      (effect.controlPercent ?? 0) === d.controlPercent &&
+      (effect.controlCap ?? 0) === d.controlCap
+    );
+  });
+  return (
+    <fieldset>
+      <legend className="mb-1 text-sm font-bold">{title}のアイテム</legend>
+      <ul className="space-y-1">
+        {presets.map((preset, i) => (
+          <li key={preset.name}>
+            <label className="flex cursor-pointer items-start gap-2 text-sm">
+              <input
+                type="radio"
+                name={`${idPrefix}-${title}-preset`}
+                className="mt-1"
+                checked={matched === i}
+                onChange={() => onPick(presetToDraft(preset))}
+              />
+              <span>
+                <span className="font-bold">{preset.name}</span>
+                {preset.badges.map((badge) => (
+                  <span
+                    key={badge}
+                    className="ml-1 rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-1.5 py-px align-middle text-[10px] text-[var(--dim)]"
+                  >
+                    {badge}
+                  </span>
+                ))}
+                <span className="num block text-xs text-[var(--dim)]">
+                  （{presetEffectText(preset)}）
+                </span>
+              </span>
+            </label>
+          </li>
+        ))}
+        {matched === -1 && (
+          <li className="flex items-start gap-2 text-sm text-[var(--dim)]">
+            <input type="radio" className="mt-1" checked readOnly />
+            <span>カスタム（下の効果量で手動設定中）</span>
+          </li>
+        )}
+      </ul>
+    </fieldset>
   );
 }
 

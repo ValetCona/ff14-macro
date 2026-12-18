@@ -38,6 +38,7 @@ import { ShareLinkButton, ShareLinkNote } from "./ShareLink";
 import type { ShareSnapshot } from "./share";
 import { GuideOverlay, type GuideStep } from "./Guide";
 import { Note } from "./Note";
+import { FOOD_PRESETS, MEDICINE_PRESETS } from "./presets";
 import {
   MAX_NOISE_RESTART_COUNT,
   midGroupingSizeCap,
@@ -3399,63 +3400,6 @@ function groupLabel(
  *  cap63), 巨匠の薬液HQ (加工精度+3% cap63). No current
  *  作業精度+加工精度 food exists. Bonuses are percent of base,
  *  floored and capped, food and medicine summed. */
-const FOOD_PRESETS = [
-  { name: "なし", cp: null, craftsmanship: null, control: null },
-  {
-    name: "アリペブレHQ",
-    cp: { percent: 26, cap: 100 },
-    craftsmanship: null,
-    control: { percent: 5, cap: 115 },
-  },
-  {
-    name: "セビーチェHQ",
-    cp: { percent: 26, cap: 96 },
-    craftsmanship: { percent: 5, cap: 150 },
-    control: null,
-  },
-  {
-    // Older 作業精度+加工精度 food, kept alongside タラモサラータ
-    // at the user's wish; helps when CP is plentiful.
-    name: "ラセットポポトグラタンHQ",
-    cp: null,
-    craftsmanship: { percent: 5, cap: 66 },
-    control: { percent: 9, cap: 147 },
-  },
-  {
-    name: "ハピネスジュースHQ",
-    cp: { percent: 10, cap: 32 },
-    craftsmanship: { percent: 9, cap: 183 },
-    control: null,
-  },
-  {
-    name: "ジャイアントタラモサラータHQ",
-    cp: null,
-    craftsmanship: { percent: 5, cap: 77 },
-    control: { percent: 9, cap: 165 },
-  },
-] as const;
-const MEDICINE_PRESETS = [
-  { name: "なし", cp: null, craftsmanship: null, control: null },
-  {
-    name: "魔匠の薬液HQ",
-    cp: { percent: 7, cap: 27 },
-    craftsmanship: null,
-    control: null,
-  },
-  {
-    name: "名匠の薬液HQ",
-    cp: null,
-    craftsmanship: { percent: 3, cap: 63 },
-    control: null,
-  },
-  {
-    name: "巨匠の薬液HQ",
-    cp: null,
-    craftsmanship: null,
-    control: { percent: 3, cap: 63 },
-  },
-] as const;
-
 function FoodMedicineCombos({
   baseStats,
   cpRequired,
@@ -3483,8 +3427,9 @@ function FoodMedicineCombos({
     value: number,
     effect: { percent: number; cap: number } | null,
   ) => (effect ? Math.min(effect.cap, Math.floor((value * effect.percent) / 100)) : 0);
-  const allCombos = FOOD_PRESETS.flatMap((food, fi) =>
-    MEDICINE_PRESETS.map((medicine, mi) => {
+  const none = { name: "なし", cp: null, craftsmanship: null, control: null, badges: [] };
+  const allCombos = [none, ...FOOD_PRESETS].flatMap((food, fi) =>
+    [none, ...MEDICINE_PRESETS].map((medicine, mi) => {
       const effective = {
         cp: base.cp + bonus(base.cp, food.cp) + bonus(base.cp, medicine.cp),
         craftsmanship:
