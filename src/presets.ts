@@ -1,12 +1,14 @@
 // HQ food / medicine presets (as of 2026-12-18), shared by the
 // reverse-calculation combination check and the item picker in the
-// status section. Badges say in one word why each item is listed.
+// status section. Badges mark which stats each item raises; the
+// highest cap per stat (and 最新, the highest item level) is
+// highlighted.
 export interface EffectPreset {
   name: string;
   cp: { percent: number; cap: number } | null;
   craftsmanship: { percent: number; cap: number } | null;
   control: { percent: number; cap: number } | null;
-  badges: string[];
+  badges: { label: string; highlight?: boolean }[];
 }
 
 export const FOOD_PRESETS: EffectPreset[] = [
@@ -15,28 +17,28 @@ export const FOOD_PRESETS: EffectPreset[] = [
     cp: { percent: 26, cap: 100 },
     craftsmanship: null,
     control: { percent: 5, cap: 115 },
-    badges: ["最新", "CP最大"],
+    badges: [{ label: "最新", highlight: true }, { label: "CP", highlight: true }, { label: "加工精度" }],
   },
   {
     name: "セビーチェHQ",
     cp: { percent: 26, cap: 96 },
     craftsmanship: { percent: 5, cap: 150 },
     control: null,
-    badges: ["最新", "CP＋作業"],
+    badges: [{ label: "CP" }, { label: "作業精度" }],
   },
   {
     name: "ハピネスジュースHQ",
     cp: { percent: 10, cap: 32 },
     craftsmanship: { percent: 9, cap: 183 },
     control: null,
-    badges: ["作業最大"],
+    badges: [{ label: "CP" }, { label: "作業精度", highlight: true }],
   },
   {
     name: "ジャイアントタラモサラータHQ",
     cp: null,
     craftsmanship: { percent: 5, cap: 77 },
     control: { percent: 9, cap: 165 },
-    badges: ["加工最大", "作業＋加工"],
+    badges: [{ label: "作業精度" }, { label: "加工精度", highlight: true }],
   },
   {
     // Older 作業精度+加工精度 food, kept alongside タラモサラータ
@@ -45,7 +47,7 @@ export const FOOD_PRESETS: EffectPreset[] = [
     cp: null,
     craftsmanship: { percent: 5, cap: 66 },
     control: { percent: 9, cap: 147 },
-    badges: ["旧", "作業＋加工"],
+    badges: [{ label: "作業精度" }, { label: "加工精度" }],
   },
 ];
 
@@ -55,20 +57,20 @@ export const MEDICINE_PRESETS: EffectPreset[] = [
     cp: { percent: 7, cap: 27 },
     craftsmanship: null,
     control: null,
-    badges: ["最新", "CP"],
+    badges: [{ label: "CP" }],
   },
   {
     name: "名匠の薬液HQ",
     cp: null,
     craftsmanship: { percent: 3, cap: 63 },
     control: null,
-    badges: ["最新", "作業"],
+    badges: [{ label: "作業精度" }],
   },
   {
     name: "巨匠の薬液HQ",
     cp: null,
     craftsmanship: null,
     control: { percent: 3, cap: 63 },
-    badges: ["最新", "加工"],
+    badges: [{ label: "加工精度" }],
   },
 ];

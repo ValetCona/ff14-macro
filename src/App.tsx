@@ -3047,7 +3047,8 @@ function presetEffectText(preset: EffectPreset): string {
 
 /** Radio list of HQ presets inside the folded 食事・薬品 area; picking
  *  one fills the effect editor below and turns the item on. Badges
- *  say why each item is listed. A hand-edited effect matches no
+ *  mark the raised stats, highlighted at the highest cap (and for
+ *  最新). A hand-edited effect matches no
  *  preset and shows as カスタム. */
 function PresetPicker({
   idPrefix,
@@ -3092,10 +3093,14 @@ function PresetPicker({
                 <span className="font-bold">{preset.name}</span>
                 {preset.badges.map((badge) => (
                   <span
-                    key={badge}
-                    className="ml-1 rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-1.5 py-px align-middle text-[10px] text-[var(--dim)]"
+                    key={badge.label}
+                    className={
+                      badge.highlight
+                        ? "ml-1 rounded-full border border-[var(--accent)] bg-[var(--accent)] px-1.5 py-px align-middle text-[10px] font-bold text-[var(--on-accent)]"
+                        : "ml-1 rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-1.5 py-px align-middle text-[10px] text-[var(--dim)]"
+                    }
                   >
-                    {badge}
+                    {badge.label}
                   </span>
                 ))}
                 <span className="num block text-xs text-[var(--dim)]">
