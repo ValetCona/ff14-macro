@@ -19,7 +19,11 @@ type StepResult,
 } from "./calc";
 import { AutoBuild, type LoadToManualPayload } from "./AutoBuild";
 import { LogicDoc } from "./LogicDoc";
-import { buildMacroChunks, MacroTextSection } from "./MacroText";
+import {
+  buildMacroChunks,
+  MacroTextSection,
+  ProductionPlan,
+} from "./MacroText";
 import { copyText } from "./clipboard";
 import { Note } from "./Note";
 import { BackupSection } from "./Backup";
@@ -2329,6 +2333,8 @@ export function App() {
                 />
                 <ShareLinkNote />
               </div>
+
+              <ProductionPlan steps={draft.steps} skills={data.skills} />
 
               {/* Reverse calculation: sharing-oriented ("what stats does
                   this recipe + macro need"), so it sits below the macro

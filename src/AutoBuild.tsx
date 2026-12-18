@@ -31,6 +31,7 @@ import {
 import {
   buildMacroChunks,
   MacroTextSection,
+  ProductionPlan,
   formatSeconds,
 } from "./MacroText";
 import { ShareLinkButton, ShareLinkNote } from "./ShareLink";
@@ -1192,6 +1193,11 @@ export function AutoBuild({
     setProgressInfo(null);
     setSearching(true);
     setSearchingRowKey(targetRowKey ?? null);
+    if (singleTarget) {
+      document
+        .getElementById("auto-build-settings")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
     cancelRef.current = false;
     // Set only when the search runs to the end (not cancelled, no
     // error): that is what unblocks the guide's 自動構築 step.
@@ -2438,6 +2444,7 @@ export function AutoBuild({
       </section>
 
       <section
+        id="auto-build-settings"
         aria-label="構築設定"
         className="mt-4 rounded-lg border border-[var(--border)] p-3"
       >
@@ -3382,114 +3389,6 @@ function groupLabel(
  *  lower bound comes from the hardest progress requirement, the
  *  upper bound from the recipe that would complete during its
  *  quality phase first. */
-
-/** 製作計画 for the macro in the copy-paste area: total time for N
- *  crafts and how many fit in one food / medicine duration. The
- *  per-cycle overhead (製作開始 press to next 製作開始 available,
- *  minus macro execution) defaults to 4s from a measured mean of
- *  about 3.7s (2026-12-18) and is adjustable. Food duration takes
- *  the カンパニーアクション 食事効果時間延長 grade and a refill
- *  (継ぎ足し, doubling) into account; medicine is 15 minutes. */
-function ProductionPlan({
-  steps,
-  skills,
-}: {
-  steps: string[];
-  skills: SkillDef[];
-}) {
-  const [count, setCount] = useState("10");
-  const [overhead, setOverhead] = useState("4");
-  const [extension, setExtension] = useState("0");
-  const [refill, setRefill] = useState(false);
-  const byName = new Map(skills.map((sk) => [sk.name, sk]));
-  const macroSeconds = steps.reduce(
-    (sum, name) => sum + (byName.get(name)?.waitSeconds ?? 2),
-    0,
-  );
-  const overheadSeconds = Math.max(0, Number(overhead) || 0);
-  const cycleSeconds = macroSeconds + overheadSeconds;
-  const n = Math.max(0, Math.floor(Number(count) || 0));
-  const totalSeconds = n * cycleSeconds;
-  const foodMinutes = (30 + Number(extension)) * (refill ? 2 : 1);
-  const perFood = Math.floor((foodMinutes * 60) / cycleSeconds);
-  const perMedicine = Math.floor((15 * 60) / cycleSeconds);
-  const fmtDuration = (seconds: number) => {
-    const m = Math.floor(seconds / 60);
-    const sec = Math.round(seconds % 60);
-    return m > 0 ? `約${m}分${sec}秒` : `約${sec}秒`;
-  };
-  return (
-    <section
-      aria-label="製作計画"
-      className="mt-4 rounded-lg border border-[var(--border)] p-3"
-    >
-      <details>
-        <summary className="cursor-pointer text-base font-bold">
-          製作計画
-        </summary>
-        <div className="num mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-          <label className="flex items-center gap-1">
-            個数
-            <input
-              type="number"
-              min={0}
-              className={`${inputCls} w-20`}
-              value={count}
-              onChange={(e) => setCount(e.target.value)}
-            />
-          </label>
-          <label className="flex items-center gap-1">
-            製作間インターバル（秒）
-            <input
-              type="number"
-              min={0}
-              step="0.5"
-              className={`${inputCls} w-20`}
-              value={overhead}
-              onChange={(e) => setOverhead(e.target.value)}
-            />
-          </label>
-          <label className="flex items-center gap-1">
-            食事効果時間延長
-            <select
-              className={inputCls}
-              value={extension}
-              onChange={(e) => setExtension(e.target.value)}
-            >
-              <option value="0">なし</option>
-              <option value="5">Ⅰ（+5分）</option>
-              <option value="10">Ⅱ（+10分）</option>
-              <option value="15">Ⅲ（+15分）</option>
-            </select>
-          </label>
-          <label className="flex items-center gap-1">
-            <input
-              type="checkbox"
-              checked={refill}
-              onChange={(e) => setRefill(e.target.checked)}
-            />
-            食事を継ぎ足す（2倍）
-          </label>
-        </div>
-        <ul className="num mt-2 space-y-0.5 text-sm">
-          <li>
-            1個あたり {formatSeconds(cycleSeconds)}秒（マクロ実行{" "}
-            {formatSeconds(macroSeconds)}秒＋インターバル{" "}
-            {formatSeconds(overheadSeconds)}秒）
-          </li>
-          <li>
-            {n}個で {fmtDuration(totalSeconds)}
-          </li>
-          <li>
-            食事1回分（{foodMinutes}分）で {perFood}個／薬品1回分（15分）で{" "}
-            {perMedicine}個
-          </li>
-        </ul>
-      </details>
-    </section>
-  );
-}
-
 
 /** 食事・薬品の組み合わせ検査 (opt-in): checks the current HQ
  *  presets against the reverse-calculated requirements, so changing
