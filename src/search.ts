@@ -393,7 +393,14 @@ export interface SearchResult {
   /** Workers used for the passes; 1 = sequential. */
   parallelWorkers?: number;
   /** Closest state seen, for an honest "not found" report. */
-  closest: { progress: number; quality: number; steps: number } | null;
+  closest: {
+    progress: number;
+    quality: number;
+    steps: number;
+    /** The closest sequence itself, for reverse-calculating what
+     *  stats (e.g. with food/medicine) would make it pass. */
+    sequence: string[];
+  } | null;
 }
 
 // How the worker pool (searchPool.ts) executes a core-search task.
@@ -1462,6 +1469,7 @@ async function searchMacroCore(
             progress: closest.progress,
             quality: closest.quality,
             steps: closest.depth,
+            sequence: reconstruct(closest),
           }
         : null,
     };
@@ -1817,6 +1825,8 @@ export interface SharedGroupResult {
   closest: {
     perRecipe: { progress: number; quality: number }[];
     steps: number;
+    /** The closest shared sequence itself (see SearchResult). */
+    sequence: string[];
   } | null;
 }
 
@@ -3103,6 +3113,7 @@ async function searchSharedSetCore(
                 (closest?.quality[i] ?? 0) + r.input.initialQuality,
             })),
             steps: closest.depth,
+            sequence: sharedReconstruct(closest),
           }
         : null,
     };
@@ -3462,6 +3473,7 @@ export async function searchSharedMacro(
                 },
               ],
               steps: result.closest.steps,
+              sequence: result.closest.sequence,
             }
           : null,
       };

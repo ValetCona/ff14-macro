@@ -3119,6 +3119,7 @@ export function AutoBuild({
                   result={entry.result}
                   snapshot={entry.snapshot}
                   cpLimit={stats.cp}
+                  stats={stats}
                   cosmic={cosmic}
                   allowMeister={allowMeister}
                   baseStats={baseStats}
@@ -3288,6 +3289,9 @@ export function AutoBuild({
                 individualSteps={sharedResult.individualSteps}
                 setName={setName.trim()}
                 cpLimit={stats.cp}
+                stats={stats}
+                baseStats={baseStats}
+                skills={skills}
                 cosmic={cosmic}
                 onShowInCopyArea={(payload) => showInCopyArea(payload)}
                 onLoadToManual={onLoadToManual}
@@ -3405,6 +3409,65 @@ function groupLabel(
  *  cap63), 巨匠の薬液HQ (加工精度+3% cap63). No current
  *  作業精度+加工精度 food exists. Bonuses are percent of base,
  *  floored and capped, food and medicine summed. */
+/** Minimal HQ food/medicine combinations (from base stats) whose
+ *  effective stats meet the reverse-calculated requirements:
+ *  dropping the food or the medicine must make it fail. Cheapest
+ *  first (none, medicine only, food only, both). */
+function minimalCombos(
+  base: { cp: number; craftsmanship: number; control: number },
+  cpRequired: number,
+  craftsmanshipMin: number | null,
+  craftsmanshipMax: number | null,
+  controlMin: number | null,
+) {
+  const bonus = (
+    value: number,
+    effect: { percent: number; cap: number } | null,
+  ) =>
+    effect ? Math.min(effect.cap, Math.floor((value * effect.percent) / 100)) : 0;
+  const none = {
+    name: "なし",
+    cp: null,
+    craftsmanship: null,
+    control: null,
+    badges: [],
+  };
+  const all = [none, ...FOOD_PRESETS].flatMap((food, fi) =>
+    [none, ...MEDICINE_PRESETS].map((medicine, mi) => {
+      const effective = {
+        cp: base.cp + bonus(base.cp, food.cp) + bonus(base.cp, medicine.cp),
+        craftsmanship:
+          base.craftsmanship +
+          bonus(base.craftsmanship, food.craftsmanship) +
+          bonus(base.craftsmanship, medicine.craftsmanship),
+        control:
+          base.control +
+          bonus(base.control, food.control) +
+          bonus(base.control, medicine.control),
+      };
+      const ok =
+        effective.cp >= cpRequired &&
+        (craftsmanshipMin === null ||
+          (effective.craftsmanship >= craftsmanshipMin &&
+            (craftsmanshipMax === null ||
+              effective.craftsmanship <= craftsmanshipMax))) &&
+        (controlMin === null || effective.control >= controlMin);
+      const cost = (fi > 0 ? 2 : 0) + (mi > 0 ? 1 : 0);
+      return { fi, mi, food: food.name, medicine: medicine.name, effective, ok, cost };
+    }),
+  );
+  const okAt = (fi: number, mi: number) =>
+    all.find((c) => c.fi === fi && c.mi === mi)?.ok ?? false;
+  return all
+    .filter(
+      (c) =>
+        c.ok &&
+        (c.fi === 0 || !okAt(0, c.mi)) &&
+        (c.mi === 0 || !okAt(c.fi, 0)),
+    )
+    .sort((a, b) => a.cost - b.cost);
+}
+
 function FoodMedicineCombos({
   baseStats,
   cpRequired,
@@ -3428,49 +3491,13 @@ function FoodMedicineCombos({
     craftsmanship: baseStats.craftsmanship ?? 0,
     control: baseStats.control ?? 0,
   };
-  const bonus = (
-    value: number,
-    effect: { percent: number; cap: number } | null,
-  ) => (effect ? Math.min(effect.cap, Math.floor((value * effect.percent) / 100)) : 0);
-  const none = { name: "なし", cp: null, craftsmanship: null, control: null, badges: [] };
-  const allCombos = [none, ...FOOD_PRESETS].flatMap((food, fi) =>
-    [none, ...MEDICINE_PRESETS].map((medicine, mi) => {
-      const effective = {
-        cp: base.cp + bonus(base.cp, food.cp) + bonus(base.cp, medicine.cp),
-        craftsmanship:
-          base.craftsmanship +
-          bonus(base.craftsmanship, food.craftsmanship) +
-          bonus(base.craftsmanship, medicine.craftsmanship),
-        control:
-          base.control +
-          bonus(base.control, food.control) +
-          bonus(base.control, medicine.control),
-      };
-      const ok =
-        effective.cp >= cpRequired &&
-        (craftsmanshipMin === null ||
-          (effective.craftsmanship >= craftsmanshipMin &&
-            (craftsmanshipMax === null ||
-              effective.craftsmanship <= craftsmanshipMax))) &&
-        (controlMin === null || effective.control >= controlMin);
-      // Cost order: none, medicine only, food only, both.
-      const cost = (fi > 0 ? 2 : 0) + (mi > 0 ? 1 : 0);
-      return { fi, mi, food: food.name, medicine: medicine.name, effective, ok, cost };
-    }),
+  const combos = minimalCombos(
+    base,
+    cpRequired,
+    craftsmanshipMin,
+    craftsmanshipMax,
+    controlMin,
   );
-  // Only minimal combinations: dropping the food or the medicine
-  // (to なし) must make it fail. Anything with a passing subset is
-  // redundant information.
-  const okAt = (fi: number, mi: number) =>
-    allCombos.find((c) => c.fi === fi && c.mi === mi)?.ok ?? false;
-  const combos = allCombos
-    .filter(
-      (c) =>
-        c.ok &&
-        (c.fi === 0 || !okAt(0, c.mi)) &&
-        (c.mi === 0 || !okAt(c.fi, 0)),
-    )
-    .sort((a, b) => a.cost - b.cost);
   return (
     <div className="mt-3 border-t border-[var(--border)] pt-2">
       <label className="flex items-center gap-1 text-sm font-bold">
@@ -3748,214 +3775,83 @@ function CopyAreaReverse({
   );
 }
 
-/** Failure rescue: rerun the (light) search under every HQ
- *  food/medicine preset combination from the base stats, and report
- *  the minimal combinations that find a macro. Opt-in via button
- *  because it is up to 20 searches. Light settings only (no deep /
- *  aggressive / noise), so a combination that would pass only with
- *  heavier search is missed — stated in the UI. */
-function ComboRescue({
-  snapshot,
-  objective,
+/** Failure proposal without re-searching: reverse-calculate the
+ *  closest sequence the search saw, then check which HQ
+ *  food/medicine combinations (from base stats) would make that
+ *  exact sequence pass. A combination that would pass with a
+ *  different sequence is not shown. Works for a shared group too,
+ *  including a recipe excluded from grouping. */
+function ClosestComboProposal({
+  sequence,
+  recipes,
+  stats,
   cosmic,
-  allowMeister,
   baseStats,
   skills,
-  difficulties,
 }: {
-  snapshot: SingleSnapshot;
-  objective: SearchResult["objective"];
+  sequence: string[];
+  recipes: {
+    name: string;
+    difficulty: DifficultyDef | undefined;
+    durabilityMax: number;
+    requiredProgress: number;
+    requiredQuality: number;
+    initialQuality: number;
+  }[];
+  stats: { cp: number; craftsmanship: number; control: number };
   cosmic: boolean;
-  allowMeister: boolean;
   baseStats: {
     cp: number | null;
     craftsmanship: number | null;
     control: number | null;
   };
   skills: SkillDef[];
-  difficulties: (DifficultyDef & { id: number })[];
 }) {
-  const [state, setState] = useState<
-    | { kind: "idle" }
-    | { kind: "running"; done: number; total: number }
-    | {
-        kind: "done";
-        found: {
-          fi: number;
-          mi: number;
-          food: string;
-          medicine: string;
-          steps: number;
-          effective: { cp: number; craftsmanship: number; control: number };
-        }[];
-      }
-  >({ kind: "idle" });
-  const cancelRef = useRef(false);
   const base = {
     cp: baseStats.cp ?? 0,
     craftsmanship: baseStats.craftsmanship ?? 0,
     control: baseStats.control ?? 0,
   };
-  if (base.cp === 0 && base.craftsmanship === 0 && base.control === 0) {
+  if (
+    sequence.length === 0 ||
+    (base.cp === 0 && base.craftsmanship === 0 && base.control === 0)
+  ) {
     return null;
   }
-  const run = async () => {
-    const difficulty = difficulties.find((d) => d.label === snapshot.recipeLevel);
-    if (!difficulty) return;
-    cancelRef.current = false;
-    const none = {
-      name: "なし",
-      cp: null,
-      craftsmanship: null,
-      control: null,
-      badges: [],
-    };
-    const foods = [none, ...FOOD_PRESETS];
-    const medicines = [none, ...MEDICINE_PRESETS];
-    const bonus = (
-      value: number,
-      effect: { percent: number; cap: number } | null,
-    ) =>
-      effect
-        ? Math.min(effect.cap, Math.floor((value * effect.percent) / 100))
-        : 0;
-    const combos = foods.flatMap((food, fi) =>
-      medicines.map((medicine, mi) => ({
-        fi,
-        mi,
-        food: food.name,
-        medicine: medicine.name,
-        cost: (fi > 0 ? 2 : 0) + (mi > 0 ? 1 : 0),
-        effective: {
-          cp: base.cp + bonus(base.cp, food.cp) + bonus(base.cp, medicine.cp),
-          craftsmanship:
-            base.craftsmanship +
-            bonus(base.craftsmanship, food.craftsmanship) +
-            bonus(base.craftsmanship, medicine.craftsmanship),
-          control:
-            base.control +
-            bonus(base.control, food.control) +
-            bonus(base.control, medicine.control),
-        },
-      })),
-    );
-    const found: Extract<typeof state, { kind: "done" }>["found"] = [];
-    let done = 0;
-    setState({ kind: "running", done, total: combos.length });
-    for (const combo of combos) {
-      if (cancelRef.current) break;
-      const params = {
-        cp: combo.effective.cp,
-        craftsmanship: combo.effective.craftsmanship,
-        control: combo.effective.control,
-        durabilityMax: snapshot.durabilityMax,
-        requiredProgress: snapshot.requiredProgress,
-        requiredQuality: snapshot.requiredQuality,
-        cosmicSteadyHandAllowed: cosmic,
-      };
-      const result = await searchMacro(
-        params,
-        difficulty,
-        skills,
-        {
-          objective,
-          allowMeister,
-          allowCosmicSteadyHand: cosmic,
-          maxSteps: snapshot.maxSteps,
-          initialQuality: snapshot.initialQuality,
-          deepSearch: false,
-          aggressiveSearch: false,
-          noiseRestart: "off",
-        },
-        undefined,
-        () => cancelRef.current,
-      );
-      if (result.found && !cancelRef.current) {
-        const verify = simulate(params, difficulty, skills, result.steps);
-        const ok =
-          verify.failStep === null &&
-          verify.completeStep === result.steps.length &&
-          verify.totalCp <= combo.effective.cp &&
-          (objective === "quality" ||
-            verify.totalQuality + snapshot.initialQuality >=
-              snapshot.requiredQuality);
-        if (ok) {
-          found.push({ ...combo, steps: result.steps.length });
-        }
-      }
-      done++;
-      setState({ kind: "running", done, total: combos.length });
-    }
-    if (cancelRef.current) {
-      setState({ kind: "idle" });
-      return;
-    }
-    // Minimal combinations only, cheapest first.
-    const foundAt = (fi: number, mi: number) =>
-      found.some((f) => f.fi === fi && f.mi === mi);
-    const minimal = found
-      .filter(
-        (f) =>
-          (f.fi === 0 || !foundAt(0, f.mi)) &&
-          (f.mi === 0 || !foundAt(f.fi, 0)),
-      )
-      .sort(
-        (a, b) =>
-          (a.fi > 0 ? 2 : 0) + (a.mi > 0 ? 1 : 0) -
-          ((b.fi > 0 ? 2 : 0) + (b.mi > 0 ? 1 : 0)),
-      );
-    setState({ kind: "done", found: minimal });
-  };
+  const reverse = reverseRequirementsMulti(
+    { ...stats, cosmicSteadyHandAllowed: cosmic },
+    recipes,
+    skills,
+    sequence,
+  );
+  const craft = reverse.craftsmanship;
+  if (craft && craft.max !== null && craft.max < craft.min) return null;
+  const combos = minimalCombos(
+    base,
+    reverse.cpRequired,
+    craft?.min ?? null,
+    craft?.max ?? null,
+    reverse.control?.min ?? null,
+  ).filter((c) => c.fi > 0 || c.mi > 0);
+  if (combos.length === 0) return null;
   return (
     <div className="mt-2">
-      {state.kind === "idle" && (
-        <button
-          type="button"
-          className={smallBtnCls}
-          onClick={() => void run()}
-        >
-          食事・薬品の組み合わせで解決できるか調べる
-        </button>
-      )}
-      {state.kind === "running" && (
-        <p className="num text-sm">
-          組み合わせを探索中… {state.done}／{state.total}
-          <button
-            type="button"
-            className={`${smallBtnCls} ml-2`}
-            onClick={() => {
-              cancelRef.current = true;
-            }}
-          >
-            中止
-          </button>
-        </p>
-      )}
-      {state.kind === "done" &&
-        (state.found.length === 0 ? (
-          <p className="text-sm">
-            食事・薬品のどの組み合わせでも、軽量設定の探索では見つかりませんでした。
-          </p>
-        ) : (
-          <>
-            <p className="text-sm font-bold">
-              食事・薬品を変えると見つかる組み合わせ（最小限のもの）：
-            </p>
-            <ul className="num mt-1 space-y-0.5 text-sm">
-              {state.found.map((f) => (
-                <li key={`${f.food}/${f.medicine}`}>
-                  食事 {f.food}／薬品 {f.medicine}（{f.steps}手）
-                  <span className="ml-2 text-[var(--dim)]">
-                    実効 CP{f.effective.cp}／作業精度{f.effective.craftsmanship}
-                    ／加工精度{f.effective.control}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </>
+      <p className="text-sm font-bold">
+        食事・薬品を変えると、最も近かった手順（{sequence.length}手）が通る組み合わせ：
+      </p>
+      <ul className="num mt-1 space-y-0.5 text-sm">
+        {combos.map((c) => (
+          <li key={`${c.food}/${c.medicine}`}>
+            食事 {c.food}／薬品 {c.medicine}
+            <span className="ml-2 text-[var(--dim)]">
+              実効 CP{c.effective.cp}／作業精度{c.effective.craftsmanship}
+              ／加工精度{c.effective.control}
+            </span>
+          </li>
         ))}
+      </ul>
       <p className="mt-1 text-xs text-[var(--dim)]">
-        素ステータスにHQプリセットを付けた20通りを、軽量設定（深掘り・積極評価・ノイズなし）で再探索します。
+        再探索はせず、最も近かった手順の必要能力値を逆算して判定しています。別の手順なら通る組み合わせは表示されません。
       </p>
     </div>
   );
@@ -3967,6 +3863,7 @@ function SingleResult({
   result,
   snapshot,
   cpLimit,
+  stats,
   cosmic,
   allowMeister,
   baseStats,
@@ -3984,6 +3881,7 @@ function SingleResult({
   result: SearchResult;
   snapshot: SingleSnapshot;
   cpLimit: number;
+  stats: { cp: number; craftsmanship: number; control: number };
   cosmic: boolean;
   allowMeister: boolean;
   baseStats: {
@@ -4020,15 +3918,27 @@ function SingleResult({
             "、コスモステディハンドが使えるレシピなら「使用可」をオンにする"}
           、最大手数を増やす、のいずれかを試してください。
         </p>
-        <ComboRescue
-          snapshot={snapshot}
-          objective={result.objective}
-          cosmic={cosmic}
-          allowMeister={allowMeister}
-          baseStats={baseStats}
-          skills={skills}
-          difficulties={difficulties}
-        />
+        {result.closest && (
+          <ClosestComboProposal
+            sequence={result.closest.sequence}
+            recipes={[
+              {
+                name: snapshot.name,
+                difficulty: difficulties.find(
+                  (d) => d.label === snapshot.recipeLevel,
+                ),
+                durabilityMax: snapshot.durabilityMax,
+                requiredProgress: snapshot.requiredProgress,
+                requiredQuality: snapshot.requiredQuality,
+                initialQuality: snapshot.initialQuality,
+              },
+            ]}
+            stats={stats}
+            cosmic={cosmic}
+            baseStats={baseStats}
+            skills={skills}
+          />
+        )}
         <p className="num mt-1 text-xs text-[var(--dim)]">
           {result.explored.toLocaleString()}通りを評価／
           {(result.elapsedMs / 1000).toFixed(1)}秒
@@ -4208,6 +4118,9 @@ function GroupResult({
   individualSteps,
   setName,
   cpLimit,
+  stats,
+  baseStats,
+  skills,
   cosmic,
   onShowInCopyArea,
   onLoadToManual,
@@ -4223,6 +4136,13 @@ function GroupResult({
   individualSteps: (number | null)[];
   setName: string;
   cpLimit: number;
+  stats: { cp: number; craftsmanship: number; control: number };
+  baseStats: {
+    cp: number | null;
+    craftsmanship: number | null;
+    control: number | null;
+  };
+  skills: SkillDef[];
   cosmic: boolean;
   onShowInCopyArea: (payload: CopyAreaPayload) => void;
   onLoadToManual: (payload: LoadToManualPayload) => void;
@@ -4275,6 +4195,30 @@ function GroupResult({
           作業精度・加工精度を上げる、マイスター専用スキルを許可する、
           最大手数を増やす、のいずれかを試してください。
         </p>
+        {group.closest && (
+          <ClosestComboProposal
+            sequence={group.closest.sequence}
+            recipes={group.recipeIndices.flatMap((recipeIndex) => {
+              const recipe = recipes[recipeIndex];
+              return recipe
+                ? [
+                    {
+                      name: recipe.name,
+                      difficulty: recipe.difficulty,
+                      durabilityMax: recipe.durabilityMax,
+                      requiredProgress: recipe.requiredProgress,
+                      requiredQuality: recipe.requiredQuality,
+                      initialQuality: recipe.initialQuality,
+                    },
+                  ]
+                : [];
+            })}
+            stats={stats}
+            cosmic={cosmic}
+            baseStats={baseStats}
+            skills={skills}
+          />
+        )}
       </div>
     );
   }
