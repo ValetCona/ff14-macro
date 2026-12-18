@@ -48,20 +48,20 @@ export const MEDICINE_PRESETS: EffectPreset[] = [
     cp: { percent: 7, cap: 27 },
     craftsmanship: null,
     control: null,
-    badges: [{ label: "CP" }],
+    badges: [{ label: "CP", highlight: true }],
   },
   {
     name: "名匠の薬液HQ",
     cp: null,
     craftsmanship: { percent: 3, cap: 63 },
     control: null,
-    badges: [{ label: "作業精度" }],
+    badges: [{ label: "作業精度", highlight: true }],
   },
   {
     name: "巨匠の薬液HQ",
     cp: null,
     craftsmanship: null,
     control: { percent: 3, cap: 63 },
-    badges: [{ label: "加工精度" }],
+    badges: [{ label: "加工精度", highlight: true }],
   },
 ];
