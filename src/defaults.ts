@@ -170,7 +170,7 @@ export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
 // visit never presents someone else's gear as the user's own. The
 // food / medicine effects are the current patch's HQ values —
 // 食事 アリペブレHQ: CP +26% (cap 100), 加工精度 +5% (cap 115);
-// 薬品 魔匠の薬液HQ: CP +6% (cap 27) — editable in the UI when a patch
+// 薬品 魔匠の薬液HQ: CP +7% (cap 27) — editable in the UI when a patch
 // supersedes them. 深掘りモード / 積極評価 default on (best result
 // first); grouping defaults to 中規模優先.
 export const DEFAULT_PROFILE: Profile = {
@@ -188,7 +188,7 @@ export const DEFAULT_PROFILE: Profile = {
   },
   medicine: {
     name: "魔匠の薬液HQ",
-    cpPercent: 6,
+    cpPercent: 7,
     cpCap: 27,
     craftsmanshipPercent: 0,
     craftsmanshipCap: 0,
@@ -206,6 +206,7 @@ export const DEFAULT_PROFILE: Profile = {
   noiseRestartCountFixed: 8,
   noiseRestartCountRandom: 8,
   parallelBoostOn: false,
+  foodProposalOn: false,
   autoMaxSteps: 30,
   sharedTailOverrunOn: false,
   sharedTailOverrunCount: 2,

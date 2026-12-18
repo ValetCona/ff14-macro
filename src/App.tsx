@@ -19,10 +19,19 @@ type StepResult,
 } from "./calc";
 import { AutoBuild, type LoadToManualPayload } from "./AutoBuild";
 import { LogicDoc } from "./LogicDoc";
-import { buildMacroChunks, MacroTextSection } from "./MacroText";
+import {
+  buildMacroChunks,
+  MacroTextSection,
+  ProductionPlan,
+} from "./MacroText";
 import { copyText } from "./clipboard";
 import { Note } from "./Note";
 import { BackupSection } from "./Backup";
+import {
+  FOOD_PRESETS,
+  MEDICINE_PRESETS,
+  type EffectPreset,
+} from "./presets";
 import { ShareLinkButton, ShareLinkNote } from "./ShareLink";
 import {
   decodeShareToken,
@@ -88,6 +97,9 @@ interface ProfileDraft {
   // worker cap from 6 to threads-1 (max 15), independently of
   // ノイズ再スタート.
   parallelBoostOn: boolean;
+  // 失敗時の食事・薬品提案 (default off): keep near-miss candidates
+  // (incl. CP-headroom side beam) during search.
+  foodProposalOn: boolean;
   // Search preferences saved independently of recipe sets.
   autoMaxSteps: number;
   sharedTailOverrunOn: boolean;
@@ -113,6 +125,7 @@ function toProfileDraft(p: Profile): ProfileDraft {
     noiseRestartCountFixed: p.noiseRestartCountFixed ?? p.noiseRestartCount,
     noiseRestartCountRandom: p.noiseRestartCountRandom ?? p.noiseRestartCount,
     parallelBoostOn: p.parallelBoostOn,
+    foodProposalOn: p.foodProposalOn ?? false,
     autoMaxSteps: p.autoMaxSteps,
     sharedTailOverrunOn: p.sharedTailOverrunOn,
     sharedTailOverrunCount: p.sharedTailOverrunCount,
@@ -162,6 +175,7 @@ function fromProfileDraft(p: ProfileDraft): Profile {
       Math.max(1, Math.trunc(p.noiseRestartCountRandom) || 8),
     ),
     parallelBoostOn: p.parallelBoostOn,
+    foodProposalOn: p.foodProposalOn,
     autoMaxSteps: Math.min(
       60,
       Math.max(5, Math.trunc(p.autoMaxSteps) || 30),
@@ -215,11 +229,11 @@ function bonusText(effect: EffectDraft, bonuses: Stats): string {
   if (bonuses.control > 0) parts.push(`加工精度+${bonuses.control}`);
   if (parts.length > 0) return parts.join("／");
   const formula: string[] = [];
-  if (effect.cpPercent) formula.push(`CP+${effect.cpPercent}%（上限${effect.cpCap ?? 0}）`);
+  if (effect.cpPercent) formula.push(`CP +${effect.cpPercent}% (上限${effect.cpCap ?? 0})`);
   if (effect.craftsmanshipPercent)
-    formula.push(`作業精度+${effect.craftsmanshipPercent}%（上限${effect.craftsmanshipCap ?? 0}）`);
+    formula.push(`作業精度 +${effect.craftsmanshipPercent}% (上限${effect.craftsmanshipCap ?? 0})`);
   if (effect.controlPercent)
-    formula.push(`加工精度+${effect.controlPercent}%（上限${effect.controlCap ?? 0}）`);
+    formula.push(`加工精度 +${effect.controlPercent}% (上限${effect.controlCap ?? 0})`);
   return formula.length > 0 ? formula.join("／") : "効果なし";
 }
 
@@ -383,53 +397,6 @@ const btnCls =
   "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] disabled:opacity-50";
 const smallBtnCls =
   "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] disabled:opacity-40";
-
-/** Plain-text 必要能力値 for sharing. Headed by the macro name and the
- *  recipe specs (no labels, no ※ footnotes — kept terse at the user's
- *  request) so the shared text stands on its own; 必要耐久値 is left
- *  out (the recipe's 初期耐久 is what a reader needs). */
-function reverseTextLines(
-  reverse: ReverseResult,
-  header: {
-    macroName: string;
-    durabilityMax: number | null;
-    requiredProgress: number | null;
-    requiredQuality: number | null;
-    initialQuality: number | null;
-  },
-): string[] {
-  const spec = (label: string, value: string | number | null) =>
-    `${label} ${value === null || value === "" ? "未入力" : value}`;
-  const lines = [
-    header.macroName.trim() || "無題マクロ",
-    [
-      spec("初期耐久", header.durabilityMax),
-      spec("必要工数", header.requiredProgress),
-      spec("最大品質", header.requiredQuality),
-      spec("初期品質", header.initialQuality ?? 0),
-    ].join("／"),
-    "",
-    "必要能力値",
-    `CP：${reverse.cpRequired}`,
-  ];
-  if (reverse.craftsmanship) {
-    const c = reverse.craftsmanship;
-    const impossible = c.max !== null && c.max < c.min;
-    lines.push(
-      `作業精度：${c.min}${
-        c.max !== null && !impossible ? `～${c.max}` : "以上"
-      }` + `（作業アクション効率：100 → 工数：${c.unitAtMin}進む）`,
-    );
-  }
-  if (reverse.control) {
-    lines.push(
-      `加工精度：${reverse.control.min}` +
-        `（加工アクション効率：100 → 品質：${reverse.control.unitAtMin}上昇）`,
-    );
-    lines.push(`必要初期品質：${reverse.control.initialQualityNeeded}`);
-  }
-  return lines;
-}
 
 /** Lodestone diary template: the same reverse-calculated requirements
  *  in diary markup, ready to paste into a Lodestone blog post, in the
@@ -644,8 +611,6 @@ export function App() {
   const [saveStatus, setSaveStatus] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
-  const [reverseCopyNotice, setReverseCopyNotice] = useState("");
-  const reverseTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   // The folded 必要能力値（逆算） section, opened + scrolled to from
   // the share-loaded notice's in-page link.
   const reverseDetailsRef = useRef<HTMLDetailsElement | null>(null);
@@ -1414,24 +1379,12 @@ export function App() {
   const noiseRestartCountFixed = profileDraft?.noiseRestartCountFixed ?? 8;
   const noiseRestartCountRandom = profileDraft?.noiseRestartCountRandom ?? 8;
   const parallelBoostOn = profileDraft?.parallelBoostOn ?? false;
+  const foodProposalOn = profileDraft?.foodProposalOn ?? false;
   const autoMaxSteps = profileDraft?.autoMaxSteps ?? 30;
   const sharedTailOverrunOn = profileDraft?.sharedTailOverrunOn ?? false;
   const sharedTailOverrunCount = profileDraft?.sharedTailOverrunCount ?? 2;
   const sharedMaxStepDiffOn = profileDraft?.sharedMaxStepDiffOn ?? false;
   const sharedMaxStepDiffCount = profileDraft?.sharedMaxStepDiffCount ?? 3;
-
-  // Presentation text for sharing: macro name + recipe specs + the
-  // reverse-calculated requirements (no 必要耐久値).
-  const reverseLines =
-    reverse && draft
-      ? reverseTextLines(reverse, {
-          macroName: draft.name,
-          durabilityMax: draft.durabilityMax,
-          requiredProgress: draft.requiredProgress,
-          requiredQuality: draft.requiredQuality,
-          initialQuality: draft.initialQuality,
-        })
-      : [];
 
   // Lodestone diary version of the presentation text, macro commands
   // included (same chunks as the macro text area, split SE reflected).
@@ -2330,6 +2283,8 @@ export function App() {
                 <ShareLinkNote />
               </div>
 
+              <ProductionPlan steps={draft.steps} skills={data.skills} />
+
               {/* Reverse calculation: sharing-oriented ("what stats does
                   this recipe + macro need"), so it sits below the macro
                   text at the very bottom, folded by default. Always
@@ -2443,40 +2398,6 @@ export function App() {
                           {w}
                         </p>
                       ))}
-                      <div className="mt-3">
-                        <div className="mb-1 flex items-center gap-2">
-                          <span className="text-sm font-bold">共有用テキスト</span>
-                          <button
-                            type="button"
-                            className={smallBtnCls}
-                            aria-label="共有用テキストをコピー"
-                            onClick={() =>
-                              void copyPresentationText(
-                                reverseLines,
-                                reverseTextareaRef.current,
-                                setReverseCopyNotice,
-                                "共有用テキストをコピーしました",
-                              )
-                            }
-                          >
-                            コピー
-                          </button>
-                        </div>
-                        <textarea
-                          ref={reverseTextareaRef}
-                          aria-label="必要能力値の共有用テキスト"
-                          onFocus={(e) => e.currentTarget.select()}
-                          className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
-                          rows={reverseLines.length}
-                          readOnly
-                          value={reverseLines.join("\n")}
-                        />
-                        {reverseCopyNotice && (
-                          <p role="status" className="mt-1 text-sm text-[var(--dim)]">
-                            {reverseCopyNotice}
-                          </p>
-                        )}
-                      </div>
                       <div className="mt-3">
                         <div className="mb-1 flex items-center gap-2">
                           <span className="text-sm font-bold">
@@ -2695,6 +2616,10 @@ export function App() {
                 parallelBoostOn={parallelBoostOn}
                 onParallelBoostChange={(on) =>
                   updateProfile({ parallelBoostOn: on })
+                }
+                foodProposalOn={foodProposalOn}
+                onFoodProposalChange={(on) =>
+                  updateProfile({ foodProposalOn: on })
                 }
                 maxSteps={autoMaxSteps}
                 onMaxStepsChange={(count) =>
@@ -2916,8 +2841,30 @@ function StatsSection({
           </Note>
           <details className="mt-2 rounded-md border border-[var(--border)]">
             <summary className="cursor-pointer px-3 py-2 text-sm font-bold">
-              食事・薬品の効果量を編集（パッチ更新時）
+              食事・薬品のアイテム選択・効果量編集
             </summary>
+            <div className="grid gap-4 px-3 pb-2 sm:grid-cols-2">
+              <PresetPicker
+                idPrefix={idPrefix}
+                title="食事"
+                presets={FOOD_PRESETS}
+                effect={profileDraft.food}
+                onPick={(food) => {
+                  onProfileChange({ food });
+                  onFoodOn(true);
+                }}
+              />
+              <PresetPicker
+                idPrefix={idPrefix}
+                title="薬品"
+                presets={MEDICINE_PRESETS}
+                effect={profileDraft.medicine}
+                onPick={(medicine) => {
+                  onProfileChange({ medicine });
+                  onMedicineOn(true);
+                }}
+              />
+            </div>
             <div className="grid gap-4 px-3 pb-2 sm:grid-cols-2">
               <EffectEditor
                 idPrefix={idPrefix}
@@ -2985,6 +2932,106 @@ function NumField({
         }}
       />
     </div>
+  );
+}
+
+function presetToDraft(preset: EffectPreset): EffectDraft {
+  return {
+    name: preset.name,
+    cpPercent: preset.cp?.percent ?? 0,
+    cpCap: preset.cp?.cap ?? 0,
+    craftsmanshipPercent: preset.craftsmanship?.percent ?? 0,
+    craftsmanshipCap: preset.craftsmanship?.cap ?? 0,
+    controlPercent: preset.control?.percent ?? 0,
+    controlCap: preset.control?.cap ?? 0,
+  };
+}
+
+function presetEffectText(preset: EffectPreset): string {
+  const parts: string[] = [];
+  if (preset.cp) parts.push(`CP +${preset.cp.percent}% (上限${preset.cp.cap})`);
+  if (preset.craftsmanship)
+    parts.push(
+      `作業精度 +${preset.craftsmanship.percent}% (上限${preset.craftsmanship.cap})`,
+    );
+  if (preset.control)
+    parts.push(`加工精度 +${preset.control.percent}% (上限${preset.control.cap})`);
+  return parts.join("／");
+}
+
+/** Radio list of HQ presets inside the folded 食事・薬品 area; picking
+ *  one fills the effect editor below and turns the item on. Badges
+ *  mark the raised stats, highlighted at the highest cap (and for
+ *  最新). A hand-edited effect matches no
+ *  preset and shows as カスタム. */
+function PresetPicker({
+  idPrefix,
+  title,
+  presets,
+  effect,
+  onPick,
+}: {
+  idPrefix: string;
+  title: string;
+  presets: EffectPreset[];
+  effect: EffectDraft;
+  onPick: (e: EffectDraft) => void;
+}) {
+  const matched = presets.findIndex((preset) => {
+    const d = presetToDraft(preset);
+    return (
+      effect.name === d.name &&
+      (effect.cpPercent ?? 0) === d.cpPercent &&
+      (effect.cpCap ?? 0) === d.cpCap &&
+      (effect.craftsmanshipPercent ?? 0) === d.craftsmanshipPercent &&
+      (effect.craftsmanshipCap ?? 0) === d.craftsmanshipCap &&
+      (effect.controlPercent ?? 0) === d.controlPercent &&
+      (effect.controlCap ?? 0) === d.controlCap
+    );
+  });
+  return (
+    <fieldset>
+      <legend className="mb-1 text-sm font-bold">{title}のアイテム</legend>
+      <ul className="space-y-1">
+        {presets.map((preset, i) => (
+          <li key={preset.name}>
+            <label className="flex cursor-pointer items-start gap-2 text-sm">
+              <input
+                type="radio"
+                name={`${idPrefix}-${title}-preset`}
+                className="mt-1"
+                checked={matched === i}
+                onChange={() => onPick(presetToDraft(preset))}
+              />
+              <span>
+                <span className="font-bold">{preset.name}</span>
+                {preset.badges.map((badge) => (
+                  <span
+                    key={badge.label}
+                    className={
+                      badge.highlight
+                        ? "ml-1 rounded-full border border-[var(--accent)] bg-[var(--accent)] px-1.5 py-px align-middle text-[10px] font-bold text-[var(--on-accent)]"
+                        : "ml-1 rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-1.5 py-px align-middle text-[10px] text-[var(--dim)]"
+                    }
+                  >
+                    {badge.label}
+                  </span>
+                ))}
+                <span className="num block text-xs text-[var(--dim)]">
+                  （{presetEffectText(preset)}）
+                </span>
+              </span>
+            </label>
+          </li>
+        ))}
+        {matched === -1 && (
+          <li className="flex items-start gap-2 text-sm text-[var(--dim)]">
+            <input type="radio" className="mt-1" checked readOnly />
+            <span>カスタム（下の効果量で手動設定中）</span>
+          </li>
+        )}
+      </ul>
+    </fieldset>
   );
 }
 

@@ -961,3 +961,166 @@ export function reverseRequirements(
 
   return { cpRequired, craftsmanship, control, warnings };
 }
+
+export interface ReverseRecipeInput {
+  name: string;
+  difficulty: DifficultyDef | undefined;
+  durabilityMax: number | null;
+  requiredProgress: number | null;
+  requiredQuality: number | null;
+  initialQuality: number | null;
+}
+
+export interface ReverseMultiResult {
+  cpRequired: number;
+  craftsmanship: {
+    min: number;
+    max: number | null;
+    exactMax: number | null;
+    minRecipe: string;
+    maxRecipe: string | null;
+    exactMaxRecipe: string | null;
+    /** Wasted lines per recipe at current craftsmanship. */
+    wasted: { name: string; steps: number }[];
+  } | null;
+  control: {
+    min: number;
+    minRecipe: string;
+    /** Largest initial quality needed at the aggregate control min. */
+    initialQualityNeeded: number;
+    initialQualityRecipe: string;
+  } | null;
+  perRecipe: {
+    name: string;
+    reverse: ReverseResult;
+    requiredDurability: number | null;
+    durabilityMax: number | null;
+  }[];
+  warnings: string[];
+}
+
+/** Reverse calculation for one macro shared by several recipes: the
+ *  stat range that completes every recipe. Craftsmanship range is
+ *  the intersection of each recipe's range (the lower bound comes
+ *  from the hardest progress requirement, the upper bound from the
+ *  recipe that would complete during its quality phase first);
+ *  control minimum is the maximum of each recipe's minimum. */
+export function reverseRequirementsMulti(
+  params: Omit<MacroParams, "durabilityMax" | "requiredProgress" | "requiredQuality">,
+  recipes: ReverseRecipeInput[],
+  skills: SkillDef[],
+  stepNames: string[],
+): ReverseMultiResult {
+  const perRecipe = recipes.map((r) => {
+    const p: MacroParams = {
+      ...params,
+      durabilityMax: r.durabilityMax,
+      requiredProgress: r.requiredProgress,
+      requiredQuality: r.requiredQuality,
+    };
+    return {
+      name: r.name,
+      reverse: reverseRequirements(p, r.difficulty, skills, stepNames, {
+        initialQuality: r.initialQuality,
+      }),
+      requiredDurability: simulate(p, r.difficulty, skills, stepNames)
+        .requiredDurability,
+      durabilityMax: r.durabilityMax,
+    };
+  });
+  const warnings: string[] = [];
+  for (const pr of perRecipe) {
+    for (const w of pr.reverse.warnings) {
+      warnings.push(recipes.length > 1 ? `${pr.name}：${w}` : w);
+    }
+  }
+  const cpRequired = Math.max(
+    0,
+    ...perRecipe.map((pr) => pr.reverse.cpRequired),
+  );
+
+  let craftsmanship: ReverseMultiResult["craftsmanship"] = null;
+  const crafts = perRecipe.flatMap((pr) =>
+    pr.reverse.craftsmanship
+      ? [{ name: pr.name, c: pr.reverse.craftsmanship }]
+      : [],
+  );
+  if (crafts.length > 0) {
+    const minEntry = crafts.reduce((a, b) => (b.c.min > a.c.min ? b : a));
+    const bounded = crafts.filter((e) => e.c.max !== null);
+    const maxEntry =
+      bounded.length > 0
+        ? bounded.reduce((a, b) => ((b.c.max ?? 0) < (a.c.max ?? 0) ? b : a))
+        : null;
+    const exactBounded = crafts.filter((e) => e.c.exactMax !== null);
+    const exactEntry =
+      exactBounded.length > 0
+        ? exactBounded.reduce((a, b) =>
+            (b.c.exactMax ?? 0) < (a.c.exactMax ?? 0) ? b : a,
+          )
+        : null;
+    const max = maxEntry?.c.max ?? null;
+    if (max !== null && minEntry.c.min > max) {
+      warnings.push(
+        `作業精度の下限（${minEntry.name}で${minEntry.c.min}）が上限（${maxEntry?.name}で${max}）を超えています。全レシピを完成させられる作業精度の範囲がありません`,
+      );
+    }
+    craftsmanship = {
+      min: minEntry.c.min,
+      max,
+      exactMax: exactEntry?.c.exactMax ?? null,
+      minRecipe: minEntry.name,
+      maxRecipe: maxEntry?.name ?? null,
+      exactMaxRecipe: exactEntry?.name ?? null,
+      wasted: crafts.flatMap((e) =>
+        e.c.currentWastedSteps !== null && e.c.currentWastedSteps > 0
+          ? [{ name: e.name, steps: e.c.currentWastedSteps }]
+          : [],
+      ),
+    };
+  }
+
+  let control: ReverseMultiResult["control"] = null;
+  const controls = perRecipe.flatMap((pr, i) =>
+    pr.reverse.control
+      ? [{ name: pr.name, c: pr.reverse.control, recipe: recipes[i] }]
+      : [],
+  );
+  if (controls.length > 0) {
+    const minEntry = controls.reduce((a, b) => (b.c.min > a.c.min ? b : a));
+    // Initial quality needed when control is exactly the aggregate
+    // minimum (recipes easier than the bottleneck need less).
+    let needed = 0;
+    let neededRecipe = minEntry.name;
+    for (const e of controls) {
+      const r = e.recipe;
+      if (!r || r.requiredQuality === null) continue;
+      const gain = simulate(
+        {
+          ...params,
+          control: minEntry.c.min,
+          durabilityMax: r.durabilityMax,
+          requiredProgress: r.requiredProgress,
+          requiredQuality: r.requiredQuality,
+        },
+        r.difficulty,
+        skills,
+        stepNames,
+        { skipRequiredDurability: true },
+      ).totalQuality;
+      const n = Math.max(0, r.requiredQuality - gain);
+      if (n > needed) {
+        needed = n;
+        neededRecipe = e.name;
+      }
+    }
+    control = {
+      min: minEntry.c.min,
+      minRecipe: minEntry.name,
+      initialQualityNeeded: needed,
+      initialQualityRecipe: neededRecipe,
+    };
+  }
+
+  return { cpRequired, craftsmanship, control, perRecipe, warnings };
+}

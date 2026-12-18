@@ -22,12 +22,23 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, AUTO_DRAFT_KEY, type ApiResponse } from "./api";
 import { FIELDS } from "./fields";
-import { simulate, type DifficultyDef, type SkillDef } from "./calc";
-import { MacroTextSection, formatSeconds } from "./MacroText";
+import {
+  reverseRequirementsMulti,
+  simulate,
+  type DifficultyDef,
+  type SkillDef,
+} from "./calc";
+import {
+  buildMacroChunks,
+  MacroTextSection,
+  ProductionPlan,
+  formatSeconds,
+} from "./MacroText";
 import { ShareLinkButton, ShareLinkNote } from "./ShareLink";
 import type { ShareSnapshot } from "./share";
 import { GuideOverlay, type GuideStep } from "./Guide";
 import { Note } from "./Note";
+import { FOOD_PRESETS, MEDICINE_PRESETS } from "./presets";
 import {
   MAX_NOISE_RESTART_COUNT,
   midGroupingSizeCap,
@@ -215,6 +226,17 @@ export interface LoadToManualPayload {
  *  medicine come from shareBase, captured when the result is shown). */
 export interface CopyAreaPayload extends LoadToManualPayload {
   label: string;
+  /** Every recipe this macro covers (one for single/individual, the
+   *  whole group for a shared macro); drives the 必要能力値（逆算）
+   *  below the copy-paste area. */
+  recipes?: {
+    name: string;
+    recipeLevel: string;
+    durabilityMax: number | null;
+    requiredProgress: number | null;
+    requiredQuality: number | null;
+    initialQuality: number | null;
+  }[];
 }
 
 export interface AutoBuildProps {
@@ -293,6 +315,12 @@ export interface AutoBuildProps {
    *  of ノイズ再スタート. The actual count is spec-dependent. */
   parallelBoostOn: boolean;
   onParallelBoostChange: (on: boolean) => void;
+  /** 失敗時の食事・薬品提案 (saved preference, default off): keep
+   *  near-miss candidate sequences during search (including a
+   *  CP-headroom side beam) so a failure can propose food/medicine
+   *  combinations instantly. Off = no side beam, no proposal. */
+  foodProposalOn: boolean;
+  onFoodProposalChange: (on: boolean) => void;
   /** Search preferences saved independently of recipe sets. */
   maxSteps: number;
   onMaxStepsChange: (count: number) => void;
@@ -341,6 +369,7 @@ interface SingleSnapshot {
   requiredProgress: number;
   requiredQuality: number;
   initialQuality: number;
+  maxSteps: number;
 }
 
 /** Conditions of the last シードランダム search, captured so a retry
@@ -421,6 +450,8 @@ export function AutoBuild({
   onNoiseRestartCountChange,
   parallelBoostOn,
   onParallelBoostChange,
+  foodProposalOn,
+  onFoodProposalChange,
   maxSteps: savedMaxSteps,
   onMaxStepsChange,
   tailOverrunOn,
@@ -655,6 +686,7 @@ export function AutoBuild({
       : noiseRestartCountFixed,
   );
   const effectiveParallelBoostOn = guideActive ? false : parallelBoostOn;
+  const effectiveFoodProposalOn = guideActive ? false : foodProposalOn;
   const maxSteps = guideActive ? 30 : savedMaxSteps;
   const parallelWorkerCapWithoutBoost = intendedWorkerCount();
   const parallelWorkerCapWithBoost = intendedWorkerCount(BOOSTED_WORKER_CAP);
@@ -1172,6 +1204,11 @@ export function AutoBuild({
     setProgressInfo(null);
     setSearching(true);
     setSearchingRowKey(targetRowKey ?? null);
+    if (singleTarget) {
+      document
+        .getElementById("auto-build-settings")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
     cancelRef.current = false;
     // Set only when the search runs to the end (not cancelled, no
     // error): that is what unblocks the guide's 自動構築 step.
@@ -1258,6 +1295,7 @@ export function AutoBuild({
             requiredProgress: Math.trunc(row.requiredProgress ?? 0),
             requiredQuality: Math.trunc(row.requiredQuality ?? 0),
             initialQuality: Math.max(0, Math.trunc(row.initialQuality ?? 0)),
+            maxSteps: maxStepsValue,
           };
           const params = {
             cp: stats.cp,
@@ -1307,6 +1345,12 @@ export function AutoBuild({
               maxSteps: maxStepsValue,
               initialQuality: snapshot.initialQuality,
               deepSearch: effectiveDeepSearchOn,
+              candidateCpHeadroom: effectiveFoodProposalOn
+                ? Math.max(
+                    0,
+                    Math.min(127, (baseStats.cp ?? 0) + 127 - stats.cp),
+                  )
+                : 0,
               aggressiveSearch: effectiveAggressiveEvalOn,
               noiseRestart: effectiveNoiseRestart,
               noiseRestartCount: effectiveNoiseRestartCount,
@@ -1440,6 +1484,12 @@ export function AutoBuild({
             tailOverrunAllowed: tailOverrunValue,
             maxStepDiff: maxStepDiffValue,
             deepSearch: effectiveDeepSearchOn,
+            candidateCpHeadroom: effectiveFoodProposalOn
+              ? Math.max(
+                  0,
+                  Math.min(127, (baseStats.cp ?? 0) + 127 - stats.cp),
+                )
+              : 0,
             aggressiveSearch: effectiveAggressiveEvalOn,
             noiseRestart: effectiveNoiseRestart,
             noiseRestartCount: effectiveNoiseRestartCount,
@@ -1789,24 +1839,11 @@ export function AutoBuild({
         <>
           <p>製作時に使う食事・薬品のオン／オフです。</p>
           <p className="mt-1">
-            自動構築は実効ステータス（食事・薬品込み）で行います。効果量（％・上限）は下の「食事・薬品の効果量を編集」から変更できます。
+            自動構築は実効ステータス（食事・薬品込み）で行います。アイテム選択・効果量（％・上限）は下の「食事・薬品のアイテム選択・効果量編集」から変更できます。
           </p>
           <p className="mt-1">
             ガイド中はお試しレシピが成立するよう両方オンにしています（ガイド終了後は元の設定に戻ります）。
           </p>
-        </>
-      ),
-    },
-    {
-      target: '[data-guide="mode"]',
-      title: "自動構築モード",
-      body: (
-        <>
-          <p>基本は「個別マクロ」（レシピごとに別々のマクロを探す）です。</p>
-          <p className="mt-1">
-            「共用マクロ」は登録した複数レシピを1つのマクロで完成させる上級者向けのモードです。
-          </p>
-          <p className="mt-1">ガイド中は個別マクロになっています。</p>
         </>
       ),
     },
@@ -1839,6 +1876,19 @@ export function AutoBuild({
       ),
     },
     {
+      target: '[data-guide="mode"]',
+      title: "自動構築モード",
+      body: (
+        <>
+          <p>基本は「個別マクロ」（レシピごとに別々のマクロを探す）です。</p>
+          <p className="mt-1">
+            「共用マクロ」は登録した複数レシピを1つのマクロで完成させる上級者向けのモードです。
+          </p>
+          <p className="mt-1">ガイド中は個別マクロになっています。</p>
+        </>
+      ),
+    },
+    {
       target: '[data-guide="objective"]',
       title: "目的と最大手数",
       body: (
@@ -1858,7 +1908,7 @@ export function AutoBuild({
         <>
           <p>探索の精度と時間のバランスを調整する設定です。</p>
           <p className="mt-1">
-            「深掘りモード」は途中で残す候補を大幅に増やして短い手順を見つけやすくする設定で、時間はおおむね10倍前後かかります。「積極評価」は手数を減らすことを優先した評価でも探索し、短い方を採用する設定です。どちらも既定はオン（結果優先）です。遅い場合はまず深掘りモードを切り、それでも遅ければ積極評価も切ってください。「ノイズ再スタート」は追加の探索で、既定はオフです。「並列実行数引き上げ（高速化）」は超ハイスペック向けで、マクロの品質を変えずに探索を速くする設定で、CPUとメモリを多く使うため既定はオフです（実際に増えるかどうかはCPUのスレッド数次第です）。
+            「深掘りモード」は途中で残す候補を大幅に増やして短い手順を見つけやすくする設定で、時間はおおむね10倍前後かかります。「積極評価」は手数を減らすことを優先した評価でも探索し、短い方を採用する設定です。どちらも既定はオン（結果優先）です。遅い場合はまず深掘りモードを切り、それでも遅ければ積極評価も切ってください。「ノイズ再スタート」は追加の探索で、既定はオフです。「並列実行数引き上げ（高速化）」は超ハイスペック向けで、マクロの品質を変えずに探索を速くする設定で、CPUとメモリを多く使うため既定はオフです（実際に増えるかどうかはCPUのスレッド数次第です）。「失敗時の食事・薬品提案」は、構築できなかった場合に食事・薬品を変えると通る組み合わせを提案する設定で、探索が少し重くなるため既定はオフです。
           </p>
           <p className="mt-1">
             ガイド中はお試しのため最軽量設定になっていて、ガイドを終えると元の設定に戻ります。
@@ -1918,6 +1968,7 @@ export function AutoBuild({
           effectiveNoiseRestart === "fixed" ? "シード固定" : "シードランダム"
         }）`,
     `並列実行数引き上げ${effectiveParallelBoostOn ? "オン" : "オフ"}`,
+    `失敗時の食事・薬品提案${effectiveFoodProposalOn ? "オン" : "オフ"}`,
   ].join("／");
 
   // The same save buttons appear above the ステータス section
@@ -2196,52 +2247,6 @@ export function AutoBuild({
             探索は候補を絞り込みながら進めるため、最適な手順が必ず見つかる保証はなく、手順が見つからなくても存在しないことの証明にはなりません。条件によっては数十秒〜数分かかることがあります（途中で中止できます）。遅い場合は「探索の強さ」で深掘りモード・積極評価を切り、ノイズ再スタートを使わないでください。
           </p>
         </Note>
-        <div data-guide="mode" className="mb-3 flex flex-wrap items-center gap-2">
-          <span id="auto-mode-label" className="text-sm font-bold">
-            自動構築モード
-          </span>
-          <div
-            role="group"
-            aria-labelledby="auto-mode-label"
-            className="flex overflow-hidden rounded-md border border-[var(--border)]"
-          >
-            {(
-              [
-                ["individual", "個別マクロ"],
-                ["shared", "共用マクロ"],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={mode === value}
-                disabled={searching}
-                className={`px-4 py-1.5 text-sm disabled:opacity-50 ${
-                  mode === value
-                    ? "bg-[var(--accent)] font-bold text-[var(--on-accent)]"
-                    : "bg-[var(--surface-alt)] text-[var(--text)]"
-                }`}
-                onClick={() => {
-                  if (mode === value) return;
-                  setMode(value);
-                  setIndividualResults(null);
-                  setSharedResult(null);
-                  setNoiseRetryContext(null);
-                  setNoiseAttempts(0);
-                  setError("");
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <span className="text-xs text-[var(--dim)]">
-            {mode === "shared"
-              ? "複数レシピ向け（上級者向け）：全レシピを1つのマクロで完成"
-              : "レシピごとに別々のマクロを自動構築"}
-          </span>
-        </div>
-
         <ol className="mt-3 space-y-2">
           {rows.map((row, i) => (
             <li
@@ -2464,10 +2469,57 @@ export function AutoBuild({
       </section>
 
       <section
+        id="auto-build-settings"
         aria-label="構築設定"
         className="mt-4 rounded-lg border border-[var(--border)] p-3"
       >
         <h2 className="mb-1 text-base font-bold">構築設定</h2>
+        <div data-guide="mode" className="mb-3 flex flex-wrap items-center gap-2">
+          <span id="auto-mode-label" className="text-sm font-bold">
+            自動構築モード
+          </span>
+          <div
+            role="group"
+            aria-labelledby="auto-mode-label"
+            className="flex overflow-hidden rounded-md border border-[var(--border)]"
+          >
+            {(
+              [
+                ["individual", "個別マクロ"],
+                ["shared", "共用マクロ"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={mode === value}
+                disabled={searching}
+                className={`px-4 py-1.5 text-sm disabled:opacity-50 ${
+                  mode === value
+                    ? "bg-[var(--accent)] font-bold text-[var(--on-accent)]"
+                    : "bg-[var(--surface-alt)] text-[var(--text)]"
+                }`}
+                onClick={() => {
+                  if (mode === value) return;
+                  setMode(value);
+                  setIndividualResults(null);
+                  setSharedResult(null);
+                  setNoiseRetryContext(null);
+                  setNoiseAttempts(0);
+                  setError("");
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className="text-xs text-[var(--dim)]">
+            {mode === "shared"
+              ? "複数レシピ向け（上級者向け）：全レシピを1つのマクロで完成"
+              : "レシピごとに別々のマクロを自動構築"}
+          </span>
+        </div>
+
         <div data-guide="objective">
           <h3 className="text-sm font-bold">目的と手数の設定</h3>
           <div className="mt-2 flex flex-wrap items-end gap-3">
@@ -2669,7 +2721,7 @@ export function AutoBuild({
               </span>
             </summary>
             <p className="mt-1 text-xs text-[var(--dim)]">
-              深掘りモードと積極評価は既定でオン、ノイズ再スタートと並列実行数引き上げは既定でオフです。遅い場合は、まず時間のかかる深掘りモードを切り、それでも遅ければ積極評価も切ってください。設定は保存されます。{guideActive && "（ガイド中はお試しのため最軽量設定です。ガイドを終えると元の設定に戻ります）"}
+              深掘りモードと積極評価は既定でオン、ノイズ再スタート・並列実行数引き上げ・失敗時の食事・薬品提案は既定でオフです。遅い場合は、まず時間のかかる深掘りモードを切り、それでも遅ければ積極評価も切ってください。設定は保存されます。{guideActive && "（ガイド中はお試しのため最軽量設定です。ガイドを終えると元の設定に戻ります）"}
             </p>
           <div className="mt-2 flex items-start gap-2">
             <input
@@ -2815,6 +2867,24 @@ export function AutoBuild({
               <Note label="並列実行数引き上げの仕様・注意">
                 並列に実行しても、採用される結果は1つずつ順に実行した場合と同じになるよう調整しているため、この設定で結果自体は変わりません（ノイズ再スタートの「シードランダム」では、シードが実行ごとに変わるため結果が変わることがあります）。代わりにCPUの使用率とメモリ使用量が増えます。特に深掘りモードの探索が複数同時に走るとメモリを多く使うため、他のアプリが遅くなったり、スマホでは発熱や電池消費が増えたりすることがあります。既定はオフです。CPUやメモリに余裕がある場合にオンにしてください。並列実行が使えない環境では、オンでも自動的に1つずつ順に実行します。オフにすると上限は最大6件に戻り、メモリ予算も通常の大きさに戻ります。なお、深掘りモードや共用マクロなどメモリを多く使う重い探索は、メモリ不足でタブが落ちるのを防ぐため、同時実行数が自動で絞られます（順番待ちの間は進捗表示にその旨が出ます）。絞られても実行する探索や採用結果は変わらず、開始のタイミングだけが遅れます。オンにすると同時実行数の上限だけでなく、この自動調整のメモリ予算も引き上げられるため、重い探索をより多く同時に実行できます（メモリの少ない端末では予算は小さめに調整されます）。また、重い探索を終えたスレッドは終了・再生成してメモリを返すため、長時間の探索でもメモリ使用量が増え続けにくくなっています。
               </Note>
+            </div>
+          </div>
+          <div className="mt-3 flex items-start gap-2">
+            <input
+              id="auto-food-proposal"
+              type="checkbox"
+              className="mt-1"
+              checked={effectiveFoodProposalOn}
+              disabled={searching || guideActive}
+              onChange={(e) => onFoodProposalChange(e.target.checked)}
+            />
+            <div className="text-sm">
+              <label htmlFor="auto-food-proposal" className="font-bold">
+                失敗時の食事・薬品提案
+              </label>
+              <span className="mt-0.5 block text-xs text-[var(--dim)]">
+                構築できなかった場合に、食事・薬品を変えると通る組み合わせを提案します。探索中に惜しい手順の候補を保持するため、探索が少し重くなります。既定はオフです。
+              </span>
             </div>
           </div>
           </details>
@@ -3089,8 +3159,13 @@ export function AutoBuild({
                   result={entry.result}
                   snapshot={entry.snapshot}
                   cpLimit={stats.cp}
+                  stats={stats}
                   cosmic={cosmic}
                   allowMeister={allowMeister}
+                  baseStats={baseStats}
+                  foodProposalOn={effectiveFoodProposalOn}
+                  skills={skills}
+                  difficulties={difficulties}
                   onShowInCopyArea={(steps) => {
                     const label = singleResultLabel(
                       entry.snapshot,
@@ -3099,6 +3174,18 @@ export function AutoBuild({
                     showInCopyArea({
                       label,
                       name: entry.snapshot.name || label,
+                      recipes: [
+                        {
+                          name: entry.snapshot.name || label,
+                          recipeLevel: entry.snapshot.recipeLevel,
+                          durabilityMax: entry.snapshot.durabilityMax,
+                          requiredProgress:
+                            entry.snapshot.requiredProgress,
+                          requiredQuality: entry.snapshot.requiredQuality,
+                          initialQuality:
+                            entry.snapshot.initialQuality || null,
+                        },
+                      ],
                       steps,
                       cosmicSteadyHandAllowed: cosmic,
                       recipe: {
@@ -3243,6 +3330,10 @@ export function AutoBuild({
                 individualSteps={sharedResult.individualSteps}
                 setName={setName.trim()}
                 cpLimit={stats.cp}
+                stats={stats}
+                baseStats={baseStats}
+                foodProposalOn={effectiveFoodProposalOn}
+                skills={skills}
                 cosmic={cosmic}
                 onShowInCopyArea={(payload) => showInCopyArea(payload)}
                 onLoadToManual={onLoadToManual}
@@ -3285,6 +3376,20 @@ export function AutoBuild({
           />
           <ShareLinkNote />
         </div>
+      )}
+      {copyArea && (
+        <ProductionPlan steps={copyArea.steps} skills={skills} />
+      )}
+      {copyArea && (
+        <CopyAreaReverse
+          copyArea={copyArea}
+          difficulties={difficulties}
+          skills={skills}
+          stats={stats}
+          baseStats={baseStats}
+          cosmic={cosmic}
+          splitSeOn={splitSeOn}
+        />
       )}
 
       {guideStep !== null && (
@@ -3329,14 +3434,515 @@ function groupLabel(
     : `共用マクロ（${names.join("＋")}）`;
 }
 
+
+/** 必要能力値（逆算） for the macro in the copy-paste area, in the
+ *  same format as the manual tab. For a shared macro the range is
+ *  the intersection over every covered recipe: the craftsmanship
+ *  lower bound comes from the hardest progress requirement, the
+ *  upper bound from the recipe that would complete during its
+ *  quality phase first. */
+
+/** 食事・薬品の組み合わせ検査 (opt-in): checks the current HQ
+ *  presets against the reverse-calculated requirements, so changing
+ *  food/medicine can be tried before gear or materia. Presets as of
+ *  2026-12-18: food アリペブレHQ (CP+26% cap100 / 加工精度+5%
+ *  cap115) and セビーチェHQ (CP+26% cap96 / 作業精度+5% cap150);
+ *  medicine 魔匠の薬液HQ (CP+7% cap27), 名匠の薬液HQ (作業精度+3%
+ *  cap63), 巨匠の薬液HQ (加工精度+3% cap63). No current
+ *  作業精度+加工精度 food exists. Bonuses are percent of base,
+ *  floored and capped, food and medicine summed. */
+/** Minimal HQ food/medicine combinations (from base stats) whose
+ *  effective stats meet the reverse-calculated requirements:
+ *  dropping the food or the medicine must make it fail. Cheapest
+ *  first (none, medicine only, food only, both). */
+function minimalCombos(
+  base: { cp: number; craftsmanship: number; control: number },
+  cpRequired: number,
+  craftsmanshipMin: number | null,
+  craftsmanshipMax: number | null,
+  controlMin: number | null,
+) {
+  const bonus = (
+    value: number,
+    effect: { percent: number; cap: number } | null,
+  ) =>
+    effect ? Math.min(effect.cap, Math.floor((value * effect.percent) / 100)) : 0;
+  const none = {
+    name: "なし",
+    cp: null,
+    craftsmanship: null,
+    control: null,
+    badges: [],
+  };
+  const all = [none, ...FOOD_PRESETS].flatMap((food, fi) =>
+    [none, ...MEDICINE_PRESETS].map((medicine, mi) => {
+      const effective = {
+        cp: base.cp + bonus(base.cp, food.cp) + bonus(base.cp, medicine.cp),
+        craftsmanship:
+          base.craftsmanship +
+          bonus(base.craftsmanship, food.craftsmanship) +
+          bonus(base.craftsmanship, medicine.craftsmanship),
+        control:
+          base.control +
+          bonus(base.control, food.control) +
+          bonus(base.control, medicine.control),
+      };
+      const ok =
+        effective.cp >= cpRequired &&
+        (craftsmanshipMin === null ||
+          (effective.craftsmanship >= craftsmanshipMin &&
+            (craftsmanshipMax === null ||
+              effective.craftsmanship <= craftsmanshipMax))) &&
+        (controlMin === null || effective.control >= controlMin);
+      const cost = (fi > 0 ? 2 : 0) + (mi > 0 ? 1 : 0);
+      return { fi, mi, food: food.name, medicine: medicine.name, effective, ok, cost };
+    }),
+  );
+  const okAt = (fi: number, mi: number) =>
+    all.find((c) => c.fi === fi && c.mi === mi)?.ok ?? false;
+  return all
+    .filter(
+      (c) =>
+        c.ok &&
+        (c.fi === 0 || !okAt(0, c.mi)) &&
+        (c.mi === 0 || !okAt(c.fi, 0)),
+    )
+    .sort((a, b) => a.cost - b.cost);
+}
+
+function FoodMedicineCombos({
+  baseStats,
+  cpRequired,
+  craftsmanshipMin,
+  craftsmanshipMax,
+  controlMin,
+}: {
+  baseStats: {
+    cp: number | null;
+    craftsmanship: number | null;
+    control: number | null;
+  };
+  cpRequired: number;
+  craftsmanshipMin: number | null;
+  craftsmanshipMax: number | null;
+  controlMin: number | null;
+}) {
+  const [on, setOn] = useState(false);
+  const base = {
+    cp: baseStats.cp ?? 0,
+    craftsmanship: baseStats.craftsmanship ?? 0,
+    control: baseStats.control ?? 0,
+  };
+  const combos = minimalCombos(
+    base,
+    cpRequired,
+    craftsmanshipMin,
+    craftsmanshipMax,
+    controlMin,
+  );
+  return (
+    <div className="mt-3 border-t border-[var(--border)] pt-2">
+      <label className="flex items-center gap-1 text-sm font-bold">
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(e) => setOn(e.target.checked)}
+        />
+        食事・薬品の組み合わせで通るか調べる
+      </label>
+      {on &&
+        (base.cp === 0 && base.craftsmanship === 0 && base.control === 0 ? (
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            素のステータスが未入力のため調べられません。
+          </p>
+        ) : combos.length === 0 ? (
+          <p className="mt-1 text-sm">
+            現在のプリセット（食事4種・薬品3種、HQ）のどの組み合わせでも必要能力値に届きません。
+          </p>
+        ) : (
+          <>
+          <p className="mt-1 text-xs text-[var(--dim)]">
+            通る最小限の組み合わせ（食事・薬品を外すと通らなくなるもの）
+          </p>
+          <ul className="num mt-1 space-y-0.5 text-sm">
+            {combos.map((c) => (
+              <li key={`${c.food}/${c.medicine}`}>
+                食事 {c.food}／薬品 {c.medicine}
+                <span className="ml-2 text-[var(--dim)]">
+                  実効 CP{c.effective.cp}／作業精度{c.effective.craftsmanship}
+                  ／加工精度{c.effective.control}
+                </span>
+              </li>
+            ))}
+          </ul>
+          </>
+        ))}
+    </div>
+  );
+}
+
+function CopyAreaReverse({
+  copyArea,
+  difficulties,
+  skills,
+  stats,
+  baseStats,
+  cosmic,
+  splitSeOn,
+}: {
+  copyArea: CopyAreaPayload;
+  difficulties: (DifficultyDef & { id: number })[];
+  skills: SkillDef[];
+  stats: { cp: number; craftsmanship: number; control: number };
+  baseStats: {
+    cp: number | null;
+    craftsmanship: number | null;
+    control: number | null;
+  };
+  cosmic: boolean;
+  splitSeOn: boolean;
+}) {
+  const [copyNotice, setCopyNotice] = useState("");
+  const recipes = copyArea.recipes ?? [
+    {
+      name: copyArea.name,
+      recipeLevel: copyArea.recipe.recipeLevel,
+      durabilityMax: copyArea.recipe.durabilityMax,
+      requiredProgress: copyArea.recipe.requiredProgress,
+      requiredQuality: copyArea.recipe.requiredQuality,
+      initialQuality: copyArea.recipe.initialQuality,
+    },
+  ];
+  const reverse = reverseRequirementsMulti(
+    { ...stats, cosmicSteadyHandAllowed: cosmic },
+    recipes.map((r) => ({
+      name: r.name,
+      difficulty: difficulties.find((d) => d.label === r.recipeLevel),
+      durabilityMax: r.durabilityMax,
+      requiredProgress: r.requiredProgress,
+      requiredQuality: r.requiredQuality,
+      initialQuality: r.initialQuality,
+    })),
+    skills,
+    copyArea.steps,
+  );
+  const multi = recipes.length > 1;
+  const craft = reverse.craftsmanship;
+  const craftImpossible =
+    craft !== null && craft.max !== null && craft.max < craft.min;
+  const craftRange = craft
+    ? `${craft.min}${craft.max !== null && !craftImpossible ? `～${craft.max}` : ""}`
+    : "";
+  const specLine = (r: (typeof recipes)[number]) =>
+    `${r.name} 初期耐久 ${r.durabilityMax ?? "未入力"}／必要工数 ${r.requiredProgress ?? "未入力"}／最大品質 ${r.requiredQuality ?? "未入力"}／初期品質 ${r.initialQuality ?? 0}`;
+  const lodestoneLines = [
+    `[size=18][b]${copyArea.name.trim() || "無題マクロ"}[/b][/size]`,
+    "",
+    "[b]必要能力値[/b]",
+    `[color=#9900FF]CP：[b]${reverse.cpRequired}[/b][/color]`,
+    ...(craft
+      ? [`[color=#009900]作業精度：[b]${craftRange}[/b][/color]`]
+      : []),
+    ...(reverse.control
+      ? [
+          `[color=#0066FF]加工精度：[b]${reverse.control.min}[/b][/color]`,
+          "",
+          "[b]必要初期品質[/b]",
+          `[color=#FF00FF][b]${reverse.control.initialQualityNeeded}[/b][/color]`,
+        ]
+      : []),
+    "",
+    "[b]マクロコマンド[/b]",
+    `[hb]${buildMacroChunks(copyArea.steps, skills, splitSeOn)
+      .map((chunk) => chunk.join("\n"))
+      .join("\n\n")}[/hb]`,
+  ];
+  const copyText = async (lines: string[], label: string) => {
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopyNotice(`${label}をコピーしました`);
+    } catch {
+      setCopyNotice("コピーできませんでした。テキストを選択してコピーしてください");
+    }
+  };
+  return (
+    <section
+      aria-label="必要能力値（逆算）"
+      className="mt-4 rounded-lg border border-[var(--border)] p-3"
+    >
+      <details>
+        <summary className="cursor-pointer text-base font-bold">
+          必要能力値（逆算）
+        </summary>
+        <dl className="num mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+          <dt className="text-[var(--dim)]">CP</dt>
+          <dd>
+            <strong>{reverse.cpRequired}</strong>
+            {stats.cp > 0 && (stats.cp >= reverse.cpRequired ? (
+              <span className="ml-2 text-[var(--good)]">
+                現在のCP（実効）{stats.cp} で足ります
+              </span>
+            ) : (
+              <span className="ml-2 font-bold text-[var(--bad)]">
+                現在のCP（実効）{stats.cp} では不足
+              </span>
+            ))}
+          </dd>
+          <dt className="text-[var(--dim)]">作業精度</dt>
+          <dd>
+            {craft ? (
+              <>
+                <strong>{craftRange}</strong>
+                {!multi && craft.max !== null && !craftImpossible && (
+                  <>
+                    <br />
+                    <span className="text-[var(--dim)]">
+                      （{craft.max + 1}以上は品質作業の途中で完成）
+                    </span>
+                  </>
+                )}
+                {stats.craftsmanship > 0 && (stats.craftsmanship < craft.min ? (
+                  <span className="ml-2 font-bold text-[var(--bad)]">
+                    現在（実効）{stats.craftsmanship} は下限未満
+                  </span>
+                ) : craft.max !== null && stats.craftsmanship > craft.max ? (
+                  <span className="ml-2 font-bold text-[var(--bad)]">
+                    現在（実効）{stats.craftsmanship}{" "}
+                    は上限超過（品質作業の途中で完成）
+                  </span>
+                ) : craft.wasted.length > 0 ? (
+                  <span className="ml-2 font-bold text-[var(--warn)]">
+                    現在（実効）{stats.craftsmanship} は末尾はみ出しで完成（
+                    {craft.wasted
+                      .map((w) => `${w.name} 空振り${w.steps}回`)
+                      .join("／")}
+                    ）
+                  </span>
+                ) : (
+                  <span className="ml-2 text-[var(--good)]">
+                    現在（実効）{stats.craftsmanship} は範囲内
+                  </span>
+                ))}
+              </>
+            ) : (
+              <span className="text-[var(--dim)]">逆算できませんでした</span>
+            )}
+          </dd>
+          <dt className="text-[var(--dim)]">加工精度</dt>
+          <dd>
+            {reverse.control ? (
+              <>
+                <strong>{reverse.control.min}</strong>
+                {stats.control > 0 && (stats.control >= reverse.control.min ? (
+                  <span className="ml-2 text-[var(--good)]">
+                    現在（実効）{stats.control} で足ります
+                  </span>
+                ) : (
+                  <span className="ml-2 font-bold text-[var(--warn)]">
+                    現在（実効）{stats.control} では不足
+                  </span>
+                ))}
+              </>
+            ) : (
+              <span className="text-[var(--dim)]">逆算できませんでした</span>
+            )}
+          </dd>
+          {reverse.control && (
+            <>
+              <dt className="text-[var(--dim)]">必要初期品質</dt>
+              <dd>
+                <strong>{reverse.control.initialQualityNeeded}</strong>
+              </dd>
+            </>
+          )}
+          <dt className="text-[var(--dim)]">必要耐久値</dt>
+          <dd>
+            {reverse.perRecipe
+              .map(
+                (pr) =>
+                  `${multi ? `${pr.name} ` : ""}${pr.requiredDurability ?? "—"}${pr.durabilityMax !== null ? `／最大${pr.durabilityMax}` : ""}`,
+              )
+              .join("、")}
+          </dd>
+        </dl>
+        {reverse.warnings.map((w) => (
+          <p
+            key={w}
+            className="mt-2 rounded-md bg-[var(--warn-bg)] px-3 py-1 text-sm font-bold text-[var(--warn)]"
+          >
+            {w}
+          </p>
+        ))}
+        <FoodMedicineCombos
+          baseStats={baseStats}
+          cpRequired={reverse.cpRequired}
+          craftsmanshipMin={craft?.min ?? null}
+          craftsmanshipMax={craft?.max ?? null}
+          controlMin={reverse.control?.min ?? null}
+        />
+        {(
+          [
+            ["Lodestone日記用テキスト", lodestoneLines],
+          ] as const
+        ).map(([label, lines]) => (
+          <div key={label} className="mt-3">
+            <div className="mb-1 flex items-center gap-2">
+              <span className="text-sm font-bold">{label}</span>
+              <button
+                type="button"
+                className={smallBtnCls}
+                aria-label={`${label}をコピー`}
+                onClick={() => void copyText([...lines], label)}
+              >
+                コピー
+              </button>
+            </div>
+            <textarea
+              aria-label={label}
+              onFocus={(e) => e.currentTarget.select()}
+              className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+              rows={lines.join("\n").split("\n").length}
+              readOnly
+              value={lines.join("\n")}
+            />
+          </div>
+        ))}
+        {copyNotice && (
+          <p role="status" className="mt-1 text-sm text-[var(--dim)]">
+            {copyNotice}
+          </p>
+        )}
+      </details>
+    </section>
+  );
+}
+
+/** Failure proposal without re-searching: reverse-calculate the
+ *  closest sequence the search saw, then check which HQ
+ *  food/medicine combinations (from base stats) would make that
+ *  exact sequence pass. A combination that would pass with a
+ *  different sequence is not shown. Works for a shared group too,
+ *  including a recipe excluded from grouping. */
+function ClosestComboProposal({
+  sequence,
+  candidateSequences,
+  recipes,
+  stats,
+  cosmic,
+  baseStats,
+  skills,
+}: {
+  sequence: string[];
+  candidateSequences?: string[][];
+  recipes: {
+    name: string;
+    difficulty: DifficultyDef | undefined;
+    durabilityMax: number;
+    requiredProgress: number;
+    requiredQuality: number;
+    initialQuality: number;
+  }[];
+  stats: { cp: number; craftsmanship: number; control: number };
+  cosmic: boolean;
+  baseStats: {
+    cp: number | null;
+    craftsmanship: number | null;
+    control: number | null;
+  };
+  skills: SkillDef[];
+}) {
+  const base = {
+    cp: baseStats.cp ?? 0,
+    craftsmanship: baseStats.craftsmanship ?? 0,
+    control: baseStats.control ?? 0,
+  };
+  if (
+    sequence.length === 0 ||
+    (base.cp === 0 && base.craftsmanship === 0 && base.control === 0)
+  ) {
+    return null;
+  }
+  // Check the closest sequence plus the near-miss candidates: the
+  // single closest state can be quality-heavy and need absurd
+  // craftsmanship, while a balanced candidate passes with food.
+  const sequences = [
+    sequence,
+    ...(candidateSequences ?? []).filter(
+      (seq) => seq.join("\n") !== sequence.join("\n"),
+    ),
+  ];
+  const byCombo = new Map<
+    string,
+    ReturnType<typeof minimalCombos>[number] & { steps: number }
+  >();
+  for (const seq of sequences) {
+    const reverse = reverseRequirementsMulti(
+      { ...stats, cosmicSteadyHandAllowed: cosmic },
+      recipes,
+      skills,
+      seq,
+    );
+    const craft = reverse.craftsmanship;
+    if (craft && craft.max !== null && craft.max < craft.min) continue;
+    for (const combo of minimalCombos(
+      base,
+      reverse.cpRequired,
+      craft?.min ?? null,
+      craft?.max ?? null,
+      reverse.control?.min ?? null,
+    )) {
+      if (combo.fi === 0 && combo.mi === 0) continue;
+      const key = `${combo.fi}/${combo.mi}`;
+      if (!byCombo.has(key)) byCombo.set(key, { ...combo, steps: seq.length });
+    }
+  }
+  const found = [...byCombo.values()];
+  const foundAt = (fi: number, mi: number) =>
+    found.some((f) => f.fi === fi && f.mi === mi);
+  const combos = found
+    .filter(
+      (c) =>
+        (c.fi === 0 || !foundAt(0, c.mi)) &&
+        (c.mi === 0 || !foundAt(c.fi, 0)),
+    )
+    .sort((a, b) => a.cost - b.cost);
+  if (combos.length === 0) return null;
+  return (
+    <div className="mt-2">
+      <p className="text-sm font-bold">
+        食事・薬品を変えると通る組み合わせ（最も近かった手順などから判定）：
+      </p>
+      <ul className="num mt-1 space-y-0.5 text-sm">
+        {combos.map((c) => (
+          <li key={`${c.food}/${c.medicine}`}>
+            食事 {c.food}／薬品 {c.medicine}
+            <span className="ml-2 text-[var(--dim)]">
+              実効 CP{c.effective.cp}／作業精度{c.effective.craftsmanship}
+              ／加工精度{c.effective.control}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1 text-xs text-[var(--dim)]">
+        再探索はせず、探索中に保持した候補手順の必要能力値を逆算して判定しています。候補外の手順なら通る組み合わせは表示されません。
+      </p>
+    </div>
+  );
+}
+
 function SingleResult({
   title,
   provisional,
   result,
   snapshot,
   cpLimit,
+  stats,
   cosmic,
   allowMeister,
+  baseStats,
+  foodProposalOn,
+  skills,
+  difficulties,
   onShowInCopyArea,
   onLoadToManual,
 }: {
@@ -3349,8 +3955,17 @@ function SingleResult({
   result: SearchResult;
   snapshot: SingleSnapshot;
   cpLimit: number;
+  stats: { cp: number; craftsmanship: number; control: number };
   cosmic: boolean;
   allowMeister: boolean;
+  baseStats: {
+    cp: number | null;
+    craftsmanship: number | null;
+    control: number | null;
+  };
+  foodProposalOn: boolean;
+  skills: SkillDef[];
+  difficulties: (DifficultyDef & { id: number })[];
   onShowInCopyArea: (steps: string[]) => void;
   onLoadToManual: () => void;
 }) {
@@ -3362,7 +3977,7 @@ function SingleResult({
           条件を満たすマクロは見つかりませんでした
           （存在しないことの証明ではありません）。
         </p>
-        {result.closest && (
+        {foodProposalOn && result.closest && (
           <p className="num mt-1 text-sm">
             最も目標に近かった状態：工数 {result.closest.progress}
             （必要 {snapshot.requiredProgress}）／品質{" "}
@@ -3378,6 +3993,28 @@ function SingleResult({
             "、コスモステディハンドが使えるレシピなら「使用可」をオンにする"}
           、最大手数を増やす、のいずれかを試してください。
         </p>
+        {result.closest && (
+          <ClosestComboProposal
+            sequence={result.closest.sequence}
+            candidateSequences={result.closest.candidateSequences}
+            recipes={[
+              {
+                name: snapshot.name,
+                difficulty: difficulties.find(
+                  (d) => d.label === snapshot.recipeLevel,
+                ),
+                durabilityMax: snapshot.durabilityMax,
+                requiredProgress: snapshot.requiredProgress,
+                requiredQuality: snapshot.requiredQuality,
+                initialQuality: snapshot.initialQuality,
+              },
+            ]}
+            stats={stats}
+            cosmic={cosmic}
+            baseStats={baseStats}
+            skills={skills}
+          />
+        )}
         <p className="num mt-1 text-xs text-[var(--dim)]">
           {result.explored.toLocaleString()}通りを評価／
           {(result.elapsedMs / 1000).toFixed(1)}秒
@@ -3557,6 +4194,10 @@ function GroupResult({
   individualSteps,
   setName,
   cpLimit,
+  stats,
+  baseStats,
+  foodProposalOn,
+  skills,
   cosmic,
   onShowInCopyArea,
   onLoadToManual,
@@ -3572,6 +4213,14 @@ function GroupResult({
   individualSteps: (number | null)[];
   setName: string;
   cpLimit: number;
+  stats: { cp: number; craftsmanship: number; control: number };
+  baseStats: {
+    cp: number | null;
+    craftsmanship: number | null;
+    control: number | null;
+  };
+  foodProposalOn: boolean;
+  skills: SkillDef[];
   cosmic: boolean;
   onShowInCopyArea: (payload: CopyAreaPayload) => void;
   onLoadToManual: (payload: LoadToManualPayload) => void;
@@ -3592,7 +4241,7 @@ function GroupResult({
             ? "単独でも条件を満たすマクロは見つかりませんでした（共用の組み合わせからは外しています。存在しないことの証明ではありません）。"
             : "条件を満たすマクロは見つかりませんでした（存在しないことの証明ではありません）。"}
         </p>
-        {group.closest && (
+        {foodProposalOn && group.closest && (
           <ul className="num mt-1 space-y-0.5 text-sm">
             {group.closest.perRecipe.map((c, k) => {
               const recipe = recipes[group.recipeIndices[k] ?? -1];
@@ -3624,6 +4273,31 @@ function GroupResult({
           作業精度・加工精度を上げる、マイスター専用スキルを許可する、
           最大手数を増やす、のいずれかを試してください。
         </p>
+        {group.closest && (
+          <ClosestComboProposal
+            sequence={group.closest.sequence}
+            candidateSequences={group.closest.candidateSequences}
+            recipes={group.recipeIndices.flatMap((recipeIndex) => {
+              const recipe = recipes[recipeIndex];
+              return recipe
+                ? [
+                    {
+                      name: recipe.name,
+                      difficulty: recipe.difficulty,
+                      durabilityMax: recipe.durabilityMax,
+                      requiredProgress: recipe.requiredProgress,
+                      requiredQuality: recipe.requiredQuality,
+                      initialQuality: recipe.initialQuality,
+                    },
+                  ]
+                : [];
+            })}
+            stats={stats}
+            cosmic={cosmic}
+            baseStats={baseStats}
+            skills={skills}
+          />
+        )}
       </div>
     );
   }
@@ -3774,6 +4448,17 @@ function GroupResult({
             onShowInCopyArea({
               label,
               name: label,
+              recipes: group.recipeIndices.map((recipeIndex, k) => {
+                const r = recipes[recipeIndex];
+                return {
+                  name: names[k] ?? `レシピ${recipeIndex + 1}`,
+                  recipeLevel: r?.difficulty.label ?? "",
+                  durabilityMax: r?.durabilityMax ?? null,
+                  requiredProgress: r?.requiredProgress ?? null,
+                  requiredQuality: r?.requiredQuality ?? null,
+                  initialQuality: r?.initialQuality || null,
+                };
+              }),
               steps: group.steps,
               cosmicSteadyHandAllowed: cosmic,
               recipe: {

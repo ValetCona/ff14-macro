@@ -176,6 +176,13 @@ export interface SearchOptions {
    * requiredQuality - initialQuality. */
   initialQuality: number;
   beamWidth?: number;
+  /** CP headroom for the near-miss candidate side beam: how far
+   *  above the effective CP a candidate sequence may overspend.
+   *  The caller sets it to (base CP + 127) - effective CP, clamped
+   *  to 0..127, so with food/medicine already on the side beam
+   *  only reaches CP values a preset combination can actually
+   *  reach. Undefined = 127. */
+  candidateCpHeadroom?: number;
   /** 深掘りモード: raise the per-bucket beam cap from 20 to 200 and
    *  quadruple the beam width. Slower (roughly 10x), but keeps states
    *  the normal limits prune. */
@@ -393,7 +400,17 @@ export interface SearchResult {
   /** Workers used for the passes; 1 = sequential. */
   parallelWorkers?: number;
   /** Closest state seen, for an honest "not found" report. */
-  closest: { progress: number; quality: number; steps: number } | null;
+  closest: {
+    progress: number;
+    quality: number;
+    steps: number;
+    /** The closest sequence itself, for reverse-calculating what
+     *  stats (e.g. with food/medicine) would make it pass. */
+    sequence: string[];
+    /** A few near-miss sequences (best first by estimated required
+     *  stat multiplier), for the same reverse-calculation check. */
+    candidateSequences: string[][];
+  } | null;
 }
 
 // How the worker pool (searchPool.ts) executes a core-search task.
@@ -1364,6 +1381,33 @@ async function searchMacroCore(
   let best: State | null = null;
   let closest: State | null = null;
   let closestScore = -Infinity;
+  // Near-miss candidates for the food/medicine proposal: ranked by
+  // the estimated stat multiplier that would make the sequence pass
+  // (progress and quality both scale with stats), not by closeness
+  // alone — a quality-heavy closest state can need absurd
+  // craftsmanship while a balanced one passes with food.
+  const nearMisses: { score: number; state: State }[] = [];
+  // Side beam with CP headroom (+127 = max food+medicine CP gain):
+  // sequences that only pass once food/medicine raises CP are cut
+  // by the normal CP cap, so candidates are also collected from a
+  // narrow beam that may overspend CP. Never affects best/closest.
+  const sideCtx: Context = {
+    ...ctx,
+    params: {
+      ...ctx.params,
+      cp: params.cp + (options.candidateCpHeadroom ?? 127),
+    },
+  };
+  let sideBeam: State[] = [root];
+  const collectNearMiss = (s: State) => {
+    if (s.progress <= 0 || s.quality <= 0) return;
+    const score = Math.max(
+      requiredProgress / s.progress,
+      ctx.neededQualityGain > 0 ? ctx.neededQualityGain / s.quality : 1,
+      params.cp > 0 ? s.cpTotal / params.cp : 1,
+    );
+    if (score < 1.6) nearMisses.push({ score, state: s });
+  };
 
   for (let depth = 1; depth <= options.maxSteps; depth++) {
     if (cancelled?.()) break;
@@ -1404,7 +1448,47 @@ async function searchMacroCore(
         closestScore = closeness;
         closest = s;
       }
+      collectNearMiss(s);
     }
+    if (!best && sideBeam.length > 0 && (options.candidateCpHeadroom ?? 127) > 0) {
+      const sideCandidates = new Map<string, State>();
+      for (const state of sideBeam) {
+        for (const action of candidateActions(sideCtx, state)) {
+          const next = transition(sideCtx, state, action);
+          if (!next) continue;
+          if (
+            next.progress >= requiredProgress &&
+            (options.objective === "quality" ||
+              next.quality >= ctx.neededQualityGain)
+          ) {
+            collectNearMiss(next);
+            continue;
+          }
+          const key = signature(next);
+          const existing = sideCandidates.get(key);
+          if (
+            !existing ||
+            next.cpTotal < existing.cpTotal ||
+            (next.cpTotal === existing.cpTotal &&
+              next.timeSeconds < existing.timeSeconds)
+          ) {
+            sideCandidates.set(key, next);
+          }
+        }
+      }
+      const sidePool = [...sideCandidates.values()].sort(
+        (a, b) => b.score - a.score,
+      );
+      for (const s of sidePool.slice(0, 50)) collectNearMiss(s);
+      sideBeam = selectBeam(
+        sidePool,
+        (s) => bucketKey(sideCtx, s),
+        Math.min(2000, beamWidth),
+        false,
+      );
+    }
+    nearMisses.sort((a, b) => a.score - b.score);
+    if (nearMisses.length > 60) nearMisses.length = 60;
 
     beam = selectBeam(pool, (s) => bucketKey(ctx, s), beamWidth, options.deepSearch);
 
@@ -1462,6 +1546,15 @@ async function searchMacroCore(
             progress: closest.progress,
             quality: closest.quality,
             steps: closest.depth,
+            sequence: reconstruct(closest),
+            candidateSequences: [
+              ...new Map(
+                nearMisses.map((n) => {
+                  const seq = reconstruct(n.state);
+                  return [seq.join("\n"), seq] as const;
+                }),
+              ).values(),
+            ].slice(0, 30),
           }
         : null,
     };
@@ -1690,6 +1783,8 @@ export interface SharedSearchOptions {
   allowCosmicSteadyHand: boolean;
   maxSteps: number;
   beamWidth?: number;
+  /** See SearchOptions.candidateCpHeadroom. */
+  candidateCpHeadroom?: number;
   /** 末尾はみ出し許容: how many wasted lines after its own completion a
    *  recipe may have (0 = off, every recipe completes at the final
    *  step). The UI offers 1, 2 or 3. */
@@ -1817,6 +1912,9 @@ export interface SharedGroupResult {
   closest: {
     perRecipe: { progress: number; quality: number }[];
     steps: number;
+    /** The closest shared sequence itself (see SearchResult). */
+    sequence: string[];
+    candidateSequences: string[][];
   } | null;
 }
 
@@ -2997,6 +3095,31 @@ async function searchSharedSetCore(
   let best: SharedState | null = null;
   let closest: SharedState | null = null;
   let closestScore = -Infinity;
+  const nearMisses: { score: number; state: SharedState }[] = [];
+  // CP-headroom side beam for near-miss candidates (see
+  // searchMacroCore); never affects best/closest.
+  const sideCtx: SharedContext = {
+    ...ctx,
+    stats: { ...stats, cp: stats.cp + (options.candidateCpHeadroom ?? 127) },
+  };
+  let sideBeam: SharedState[] = [root];
+  const collectNearMiss = (s: SharedState) => {
+    let score = stats.cp > 0 ? s.cpTotal / stats.cp : 1;
+    let usable = true;
+    ctx.recipes.forEach((r, i) => {
+      const progress = s.progress[i] ?? 0;
+      const quality = s.quality[i] ?? 0;
+      if (progress <= 0 || quality <= 0) usable = false;
+      else {
+        score = Math.max(
+          score,
+          r.input.requiredProgress / progress,
+          r.neededQualityGain > 0 ? r.neededQualityGain / quality : 1,
+        );
+      }
+    });
+    if (usable && score < 1.6) nearMisses.push({ score, state: s });
+  };
 
   for (let depth = 1; depth <= options.maxSteps; depth++) {
     if (cancelled?.()) break;
@@ -3044,7 +3167,43 @@ async function searchSharedSetCore(
         closestScore = closeness;
         closest = s;
       }
+      collectNearMiss(s);
     }
+    if (!best && sideBeam.length > 0 && (options.candidateCpHeadroom ?? 127) > 0) {
+      const sideCandidates = new Map<string, SharedState>();
+      for (const state of sideBeam) {
+        for (const action of sharedCandidateActions(sideCtx, state)) {
+          const next = sharedTransition(sideCtx, state, action);
+          if (!next) continue;
+          if (sharedIsSolution(sideCtx, next)) {
+            collectNearMiss(next);
+            continue;
+          }
+          const key = sharedSignature(next);
+          const existing = sideCandidates.get(key);
+          if (
+            !existing ||
+            next.cpTotal < existing.cpTotal ||
+            (next.cpTotal === existing.cpTotal &&
+              next.timeSeconds < existing.timeSeconds)
+          ) {
+            sideCandidates.set(key, next);
+          }
+        }
+      }
+      const sidePool = [...sideCandidates.values()].sort(
+        (a, b) => b.score - a.score,
+      );
+      for (const s of sidePool.slice(0, 50)) collectNearMiss(s);
+      sideBeam = selectBeam(
+        sidePool,
+        (s) => sharedBucketKey(sideCtx, s),
+        Math.min(2000, beamWidth),
+        false,
+      );
+    }
+    nearMisses.sort((a, b) => a.score - b.score);
+    if (nearMisses.length > 60) nearMisses.length = 60;
 
     beam = selectBeam(
       pool,
@@ -3103,6 +3262,15 @@ async function searchSharedSetCore(
                 (closest?.quality[i] ?? 0) + r.input.initialQuality,
             })),
             steps: closest.depth,
+            sequence: sharedReconstruct(closest),
+            candidateSequences: [
+              ...new Map(
+                nearMisses.map((n) => {
+                  const seq = sharedReconstruct(n.state);
+                  return [seq.join("\n"), seq] as const;
+                }),
+              ).values(),
+            ].slice(0, 30),
           }
         : null,
     };
@@ -3431,6 +3599,7 @@ export async function searchSharedMacro(
         maxSteps: options.maxSteps,
         initialQuality: recipe.initialQuality,
         deepSearch: options.deepSearch,
+        candidateCpHeadroom: options.candidateCpHeadroom,
         aggressiveSearch: options.aggressiveSearch,
         noiseRestart: options.noiseRestart,
         noiseRestartCount: options.noiseRestartCount,
@@ -3462,6 +3631,8 @@ export async function searchSharedMacro(
                 },
               ],
               steps: result.closest.steps,
+              sequence: result.closest.sequence,
+              candidateSequences: result.closest.candidateSequences,
             }
           : null,
       };

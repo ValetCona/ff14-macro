@@ -90,6 +90,7 @@ const profileSchema = z.object({
   // still depends on the reported thread count (threads-1,
   // capped at 15 instead of 6).
   parallelBoostOn: z.boolean().default(false),
+  foodProposalOn: z.boolean().default(false),
   // Search preferences independent of recipe sets. Defaults keep
   // older stored profiles and backups readable.
   autoMaxSteps: z.number().int().min(5).max(60).default(30),
