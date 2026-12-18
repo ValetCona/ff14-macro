@@ -393,53 +393,6 @@ const btnCls =
 const smallBtnCls =
   "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] disabled:opacity-40";
 
-/** Plain-text 必要能力値 for sharing. Headed by the macro name and the
- *  recipe specs (no labels, no ※ footnotes — kept terse at the user's
- *  request) so the shared text stands on its own; 必要耐久値 is left
- *  out (the recipe's 初期耐久 is what a reader needs). */
-function reverseTextLines(
-  reverse: ReverseResult,
-  header: {
-    macroName: string;
-    durabilityMax: number | null;
-    requiredProgress: number | null;
-    requiredQuality: number | null;
-    initialQuality: number | null;
-  },
-): string[] {
-  const spec = (label: string, value: string | number | null) =>
-    `${label} ${value === null || value === "" ? "未入力" : value}`;
-  const lines = [
-    header.macroName.trim() || "無題マクロ",
-    [
-      spec("初期耐久", header.durabilityMax),
-      spec("必要工数", header.requiredProgress),
-      spec("最大品質", header.requiredQuality),
-      spec("初期品質", header.initialQuality ?? 0),
-    ].join("／"),
-    "",
-    "必要能力値",
-    `CP：${reverse.cpRequired}`,
-  ];
-  if (reverse.craftsmanship) {
-    const c = reverse.craftsmanship;
-    const impossible = c.max !== null && c.max < c.min;
-    lines.push(
-      `作業精度：${c.min}${
-        c.max !== null && !impossible ? `～${c.max}` : "以上"
-      }` + `（作業アクション効率：100 → 工数：${c.unitAtMin}進む）`,
-    );
-  }
-  if (reverse.control) {
-    lines.push(
-      `加工精度：${reverse.control.min}` +
-        `（加工アクション効率：100 → 品質：${reverse.control.unitAtMin}上昇）`,
-    );
-    lines.push(`必要初期品質：${reverse.control.initialQualityNeeded}`);
-  }
-  return lines;
-}
-
 /** Lodestone diary template: the same reverse-calculated requirements
  *  in diary markup, ready to paste into a Lodestone blog post, in the
  *  format of the user's own macro posts. 作業精度 uses the lower bound
@@ -653,8 +606,6 @@ export function App() {
   const [saveStatus, setSaveStatus] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
-  const [reverseCopyNotice, setReverseCopyNotice] = useState("");
-  const reverseTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   // The folded 必要能力値（逆算） section, opened + scrolled to from
   // the share-loaded notice's in-page link.
   const reverseDetailsRef = useRef<HTMLDetailsElement | null>(null);
@@ -1428,19 +1379,6 @@ export function App() {
   const sharedTailOverrunCount = profileDraft?.sharedTailOverrunCount ?? 2;
   const sharedMaxStepDiffOn = profileDraft?.sharedMaxStepDiffOn ?? false;
   const sharedMaxStepDiffCount = profileDraft?.sharedMaxStepDiffCount ?? 3;
-
-  // Presentation text for sharing: macro name + recipe specs + the
-  // reverse-calculated requirements (no 必要耐久値).
-  const reverseLines =
-    reverse && draft
-      ? reverseTextLines(reverse, {
-          macroName: draft.name,
-          durabilityMax: draft.durabilityMax,
-          requiredProgress: draft.requiredProgress,
-          requiredQuality: draft.requiredQuality,
-          initialQuality: draft.initialQuality,
-        })
-      : [];
 
   // Lodestone diary version of the presentation text, macro commands
   // included (same chunks as the macro text area, split SE reflected).
@@ -2454,40 +2392,6 @@ export function App() {
                           {w}
                         </p>
                       ))}
-                      <div className="mt-3">
-                        <div className="mb-1 flex items-center gap-2">
-                          <span className="text-sm font-bold">共有用テキスト</span>
-                          <button
-                            type="button"
-                            className={smallBtnCls}
-                            aria-label="共有用テキストをコピー"
-                            onClick={() =>
-                              void copyPresentationText(
-                                reverseLines,
-                                reverseTextareaRef.current,
-                                setReverseCopyNotice,
-                                "共有用テキストをコピーしました",
-                              )
-                            }
-                          >
-                            コピー
-                          </button>
-                        </div>
-                        <textarea
-                          ref={reverseTextareaRef}
-                          aria-label="必要能力値の共有用テキスト"
-                          onFocus={(e) => e.currentTarget.select()}
-                          className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
-                          rows={reverseLines.length}
-                          readOnly
-                          value={reverseLines.join("\n")}
-                        />
-                        {reverseCopyNotice && (
-                          <p role="status" className="mt-1 text-sm text-[var(--dim)]">
-                            {reverseCopyNotice}
-                          </p>
-                        )}
-                      </div>
                       <div className="mt-3">
                         <div className="mb-1 flex items-center gap-2">
                           <span className="text-sm font-bold">

@@ -363,6 +363,7 @@ interface SingleSnapshot {
   requiredProgress: number;
   requiredQuality: number;
   initialQuality: number;
+  maxSteps: number;
 }
 
 /** Conditions of the last シードランダム search, captured so a retry
@@ -1285,6 +1286,7 @@ export function AutoBuild({
             requiredProgress: Math.trunc(row.requiredProgress ?? 0),
             requiredQuality: Math.trunc(row.requiredQuality ?? 0),
             initialQuality: Math.max(0, Math.trunc(row.initialQuality ?? 0)),
+            maxSteps: maxStepsValue,
           };
           const params = {
             cp: stats.cp,
@@ -3119,6 +3121,9 @@ export function AutoBuild({
                   cpLimit={stats.cp}
                   cosmic={cosmic}
                   allowMeister={allowMeister}
+                  baseStats={baseStats}
+                  skills={skills}
+                  difficulties={difficulties}
                   onShowInCopyArea={(steps) => {
                     const label = singleResultLabel(
                       entry.snapshot,
@@ -3561,20 +3566,6 @@ function CopyAreaReverse({
     : "";
   const specLine = (r: (typeof recipes)[number]) =>
     `${r.name} 初期耐久 ${r.durabilityMax ?? "未入力"}／必要工数 ${r.requiredProgress ?? "未入力"}／最大品質 ${r.requiredQuality ?? "未入力"}／初期品質 ${r.initialQuality ?? 0}`;
-  const shareLines = [
-    copyArea.name.trim() || "無題マクロ",
-    ...recipes.map(specLine),
-    "",
-    "必要能力値",
-    `CP：${reverse.cpRequired}`,
-    ...(craft ? [`作業精度：${craftRange}`] : []),
-    ...(reverse.control
-      ? [
-          `加工精度：${reverse.control.min}`,
-          `必要初期品質：${reverse.control.initialQualityNeeded}`,
-        ]
-      : []),
-  ];
   const lodestoneLines = [
     `[size=18][b]${copyArea.name.trim() || "無題マクロ"}[/b][/size]`,
     "",
@@ -3722,7 +3713,6 @@ function CopyAreaReverse({
         />
         {(
           [
-            ["共有用テキスト", shareLines],
             ["Lodestone日記用テキスト", lodestoneLines],
           ] as const
         ).map(([label, lines]) => (
@@ -3758,6 +3748,219 @@ function CopyAreaReverse({
   );
 }
 
+/** Failure rescue: rerun the (light) search under every HQ
+ *  food/medicine preset combination from the base stats, and report
+ *  the minimal combinations that find a macro. Opt-in via button
+ *  because it is up to 20 searches. Light settings only (no deep /
+ *  aggressive / noise), so a combination that would pass only with
+ *  heavier search is missed — stated in the UI. */
+function ComboRescue({
+  snapshot,
+  objective,
+  cosmic,
+  allowMeister,
+  baseStats,
+  skills,
+  difficulties,
+}: {
+  snapshot: SingleSnapshot;
+  objective: SearchResult["objective"];
+  cosmic: boolean;
+  allowMeister: boolean;
+  baseStats: {
+    cp: number | null;
+    craftsmanship: number | null;
+    control: number | null;
+  };
+  skills: SkillDef[];
+  difficulties: (DifficultyDef & { id: number })[];
+}) {
+  const [state, setState] = useState<
+    | { kind: "idle" }
+    | { kind: "running"; done: number; total: number }
+    | {
+        kind: "done";
+        found: {
+          fi: number;
+          mi: number;
+          food: string;
+          medicine: string;
+          steps: number;
+          effective: { cp: number; craftsmanship: number; control: number };
+        }[];
+      }
+  >({ kind: "idle" });
+  const cancelRef = useRef(false);
+  const base = {
+    cp: baseStats.cp ?? 0,
+    craftsmanship: baseStats.craftsmanship ?? 0,
+    control: baseStats.control ?? 0,
+  };
+  if (base.cp === 0 && base.craftsmanship === 0 && base.control === 0) {
+    return null;
+  }
+  const run = async () => {
+    const difficulty = difficulties.find((d) => d.label === snapshot.recipeLevel);
+    if (!difficulty) return;
+    cancelRef.current = false;
+    const none = {
+      name: "なし",
+      cp: null,
+      craftsmanship: null,
+      control: null,
+      badges: [],
+    };
+    const foods = [none, ...FOOD_PRESETS];
+    const medicines = [none, ...MEDICINE_PRESETS];
+    const bonus = (
+      value: number,
+      effect: { percent: number; cap: number } | null,
+    ) =>
+      effect
+        ? Math.min(effect.cap, Math.floor((value * effect.percent) / 100))
+        : 0;
+    const combos = foods.flatMap((food, fi) =>
+      medicines.map((medicine, mi) => ({
+        fi,
+        mi,
+        food: food.name,
+        medicine: medicine.name,
+        cost: (fi > 0 ? 2 : 0) + (mi > 0 ? 1 : 0),
+        effective: {
+          cp: base.cp + bonus(base.cp, food.cp) + bonus(base.cp, medicine.cp),
+          craftsmanship:
+            base.craftsmanship +
+            bonus(base.craftsmanship, food.craftsmanship) +
+            bonus(base.craftsmanship, medicine.craftsmanship),
+          control:
+            base.control +
+            bonus(base.control, food.control) +
+            bonus(base.control, medicine.control),
+        },
+      })),
+    );
+    const found: Extract<typeof state, { kind: "done" }>["found"] = [];
+    let done = 0;
+    setState({ kind: "running", done, total: combos.length });
+    for (const combo of combos) {
+      if (cancelRef.current) break;
+      const params = {
+        cp: combo.effective.cp,
+        craftsmanship: combo.effective.craftsmanship,
+        control: combo.effective.control,
+        durabilityMax: snapshot.durabilityMax,
+        requiredProgress: snapshot.requiredProgress,
+        requiredQuality: snapshot.requiredQuality,
+        cosmicSteadyHandAllowed: cosmic,
+      };
+      const result = await searchMacro(
+        params,
+        difficulty,
+        skills,
+        {
+          objective,
+          allowMeister,
+          allowCosmicSteadyHand: cosmic,
+          maxSteps: snapshot.maxSteps,
+          initialQuality: snapshot.initialQuality,
+          deepSearch: false,
+          aggressiveSearch: false,
+          noiseRestart: "off",
+        },
+        undefined,
+        () => cancelRef.current,
+      );
+      if (result.found && !cancelRef.current) {
+        const verify = simulate(params, difficulty, skills, result.steps);
+        const ok =
+          verify.failStep === null &&
+          verify.completeStep === result.steps.length &&
+          verify.totalCp <= combo.effective.cp &&
+          (objective === "quality" ||
+            verify.totalQuality + snapshot.initialQuality >=
+              snapshot.requiredQuality);
+        if (ok) {
+          found.push({ ...combo, steps: result.steps.length });
+        }
+      }
+      done++;
+      setState({ kind: "running", done, total: combos.length });
+    }
+    if (cancelRef.current) {
+      setState({ kind: "idle" });
+      return;
+    }
+    // Minimal combinations only, cheapest first.
+    const foundAt = (fi: number, mi: number) =>
+      found.some((f) => f.fi === fi && f.mi === mi);
+    const minimal = found
+      .filter(
+        (f) =>
+          (f.fi === 0 || !foundAt(0, f.mi)) &&
+          (f.mi === 0 || !foundAt(f.fi, 0)),
+      )
+      .sort(
+        (a, b) =>
+          (a.fi > 0 ? 2 : 0) + (a.mi > 0 ? 1 : 0) -
+          ((b.fi > 0 ? 2 : 0) + (b.mi > 0 ? 1 : 0)),
+      );
+    setState({ kind: "done", found: minimal });
+  };
+  return (
+    <div className="mt-2">
+      {state.kind === "idle" && (
+        <button
+          type="button"
+          className={smallBtnCls}
+          onClick={() => void run()}
+        >
+          食事・薬品の組み合わせで解決できるか調べる
+        </button>
+      )}
+      {state.kind === "running" && (
+        <p className="num text-sm">
+          組み合わせを探索中… {state.done}／{state.total}
+          <button
+            type="button"
+            className={`${smallBtnCls} ml-2`}
+            onClick={() => {
+              cancelRef.current = true;
+            }}
+          >
+            中止
+          </button>
+        </p>
+      )}
+      {state.kind === "done" &&
+        (state.found.length === 0 ? (
+          <p className="text-sm">
+            食事・薬品のどの組み合わせでも、軽量設定の探索では見つかりませんでした。
+          </p>
+        ) : (
+          <>
+            <p className="text-sm font-bold">
+              食事・薬品を変えると見つかる組み合わせ（最小限のもの）：
+            </p>
+            <ul className="num mt-1 space-y-0.5 text-sm">
+              {state.found.map((f) => (
+                <li key={`${f.food}/${f.medicine}`}>
+                  食事 {f.food}／薬品 {f.medicine}（{f.steps}手）
+                  <span className="ml-2 text-[var(--dim)]">
+                    実効 CP{f.effective.cp}／作業精度{f.effective.craftsmanship}
+                    ／加工精度{f.effective.control}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </>
+        ))}
+      <p className="mt-1 text-xs text-[var(--dim)]">
+        素ステータスにHQプリセットを付けた20通りを、軽量設定（深掘り・積極評価・ノイズなし）で再探索します。
+      </p>
+    </div>
+  );
+}
+
 function SingleResult({
   title,
   provisional,
@@ -3766,6 +3969,9 @@ function SingleResult({
   cpLimit,
   cosmic,
   allowMeister,
+  baseStats,
+  skills,
+  difficulties,
   onShowInCopyArea,
   onLoadToManual,
 }: {
@@ -3780,6 +3986,13 @@ function SingleResult({
   cpLimit: number;
   cosmic: boolean;
   allowMeister: boolean;
+  baseStats: {
+    cp: number | null;
+    craftsmanship: number | null;
+    control: number | null;
+  };
+  skills: SkillDef[];
+  difficulties: (DifficultyDef & { id: number })[];
   onShowInCopyArea: (steps: string[]) => void;
   onLoadToManual: () => void;
 }) {
@@ -3807,6 +4020,15 @@ function SingleResult({
             "、コスモステディハンドが使えるレシピなら「使用可」をオンにする"}
           、最大手数を増やす、のいずれかを試してください。
         </p>
+        <ComboRescue
+          snapshot={snapshot}
+          objective={result.objective}
+          cosmic={cosmic}
+          allowMeister={allowMeister}
+          baseStats={baseStats}
+          skills={skills}
+          difficulties={difficulties}
+        />
         <p className="num mt-1 text-xs text-[var(--dim)]">
           {result.explored.toLocaleString()}通りを評価／
           {(result.elapsedMs / 1000).toFixed(1)}秒
