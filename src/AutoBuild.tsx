@@ -3783,6 +3783,7 @@ function CopyAreaReverse({
  *  including a recipe excluded from grouping. */
 function ClosestComboProposal({
   sequence,
+  candidateSequences,
   recipes,
   stats,
   cosmic,
@@ -3790,6 +3791,7 @@ function ClosestComboProposal({
   skills,
 }: {
   sequence: string[];
+  candidateSequences?: string[][];
   recipes: {
     name: string;
     difficulty: DifficultyDef | undefined;
@@ -3818,26 +3820,55 @@ function ClosestComboProposal({
   ) {
     return null;
   }
-  const reverse = reverseRequirementsMulti(
-    { ...stats, cosmicSteadyHandAllowed: cosmic },
-    recipes,
-    skills,
+  // Check the closest sequence plus the near-miss candidates: the
+  // single closest state can be quality-heavy and need absurd
+  // craftsmanship, while a balanced candidate passes with food.
+  const sequences = [
     sequence,
-  );
-  const craft = reverse.craftsmanship;
-  if (craft && craft.max !== null && craft.max < craft.min) return null;
-  const combos = minimalCombos(
-    base,
-    reverse.cpRequired,
-    craft?.min ?? null,
-    craft?.max ?? null,
-    reverse.control?.min ?? null,
-  ).filter((c) => c.fi > 0 || c.mi > 0);
+    ...(candidateSequences ?? []).filter(
+      (seq) => seq.join("\n") !== sequence.join("\n"),
+    ),
+  ];
+  const byCombo = new Map<
+    string,
+    ReturnType<typeof minimalCombos>[number] & { steps: number }
+  >();
+  for (const seq of sequences) {
+    const reverse = reverseRequirementsMulti(
+      { ...stats, cosmicSteadyHandAllowed: cosmic },
+      recipes,
+      skills,
+      seq,
+    );
+    const craft = reverse.craftsmanship;
+    if (craft && craft.max !== null && craft.max < craft.min) continue;
+    for (const combo of minimalCombos(
+      base,
+      reverse.cpRequired,
+      craft?.min ?? null,
+      craft?.max ?? null,
+      reverse.control?.min ?? null,
+    )) {
+      if (combo.fi === 0 && combo.mi === 0) continue;
+      const key = `${combo.fi}/${combo.mi}`;
+      if (!byCombo.has(key)) byCombo.set(key, { ...combo, steps: seq.length });
+    }
+  }
+  const found = [...byCombo.values()];
+  const foundAt = (fi: number, mi: number) =>
+    found.some((f) => f.fi === fi && f.mi === mi);
+  const combos = found
+    .filter(
+      (c) =>
+        (c.fi === 0 || !foundAt(0, c.mi)) &&
+        (c.mi === 0 || !foundAt(c.fi, 0)),
+    )
+    .sort((a, b) => a.cost - b.cost);
   if (combos.length === 0) return null;
   return (
     <div className="mt-2">
       <p className="text-sm font-bold">
-        食事・薬品を変えると、最も近かった手順（{sequence.length}手）が通る組み合わせ：
+        食事・薬品を変えると通る組み合わせ（最も近かった手順などから判定）：
       </p>
       <ul className="num mt-1 space-y-0.5 text-sm">
         {combos.map((c) => (
@@ -3921,6 +3952,7 @@ function SingleResult({
         {result.closest && (
           <ClosestComboProposal
             sequence={result.closest.sequence}
+            candidateSequences={result.closest.candidateSequences}
             recipes={[
               {
                 name: snapshot.name,
@@ -4198,6 +4230,7 @@ function GroupResult({
         {group.closest && (
           <ClosestComboProposal
             sequence={group.closest.sequence}
+            candidateSequences={group.closest.candidateSequences}
             recipes={group.recipeIndices.flatMap((recipeIndex) => {
               const recipe = recipes[recipeIndex];
               return recipe

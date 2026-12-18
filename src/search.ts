@@ -400,6 +400,9 @@ export interface SearchResult {
     /** The closest sequence itself, for reverse-calculating what
      *  stats (e.g. with food/medicine) would make it pass. */
     sequence: string[];
+    /** A few near-miss sequences (best first by estimated required
+     *  stat multiplier), for the same reverse-calculation check. */
+    candidateSequences: string[][];
   } | null;
 }
 
@@ -1371,6 +1374,12 @@ async function searchMacroCore(
   let best: State | null = null;
   let closest: State | null = null;
   let closestScore = -Infinity;
+  // Near-miss candidates for the food/medicine proposal: ranked by
+  // the estimated stat multiplier that would make the sequence pass
+  // (progress and quality both scale with stats), not by closeness
+  // alone — a quality-heavy closest state can need absurd
+  // craftsmanship while a balanced one passes with food.
+  const nearMisses: { score: number; state: State }[] = [];
 
   for (let depth = 1; depth <= options.maxSteps; depth++) {
     if (cancelled?.()) break;
@@ -1411,7 +1420,16 @@ async function searchMacroCore(
         closestScore = closeness;
         closest = s;
       }
+      if (s.progress > 0 && s.quality > 0) {
+        const score = Math.max(
+          requiredProgress / s.progress,
+          ctx.neededQualityGain > 0 ? ctx.neededQualityGain / s.quality : 1,
+        );
+        if (score < 1.6) nearMisses.push({ score, state: s });
+      }
     }
+    nearMisses.sort((a, b) => a.score - b.score);
+    if (nearMisses.length > 60) nearMisses.length = 60;
 
     beam = selectBeam(pool, (s) => bucketKey(ctx, s), beamWidth, options.deepSearch);
 
@@ -1470,6 +1488,14 @@ async function searchMacroCore(
             quality: closest.quality,
             steps: closest.depth,
             sequence: reconstruct(closest),
+            candidateSequences: [
+              ...new Map(
+                nearMisses.map((n) => {
+                  const seq = reconstruct(n.state);
+                  return [seq.join("\n"), seq] as const;
+                }),
+              ).values(),
+            ].slice(0, 30),
           }
         : null,
     };
@@ -1827,6 +1853,7 @@ export interface SharedGroupResult {
     steps: number;
     /** The closest shared sequence itself (see SearchResult). */
     sequence: string[];
+    candidateSequences: string[][];
   } | null;
 }
 
@@ -3007,6 +3034,7 @@ async function searchSharedSetCore(
   let best: SharedState | null = null;
   let closest: SharedState | null = null;
   let closestScore = -Infinity;
+  const nearMisses: { score: number; state: SharedState }[] = [];
 
   for (let depth = 1; depth <= options.maxSteps; depth++) {
     if (cancelled?.()) break;
@@ -3054,7 +3082,24 @@ async function searchSharedSetCore(
         closestScore = closeness;
         closest = s;
       }
+      let score = 1;
+      let usable = true;
+      ctx.recipes.forEach((r, i) => {
+        const progress = s.progress[i] ?? 0;
+        const quality = s.quality[i] ?? 0;
+        if (progress <= 0 || quality <= 0) usable = false;
+        else {
+          score = Math.max(
+            score,
+            r.input.requiredProgress / progress,
+            r.neededQualityGain > 0 ? r.neededQualityGain / quality : 1,
+          );
+        }
+      });
+      if (usable && score < 1.6) nearMisses.push({ score, state: s });
     }
+    nearMisses.sort((a, b) => a.score - b.score);
+    if (nearMisses.length > 60) nearMisses.length = 60;
 
     beam = selectBeam(
       pool,
@@ -3114,6 +3159,14 @@ async function searchSharedSetCore(
             })),
             steps: closest.depth,
             sequence: sharedReconstruct(closest),
+            candidateSequences: [
+              ...new Map(
+                nearMisses.map((n) => {
+                  const seq = sharedReconstruct(n.state);
+                  return [seq.join("\n"), seq] as const;
+                }),
+              ).values(),
+            ].slice(0, 30),
           }
         : null,
     };
@@ -3474,6 +3527,7 @@ export async function searchSharedMacro(
               ],
               steps: result.closest.steps,
               sequence: result.closest.sequence,
+              candidateSequences: result.closest.candidateSequences,
             }
           : null,
       };
