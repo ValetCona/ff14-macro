@@ -1968,6 +1968,7 @@ export function AutoBuild({
           effectiveNoiseRestart === "fixed" ? "シード固定" : "シードランダム"
         }）`,
     `並列実行数引き上げ${effectiveParallelBoostOn ? "オン" : "オフ"}`,
+    `失敗時の食事・薬品提案${effectiveFoodProposalOn ? "オン" : "オフ"}`,
   ].join("／");
 
   // The same save buttons appear above the ステータス section
@@ -3923,7 +3924,7 @@ function ClosestComboProposal({
         ))}
       </ul>
       <p className="mt-1 text-xs text-[var(--dim)]">
-        再探索はせず、最も近かった手順の必要能力値を逆算して判定しています。別の手順なら通る組み合わせは表示されません。
+        再探索はせず、探索中に保持した候補手順の必要能力値を逆算して判定しています。候補外の手順なら通る組み合わせは表示されません。
       </p>
     </div>
   );
