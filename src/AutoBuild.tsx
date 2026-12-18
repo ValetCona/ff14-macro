@@ -3522,6 +3522,18 @@ const FOOD_PRESETS = [
     craftsmanship: { percent: 5, cap: 66 },
     control: { percent: 9, cap: 147 },
   },
+  {
+    name: "ハピネスジュースHQ",
+    cp: { percent: 10, cap: 32 },
+    craftsmanship: { percent: 9, cap: 183 },
+    control: null,
+  },
+  {
+    name: "ジャイアントタラモサラータHQ",
+    cp: null,
+    craftsmanship: { percent: 5, cap: 77 },
+    control: { percent: 9, cap: 165 },
+  },
 ] as const;
 const MEDICINE_PRESETS = [
   { name: "なし", cp: null, craftsmanship: null, control: null },
@@ -3616,7 +3628,7 @@ function FoodMedicineCombos({
           </p>
         ) : combos.length === 0 ? (
           <p className="mt-1 text-sm">
-            現在のプリセット（食事3種・薬品3種、HQ）のどの組み合わせでも必要能力値に届きません。
+            現在のプリセット（食事5種・薬品3種、HQ）のどの組み合わせでも必要能力値に届きません。
           </p>
         ) : (
           <ul className="num mt-1 space-y-0.5 text-sm">
