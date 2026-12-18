@@ -40,15 +40,6 @@ export const FOOD_PRESETS: EffectPreset[] = [
     control: { percent: 9, cap: 165 },
     badges: [{ label: "作業精度" }, { label: "加工精度", highlight: true }],
   },
-  {
-    // Older 作業精度+加工精度 food, kept alongside タラモサラータ
-    // at the user's wish (持ち合わせ用); helps when CP is plentiful.
-    name: "ラセットポポトグラタンHQ",
-    cp: null,
-    craftsmanship: { percent: 5, cap: 66 },
-    control: { percent: 9, cap: 147 },
-    badges: [{ label: "作業精度" }, { label: "加工精度" }],
-  },
 ];
 
 export const MEDICINE_PRESETS: EffectPreset[] = [

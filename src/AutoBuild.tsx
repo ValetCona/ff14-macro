@@ -3483,7 +3483,7 @@ function FoodMedicineCombos({
           </p>
         ) : combos.length === 0 ? (
           <p className="mt-1 text-sm">
-            現在のプリセット（食事5種・薬品3種、HQ）のどの組み合わせでも必要能力値に届きません。
+            現在のプリセット（食事4種・薬品3種、HQ）のどの組み合わせでも必要能力値に届きません。
           </p>
         ) : (
           <>
