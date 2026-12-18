@@ -3414,8 +3414,8 @@ const FOOD_PRESETS = [
     control: null,
   },
   {
-    // No current 作業精度+加工精度 food; this older one still helps
-    // when CP is plentiful on low-difficulty recipes.
+    // Older 作業精度+加工精度 food, kept alongside タラモサラータ
+    // at the user's wish; helps when CP is plentiful.
     name: "ラセットポポトグラタンHQ",
     cp: null,
     craftsmanship: { percent: 5, cap: 66 },
