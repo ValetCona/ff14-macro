@@ -1873,7 +1873,9 @@ export function App() {
                   <Note label="製作難易度の選び方（Lv100）" className="mt-1">
                     通常レシピ→「100」または「100★〜★★★★」／
                     高難易度レシピ→「100◆」／
-                    コスモEX+高難易度→「100★★★★◆」
+                    コスモEX+高難易度→「100★★★★◆」。
+                    ただしコスモのEXPERT RECIPE（先駆者文明の再現ディスプレイ）は
+                    実測で通常係数のため「100★〜★★★★」です
                   </Note>
                   {draft.recipeLevel !== "" &&
                     !data.difficulties.some(
