@@ -99,6 +99,28 @@
 // destroy + beam repair) was measured and rejected: no step
 // improvement at +18% to several-x explored.
 //
+// DFS改善パス (2026-12-21, サイクル5/6): after the target passes,
+// a depth-first branch-and-bound search tries target = incumbent-1
+// with a separated-DP remaining-steps lower bound (quality and
+// progress tables over a unified CP+durability currency, RATE=1.4 /
+// bucket 20, ported from the cycle5 prototype), a per-signature
+// dominance cache, and children in candidate-generation order. Its
+// candidate generation applies the two relaxations measured in
+// cycles 2/3/5 ONLY inside this pass: マスターズメンド threshold
+// lowered to cumulative 10 (and the <55 cap dropped), and 下地加工
+// gated by its actual durability cost under 倹約系 / 匠の絶技
+// instead of a flat 20; 経過観察 is also a candidate here (the
+// oracle rotations use it), unlike the beam passes. The pass
+// repeats (target lowered again) up to DFS_IMPROVE_MAX_ITERATIONS
+// times with DFS_IMPROVE_NODE_BUDGET expansions per iteration; on
+// budget exhaustion it keeps the incumbent, so it can never worsen
+// the result (anytime). It runs sequentially in searchMacro itself
+// (the orchestrator), never inside a worker task: core passes run
+// through searchPool, but this pass runs after they finish, on the
+// calling thread, so no worker protocol change is needed. Shared
+// grouping singles pass dfsImprove: false (shared application is
+// unmeasured and the cost would multiply per single).
+//
 // ノイズ再スタート (noise restart, 超ハイスペック向け option, off by
 // default) adds a configurable number of further normal-beam
 // passes (default 8) whose scores carry ±5% multiplicative noise
@@ -249,6 +271,10 @@ export interface SearchOptions {
   targetDepth?: number;
   /** Internal: per-bucket cap override for target passes. */
   bucketCapOverride?: number;
+  /** Internal: DFS改善パス (see header). Undefined = on for a
+   *  top-level 手数最小 single search; searchSharedMacro's grouping
+   *  singles set false. Not a UI option. */
+  dfsImprove?: boolean;
 }
 
 /** Calm, aggregate progress for the UI: phase label, completed /
@@ -559,7 +585,7 @@ function waitSeconds(skill: SkillDef): number {
 }
 
 /** Actions worth expanding from this state. */
-function candidateActions(ctx: Context, s: State): string[] {
+function candidateActions(ctx: Context, s: State, dfsRelax = false): string[] {
   const { params, neededQualityGain } = ctx;
   // 品質の余裕最大 never switches to the endgame set: quality past the
   // target is exactly what it is maximizing.
@@ -579,7 +605,7 @@ function candidateActions(ctx: Context, s: State): string[] {
   // cumulative <= 30 マスターズメンド restores at least as much for
   // less CP (88 vs 112), so the perfect mend is dominated there and
   // needs no relativizing.
-  const mastersMendAt = Math.min(25, params.durabilityMax - 5);
+  const mastersMendAt = dfsRelax ? 10 : Math.min(25, params.durabilityMax - 5);
 
   if (s.turnsPassed === 0) {
     add("確信");
@@ -601,7 +627,7 @@ function candidateActions(ctx: Context, s: State): string[] {
       add("コスモステディハンド");
     }
     if (s.cumulative >= 30) add("パーフェクトメンド");
-    if (s.cumulative >= mastersMendAt && s.cumulative < 55) {
+    if (s.cumulative >= mastersMendAt && (dfsRelax || s.cumulative < 55)) {
       add("マスターズメンド");
     }
     add("作業");
@@ -654,7 +680,7 @@ function candidateActions(ctx: Context, s: State): string[] {
   if (s.cumulative >= 35) add("パーフェクトメンド");
   if (
     s.cumulative >= mastersMendAt &&
-    (ctx.options.objective === "quality" || s.cumulative < 55)
+    (dfsRelax || ctx.options.objective === "quality" || s.cumulative < 55)
   ) {
     add("マスターズメンド");
   }
@@ -704,7 +730,17 @@ function candidateActions(ctx: Context, s: State): string[] {
   if (s.prevSkillName === "加工") add("中級加工");
   if (s.prevSkillName === "中級加工" || s.prevSkillName === "経過観察") add("上級加工");
   if (s.buffs.wasteNot === 0) add("倹約加工");
-  if (durabilityRemaining >= 20 || s.buffs.trainedPerfection) add("下地加工");
+  if (dfsRelax) {
+    const prepCost = s.buffs.trainedPerfection
+      ? 0
+      : s.buffs.wasteNot > 0
+        ? 10
+        : 20;
+    if (durabilityRemaining >= prepCost) add("下地加工");
+  } else if (durabilityRemaining >= 20 || s.buffs.trainedPerfection) {
+    add("下地加工");
+  }
+  if (dfsRelax && s.prevSkillName !== "中級加工") add("経過観察");
   if (s.prevSkillName === "加工") add("洗練加工"); // non-combo is dominated by 加工
   if (s.inner >= 10) add("匠の神業");
   if (s.inner >= 5) add("ビエルゴの祝福");
@@ -716,7 +752,7 @@ function candidateActions(ctx: Context, s: State): string[] {
 
   return out.filter(
     (name) =>
-      !EXCLUDED.has(name) &&
+      (!EXCLUDED.has(name) || (dfsRelax && name === "経過観察")) &&
       (ctx.options.allowMeister || !MEISTER.has(name)) &&
       (ctx.options.allowCosmicSteadyHand ||
         (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
@@ -1015,6 +1051,189 @@ export function boundStepLowerBound(
     if (q >= qualEff && p >= progEff) return k;
   }
   return BOUND_MAXK;
+}
+
+
+// --- DFS改善パス (cycle5 prototype port) ---
+// Separated DP tables: quality table Q and progress table P over a
+// unified resource R = CP + RATE * (remaining durability incl.
+// Manipulation / 倹約 expected recovery and 匠の絶技 credit),
+// bucketed by SEP_BUCKET. Same relaxation as the prototype
+// (bound_table_prototype / dfs_improve.mjs): buffs treated by their
+// remaining counters, combos repeatable, ビエルゴ base 100+20*inner.
+export const DFS_IMPROVE_MAX_ITERATIONS = 3;
+export const DFS_IMPROVE_NODE_BUDGET = 1_000_000;
+const SEP_RATE = 1.4;
+const SEP_BUCKET = 20;
+const SEP_RMAX = 1240;
+const SEP_NB = Math.floor(SEP_RMAX / SEP_BUCKET) + 1;
+const SEP_KMAX = 40;
+const SEP_TACT: { name: string; pe: number; qe: number; dc: number; cp: number; ig: number }[] = [
+  ["確信", 300, 0, 10, 6, 0], ["作業", 120, 0, 10, 0, 0], ["模範作業", 180, 0, 10, 7, 0],
+  ["倹約作業", 180, 0, 5, 18, 0], ["下地作業", 360, 0, 20, 18, 0], ["精密作業", 150, 100, 10, 32, 1],
+  ["真価", 0, 300, 10, 6, 2], ["加工", 0, 100, 10, 18, 1], ["中級加工", 0, 125, 10, 18, 1],
+  ["上級加工", 0, 150, 10, 18, 1], ["倹約加工", 0, 100, 5, 25, 1], ["下地加工", 0, 200, 20, 40, 2],
+  ["洗練加工", 0, 100, 10, 24, 2], ["匠の神業", 0, 100, 0, 32, 1], ["ビエルゴの祝福", 0, 0, 10, 24, 0],
+  ["ヴェネレーション", 0, 0, 0, 18, 0], ["イノベーション", 0, 0, 0, 18, 0],
+  ["グレートストライド", 0, 0, 0, 32, 0], ["倹約", 0, 0, 0, 56, 0], ["長期倹約", 0, 0, 0, 98, 0],
+  ["匠の絶技", 0, 0, 0, 0, 0], ["経過観察", 0, 0, 0, 7, 0],
+].map((a) => ({ name: a[0] as string, pe: a[1] as number, qe: a[2] as number, dc: a[3] as number, cp: a[4] as number, ig: a[5] as number }));
+const sepCreditOf = (n: string): number => (n === "倹約" ? 40 : n === "長期倹約" ? 80 : n === "匠の絶技" ? 20 : 0);
+interface SepTables { Q: Float32Array; QS: number; qi: (b: number, i: number, inn: number, gs: number, tr: number, cb: number) => number; P: Float32Array; PS: number; pi: (b: number, ven: number, mus: number, tr: number) => number }
+let sepTables: SepTables | null = null;
+function buildSepTables(): SepTables {
+  if (sepTables) return sepTables;
+  const QS = SEP_NB * 11 * 5 * 4 * 2 * 3;
+  const Q = new Float32Array((SEP_KMAX + 1) * QS);
+  const qi = (b: number, i: number, inn: number, gs: number, tr: number, cb: number) => ((((b * 11 + i) * 5 + inn) * 4 + gs) * 2 + tr) * 3 + cb;
+  for (let k = 1; k <= SEP_KMAX; k++) {
+    const prev = Q.subarray((k - 1) * QS, k * QS), cur = Q.subarray(k * QS, (k + 1) * QS);
+    for (let b = 0; b < SEP_NB; b++) { const R = b * SEP_BUCKET;
+      for (let inner = 0; inner < 11; inner++) for (let inn = 0; inn < 5; inn++)
+      for (let gs = 0; gs < 4; gs++) for (let tr = 0; tr < 2; tr++) for (let cb = 0; cb < 3; cb++) {
+        let best = prev[qi(b, inner, inn, gs, tr, cb)] as number;
+        for (const a of SEP_TACT) {
+          if (a.pe > 0 && a.qe === 0) continue;
+          if (a.name === "真価" || a.name === "ヴェネレーション") continue;
+          if (a.name === "匠の神業" && inner < 10) continue;
+          if (a.name === "ビエルゴの祝福" && inner === 0) continue;
+          if (a.name === "匠の絶技" && tr) continue;
+          if (a.name === "グレートストライド" && gs > 0) continue;
+          if (a.name === "イノベーション" && inn > 1) continue;
+          let acp = a.cp;
+          if (a.name === "中級加工") acp = cb === 1 ? 18 : 32;
+          if (a.name === "上級加工") acp = cb === 2 ? 18 : 46;
+          const costR = acp + SEP_RATE * a.dc - SEP_RATE * sepCreditOf(a.name);
+          if (R < acp) continue;
+          const nb = Math.min(SEP_NB - 1, Math.ceil((R - costR) / SEP_BUCKET));
+          if (nb < 0) continue;
+          const baseQe = a.name === "ビエルゴの祝福" ? 100 + 20 * inner : a.qe;
+          const gain = baseQe ? baseQe * (1 + (inn > 0 ? 0.5 : 0) + (gs > 0 ? 1 : 0)) * (1 + 0.1 * inner) : 0;
+          const nInn = a.name === "イノベーション" ? 4 : Math.max(0, inn - 1);
+          const nGs = a.name === "グレートストライド" ? 3 : (baseQe > 0 ? 0 : Math.max(0, gs - 1));
+          const ig = a.name === "洗練加工" ? (cb === 1 ? 2 : 1) : a.ig;
+          const nInner = a.name === "ビエルゴの祝福" ? 0 : Math.min(10, inner + ig);
+          const nTr = (tr || a.name === "匠の絶技") ? 1 : 0;
+          const nCb = a.name === "加工" ? 1 : a.name === "中級加工" ? 2 : a.name === "経過観察" ? 2 : 0;
+          const v = gain + (prev[qi(nb, nInner, nInn, nGs, nTr, nCb)] as number);
+          if (v > best) best = v;
+        }
+        cur[qi(b, inner, inn, gs, tr, cb)] = best;
+      }
+    }
+    for (let b = 1; b < SEP_NB; b++) for (let j = 0; j < 11 * 5 * 4 * 2 * 3; j++) {
+      const i1 = b * 11 * 5 * 4 * 2 * 3 + j, i0 = (b - 1) * 11 * 5 * 4 * 2 * 3 + j;
+      if ((cur[i1] as number) < (cur[i0] as number)) cur[i1] = cur[i0] as number;
+    }
+  }
+  const PS = SEP_NB * 5 * 6 * 2;
+  const P = new Float32Array((SEP_KMAX + 1) * PS);
+  const pi = (b: number, ven: number, mus: number, tr: number) => (((b * 5 + ven) * 6 + mus) * 2 + tr);
+  for (let k = 1; k <= SEP_KMAX; k++) {
+    const prev = P.subarray((k - 1) * PS, k * PS), cur = P.subarray(k * PS, (k + 1) * PS);
+    for (let b = 0; b < SEP_NB; b++) { const R = b * SEP_BUCKET;
+      for (let ven = 0; ven < 5; ven++) for (let mus = 0; mus < 6; mus++) for (let tr = 0; tr < 2; tr++) {
+        let best = prev[pi(b, ven, mus, tr)] as number;
+        for (const a of SEP_TACT) {
+          if (a.pe === 0 && a.qe > 0) continue;
+          if (["イノベーション", "グレートストライド", "経過観察", "確信"].includes(a.name)) continue;
+          if (a.name === "匠の絶技" && tr) continue;
+          if (a.name === "ヴェネレーション" && ven > 1) continue;
+          const costR = a.cp + SEP_RATE * a.dc - SEP_RATE * sepCreditOf(a.name);
+          if (R < a.cp) continue;
+          const nb = Math.min(SEP_NB - 1, Math.ceil((R - costR) / SEP_BUCKET));
+          if (nb < 0) continue;
+          const gain = a.pe ? a.pe * (1 + (mus > 0 ? 1 : 0) + (ven > 0 ? 0.5 : 0)) : 0;
+          const nVen = a.name === "ヴェネレーション" ? 4 : Math.max(0, ven - 1);
+          const nMus = a.name === "確信" ? 5 : (a.pe > 0 ? 0 : Math.max(0, mus - 1));
+          const nTr = (tr || a.name === "匠の絶技") ? 1 : 0;
+          const v = gain + (prev[pi(nb, nVen, nMus, nTr)] as number);
+          if (v > best) best = v;
+        }
+        cur[pi(b, ven, mus, tr)] = best;
+      }
+    }
+    for (let b = 1; b < SEP_NB; b++) for (let j = 0; j < 5 * 6 * 2; j++) {
+      const i1 = b * 5 * 6 * 2 + j, i0 = (b - 1) * 5 * 6 * 2 + j;
+      if ((cur[i1] as number) < (cur[i0] as number)) cur[i1] = cur[i0] as number;
+    }
+  }
+  sepTables = { Q, QS, qi, P, PS, pi };
+  return sepTables;
+}
+function comboOf(s: State): number {
+  return s.prevSkillName === "加工" ? 1 : s.prevSkillName === "中級加工" ? 2 : s.prevSkillName === "経過観察" ? 3 : 0;
+}
+/** Remaining-steps lower bound from the separated tables. */
+function sepLbRem(ctx: Context, T: SepTables, s: State): number {
+  const R = Math.max(0, ctx.params.cp - s.cpTotal) + SEP_RATE * (Math.max(0, ctx.params.durabilityMax - s.cumulative) + s.buffs.manipulation * 5 + s.buffs.wasteNot * 10 + (s.buffs.trainedPerfection ? 20 : 0));
+  const bIdx = Math.min(SEP_NB - 1, Math.ceil(R / SEP_BUCKET));
+  const tr = s.usedTrained ? 1 : 0, cb = Math.min(2, comboOf(s));
+  const qReq = ctx.qualityUnit > 0 ? (ctx.neededQualityGain / ctx.qualityUnit) * 100 - (s.quality / ctx.qualityUnit) * 100 : 0;
+  const pReq = ctx.progressUnit > 0 ? (ctx.params.requiredProgress / ctx.progressUnit) * 100 - (s.progress / ctx.progressUnit) * 100 : 0;
+  for (let k = 0; k <= SEP_KMAX; k++) {
+    const q = T.Q[k * T.QS + T.qi(bIdx, s.inner, s.buffs.innovation, s.buffs.greatStrides, tr, cb)] as number;
+    const pr = T.P[k * T.PS + T.pi(bIdx, s.buffs.veneration, s.buffs.muscle, tr)] as number;
+    if (q >= qReq - 1e-9 && pr >= pReq - 1e-9) return k;
+  }
+  return Infinity;
+}
+function dfsDomKey(s: State): string {
+  const b = s.buffs;
+  return [s.inner, b.innovation, b.greatStrides, b.veneration, b.muscle, b.manipulation, b.wasteNot,
+    b.trainedPerfection ? 1 : 0, s.usedTrained ? 1 : 0, b.finalAppraisal, comboOf(s), s.turnsPassed === 0 ? 1 : 0,
+    b.heartAndSoul ? 1 : 0, b.cosmicSteadyHand, b.expedience ? 1 : 0, s.usedQuickInno ? 1 : 0, s.usedHeartSoul ? 1 : 0, s.usedCosmic ? 1 : 0].join(",");
+}
+interface DfsImproveOutcome { found: State | null; expanded: number; exhausted: boolean; aborted: boolean }
+/** One target-limited DFS (prototype dfsTarget port): children in
+ *  candidate-generation order, separated-DP bound pruning (at node
+ *  entry and pre-checked at child generation), signature dominance
+ *  cache. Budget counts expanded (visited) nodes. */
+function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean): DfsImproveOutcome {
+  const T = buildSepTables();
+  const root: State = {
+    parent: null, skillName: "", depth: 0, cpTotal: 0, progress: 0, quality: 0, inner: 0, cumulative: 0,
+    buffs: { ...EMPTY_BUFFS }, turnsPassed: 0, prevSkillName: "", usedTrained: false, usedQuickInno: false,
+    usedHeartSoul: false, usedCosmic: false, timeSeconds: 0, score: 0,
+  };
+  const cache = new Map<string, [number, number, number, number, number][]>();
+  let expanded = 0, aborted = false;
+  let found: State | null = null;
+  const search = (s: State, depth: number): boolean => {
+    if (aborted || found) return true;
+    expanded++;
+    if ((expanded & 0x3fff) === 0) {
+      if (expanded > nodeBudget || cancelled?.()) { aborted = true; return true; }
+    }
+    if (depth + sepLbRem(ctx, T, s) > target) return false;
+    const key = dfsDomKey(s);
+    const arr = cache.get(key);
+    if (arr) {
+      for (const e of arr) {
+        if (e[4] <= depth && e[0] >= s.progress && e[1] >= s.quality && e[2] <= s.cpTotal && e[3] <= s.cumulative) return false;
+      }
+      for (let j = arr.length - 1; j >= 0; j--) {
+        const e = arr[j] as [number, number, number, number, number];
+        if (e[4] >= depth && s.progress >= e[0] && s.quality >= e[1] && s.cpTotal <= e[2] && s.cumulative <= e[3]) arr.splice(j, 1);
+      }
+      arr.push([s.progress, s.quality, s.cpTotal, s.cumulative, depth]);
+    } else {
+      cache.set(key, [[s.progress, s.quality, s.cpTotal, s.cumulative, depth]]);
+    }
+    if (depth >= target) return false;
+    for (const name of candidateActions(ctx, s, true)) {
+      const ns = transition(ctx, s, name);
+      if (!ns) continue;
+      if (ns.progress >= ctx.params.requiredProgress && ns.quality >= ctx.neededQualityGain) { found = ns; return true; }
+      if (depth + 1 + sepLbRem(ctx, T, ns) > target) continue;
+      if (search(ns, depth + 1)) return true;
+      if (aborted) return true;
+    }
+    return false;
+  };
+  search(root, 0);
+  if (expanded > nodeBudget) aborted = true;
+  return { found, expanded, exhausted: !found && !aborted, aborted };
 }
 
 function score(ctx: Context, s: State): number {
@@ -1542,6 +1761,99 @@ export async function searchMacro(
       if (!improved) break;
     }
   }
+  // DFS改善パス: sequential, in this orchestrator (never in a
+  // worker), after the target passes. Iterates target = best-1 up
+  // to DFS_IMPROVE_MAX_ITERATIONS times, each with
+  // DFS_IMPROVE_NODE_BUDGET expansions; a found sequence is only
+  // adopted after simulate() verification (completion at the final
+  // step, no failure, CP within limit, quality target met, no
+  // usage-condition warnings), and is then passed through the same
+  // local improveSolution trim as core results. Budget exhaustion
+  // or exhaustion of the space simply keeps the incumbent.
+  let dfsExplored = 0;
+  if (
+    options.objective === "steps" &&
+    options.dfsImprove !== false &&
+    (options.aggressiveSearch !== false || options.deepSearch) &&
+    adopted.found &&
+    !noiseOnly &&
+    !options.aggressiveSteps &&
+    !options.linearInner &&
+    options.noiseSeed === undefined
+  ) {
+    const dfsCtx: Context = {
+      params: {
+        cp: params.cp,
+        craftsmanship: params.craftsmanship,
+        control: params.control,
+        durabilityMax: params.durabilityMax ?? 0,
+        requiredProgress: params.requiredProgress ?? 0,
+        requiredQuality: params.requiredQuality ?? 0,
+        cosmicSteadyHandAllowed: options.allowCosmicSteadyHand,
+      },
+      progressUnit: Math.floor(
+        (params.craftsmanship / difficulty.progDiv + 2) * difficulty.progFactor,
+      ),
+      qualityUnit: Math.floor(
+        (35 + params.control / difficulty.qualDiv) * difficulty.qualFactor,
+      ),
+      neededQualityGain: Math.max(
+        0,
+        (params.requiredQuality ?? 0) - options.initialQuality,
+      ),
+      byName: new Map(skills.map((s) => [s.name, s])),
+      options: { ...options, boundWeight: undefined, noiseSeed: undefined },
+      noiseRng: null,
+    };
+    for (let iter = 0; iter < DFS_IMPROVE_MAX_ITERATIONS; iter++) {
+      if (cancelled?.()) break;
+      const target = adopted.steps.length - 1;
+      if (target < 1) break;
+      const outcome = dfsImproveTarget(
+        dfsCtx,
+        target,
+        DFS_IMPROVE_NODE_BUDGET,
+        cancelled,
+      );
+      dfsExplored += outcome.expanded;
+      if (!outcome.found) break;
+      const seq = reconstruct(outcome.found);
+      const sim = simulate(
+        { ...params, cosmicSteadyHandAllowed: options.allowCosmicSteadyHand },
+        difficulty,
+        skills,
+        seq,
+        { skipRequiredDurability: true },
+      );
+      const valid =
+        sim.completeStep === seq.length &&
+        sim.failStep === null &&
+        sim.totalCp <= params.cp &&
+        sim.totalQuality + options.initialQuality >=
+          (params.requiredQuality ?? 0) &&
+        sim.steps.every((st) => st.warnings.length === 0);
+      if (!valid) break;
+      const improved = improveSolution(
+        { ...params, cosmicSteadyHandAllowed: options.allowCosmicSteadyHand },
+        difficulty,
+        skills,
+        seq,
+        options,
+      );
+      if (improved.steps.length >= adopted.steps.length) break;
+      adopted = {
+        ...adopted,
+        found: true,
+        steps: improved.steps,
+        totalCp: improved.totalCp,
+        totalProgress: improved.totalProgress,
+        totalQuality: improved.totalQuality,
+        timeSeconds: improved.timeSeconds,
+        closest: null,
+      };
+      onInterimResult?.(adopted);
+    }
+  }
   return {
     ...adopted,
     noiseUpdate:
@@ -1551,7 +1863,7 @@ export async function searchMacro(
             baselineCp: preNoise?.found ? preNoise.totalCp : null,
           }
         : null,
-    explored: results.reduce((sum, r) => sum + r.explored, 0) + targetExplored,
+    explored: results.reduce((sum, r) => sum + r.explored, 0) + targetExplored + dfsExplored,
     elapsedMs: performance.now() - started,
     parallelWorkers: workers,
   };
@@ -3863,6 +4175,7 @@ export async function searchSharedMacro(
         noiseOnly: options.noiseOnly,
         maxParallelWorkers: options.maxParallelWorkers,
         progressLabel: recipe.name,
+        dfsImprove: false,
       },
       (info) =>
         updateInFlight(`single-${index}`, info.explored, info.activeTasks),
