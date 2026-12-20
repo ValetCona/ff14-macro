@@ -1655,8 +1655,13 @@ async function searchMacroCore(
           const qualRemEff = ctx.qualityUnit > 0 ? (Math.max(0, ctx.neededQualityGain - next.quality) / ctx.qualityUnit) * 100 : 0;
           const progRemEff = ctx.progressUnit > 0 ? (Math.max(0, requiredProgress - next.progress) / ctx.progressUnit) * 100 : 0;
           if (
-            qualRemEff > qualityUpperBoundEff(ctx, next, stepsLeft) ||
-            progRemEff > progressUpperBoundEff(ctx, next, stepsLeft)
+            // Safety margin: the bound omits some actions
+            // （真価・匠の絶技・精密作業の同時稼ぎ等）, so it is not a
+            // strict upper bound; prune only clear shortfalls.
+            // Without the margin the hardest benchmark case
+            // (Lv100 finished, CP-120) lost its only solution.
+            qualRemEff > qualityUpperBoundEff(ctx, next, stepsLeft) * 1.25 + 300 ||
+            progRemEff > progressUpperBoundEff(ctx, next, stepsLeft) * 1.25 + 300
           ) {
             continue;
           }
