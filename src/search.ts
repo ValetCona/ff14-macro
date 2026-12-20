@@ -84,6 +84,21 @@
 // toggle states are saved in the stat profile; here they arrive as
 // the deepSearch / aggressiveSearch options.
 //
+// 緩和DP bound + 目標手数パス (2026-12-20, benchmarked against
+// Raphael optima on 40 cases): a relaxed DP over a unified
+// CP+durability currency gives optimistic quality/progress upper
+// bounds; states that cannot finish within maxSteps even under the
+// bound are pruned, and the score penalizes bound shortfall within
+// the estimated remaining steps. After the standard passes find an
+// incumbent of L steps, target passes re-search with maxSteps = L-1,
+// bound horizon = L-1, bucket cap 10 and beam 15000 (three scoring
+// variants in parallel), repeating while they improve. Together:
+// mean step gap 0.94 -> 0.65, optimal 9/36 -> 14/36, explored +15%.
+// For 手数最小 this replaces the deep pass; deep remains for the
+// other objectives and the shared search. LNS (suffix/segment
+// destroy + beam repair) was measured and rejected: no step
+// improvement at +18% to several-x explored.
+//
 // ノイズ再スタート (noise restart, 超ハイスペック向け option, off by
 // default) adds a configurable number of further normal-beam
 // passes (default 8) whose scores carry ±5% multiplicative noise
@@ -226,6 +241,14 @@ export interface SearchOptions {
   maxParallelWorkers?: number;
   /** Internal: label prefix for progress display (recipe name). */
   progressLabel?: string;
+  /** Internal: relaxed-DP bound penalty weight (steps objective).
+   *  searchMacro sets 1 for the standard passes and 2 for the
+   *  target-depth passes. Undefined = off. */
+  boundWeight?: number;
+  /** Internal: target depth for the bound horizon in target passes. */
+  targetDepth?: number;
+  /** Internal: per-bucket cap override for target passes. */
+  bucketCapOverride?: number;
 }
 
 /** Calm, aggregate progress for the UI: phase label, completed /
@@ -329,6 +352,7 @@ function selectBeam<T>(
   bucketKeyOf: (s: T) => string,
   baseBeamWidth: number,
   deepSearch: boolean | undefined,
+  bucketCap: number = NORMAL_BUCKET_CAP,
 ): T[] {
   const nextBeam: T[] = [];
   const selected = new Set<T>();
@@ -346,7 +370,7 @@ function selectBeam<T>(
     if (selected.has(s)) continue;
     const key = bucketKeyOf(s);
     const count = bucketCounts.get(key) ?? 0;
-    if (count >= NORMAL_BUCKET_CAP) continue;
+    if (count >= bucketCap) continue;
     bucketCounts.set(key, count + 1);
     selected.add(s);
     nextBeam.push(s);
@@ -860,6 +884,134 @@ function transition(ctx: Context, s: State, skillName: string): State | null {
   return next;
 }
 
+
+// --- Relaxed DP bound ---
+// Resource currency R = CP + durability * 2.93 (mend exchange rate),
+// bucketed by 10. qualUB[k][r][inner][innov][gs] = max quality
+// efficiency reachable in k steps; progUB[k][r][ven][muscle] likewise
+// for progress. Buffs are treated as permanent and combos repeatable,
+// so these are optimistic upper bounds (relaxation).
+const BOUND_MAXK = 40;
+const BOUND_MAXR = 130;
+let boundTables: { qual: Float32Array; prog: Float32Array } | null = null;
+function buildBoundTables() {
+  if (boundTables) return boundTables;
+  const R1 = BOUND_MAXR + 1;
+  const qual = new Float32Array((BOUND_MAXK + 1) * R1 * 11 * 2 * 2);
+  const qi = (k: number, r: number, inner: number, innov: number, gs: number) =>
+    (((k * R1 + r) * 11 + inner) * 2 + innov) * 2 + gs;
+  const touches: [number, number][] = [[100, 40], [125, 47], [150, 47], [200, 99]];
+  for (let k = 1; k <= BOUND_MAXK; k++) {
+    for (let r = 0; r <= BOUND_MAXR; r++) {
+      const R = r * 10;
+      for (let inner = 0; inner <= 10; inner++) {
+        const multI = 1 + 0.1 * inner;
+        for (let innov = 0; innov <= 1; innov++) {
+          for (let gs = 0; gs <= 1; gs++) {
+            let best = qual[qi(k - 1, r, inner, innov, gs)] as number;
+            const m = multI * (1 + 0.5 * innov);
+            for (const [eff, cost] of touches) {
+              if (R >= cost) {
+                const v = eff * m + (qual[qi(k - 1, Math.floor((R - cost) / 10), Math.min(10, inner + 1), innov, gs)] as number);
+                if (v > best) best = v;
+              }
+            }
+            if (R >= 53 && inner > 0) {
+              const mm = multI * (1 + 0.5 * innov + (gs ? 1 : 0));
+              const v = (100 + 20 * inner) * mm + (qual[qi(k - 1, Math.floor((R - 53) / 10), 0, innov, 0)] as number);
+              if (v > best) best = v;
+            }
+            if (!innov && R >= 18) {
+              const v = qual[qi(k - 1, Math.floor((R - 18) / 10), inner, 1, gs)] as number;
+              if (v > best) best = v;
+            }
+            if (!gs && R >= 32) {
+              const v = qual[qi(k - 1, Math.floor((R - 32) / 10), inner, innov, 1)] as number;
+              if (v > best) best = v;
+            }
+            qual[qi(k, r, inner, innov, gs)] = best;
+          }
+        }
+      }
+    }
+  }
+  const prog = new Float32Array((BOUND_MAXK + 1) * R1 * 2 * 2);
+  const pi = (k: number, r: number, ven: number, mus: number) =>
+    ((k * R1 + r) * 2 + ven) * 2 + mus;
+  const progActions: [number, number][] = [[360, 77], [180, 36], [100, 47]];
+  for (let k = 1; k <= BOUND_MAXK; k++) {
+    for (let r = 0; r <= BOUND_MAXR; r++) {
+      const R = r * 10;
+      for (let ven = 0; ven <= 1; ven++) {
+        for (let mus = 0; mus <= 1; mus++) {
+          let best = prog[pi(k - 1, r, ven, mus)] as number;
+          const m = 1 + 0.5 * ven + (mus ? 1 : 0);
+          for (const [eff, cost] of progActions) {
+            if (R >= cost) {
+              const v = eff * m + (prog[pi(k - 1, Math.floor((R - cost) / 10), ven, 0)] as number);
+              if (v > best) best = v;
+            }
+          }
+          if (!ven && R >= 18) {
+            const v = prog[pi(k - 1, Math.floor((R - 18) / 10), 1, mus)] as number;
+            if (v > best) best = v;
+          }
+          prog[pi(k, r, ven, mus)] = best;
+        }
+      }
+    }
+  }
+  boundTables = { qual, prog };
+  return boundTables;
+}
+function boundResourceBucket(ctx: Context, s: State): number {
+  const cpLeft = Math.max(0, ctx.params.cp - s.cpTotal);
+  const durLeft = Math.max(0, ctx.params.durabilityMax - s.cumulative);
+  const manipValue = s.buffs.manipulation * 5 * 2.93;
+  const wasteValue = Math.min(s.buffs.wasteNot, 8) * 5 * 2.93;
+  const R = cpLeft + durLeft * 2.93 + manipValue + wasteValue;
+  return Math.min(BOUND_MAXR, Math.floor(R / 10));
+}
+function qualityUpperBoundEff(ctx: Context, s: State, steps: number): number {
+  const { qual } = buildBoundTables();
+  const R1 = BOUND_MAXR + 1;
+  const k = Math.max(0, Math.min(BOUND_MAXK, steps));
+  const r = boundResourceBucket(ctx, s);
+  const idx = (((k * R1 + r) * 11 + Math.min(10, s.inner)) * 2 + (s.buffs.innovation > 0 ? 1 : 0)) * 2 + (s.buffs.greatStrides > 0 ? 1 : 0);
+  return qual[idx] as number;
+}
+function progressUpperBoundEff(ctx: Context, s: State, steps: number): number {
+  const { prog } = buildBoundTables();
+  const R1 = BOUND_MAXR + 1;
+  const k = Math.max(0, Math.min(BOUND_MAXK, steps));
+  const r = boundResourceBucket(ctx, s);
+  const idx = ((k * R1 + r) * 2 + (s.buffs.veneration > 0 ? 1 : 0)) * 2 + (s.buffs.muscle > 0 ? 1 : 0);
+  return prog[idx] as number;
+}
+/** Optimistic remaining-steps lower bound from the DP tables:
+ *  smallest k whose quality and progress upper bounds both cover
+ *  the remaining work (resource double-counted, hence a bound). */
+export function boundStepLowerBound(
+  params: MacroParams,
+  difficulty: DifficultyDef,
+  initialQuality: number,
+): number {
+  const progressUnit = Math.floor((params.craftsmanship / difficulty.progDiv + 2) * difficulty.progFactor);
+  const qualityUnit = Math.floor((35 + params.control / difficulty.qualDiv) * difficulty.qualFactor);
+  const progEff = progressUnit > 0 ? ((params.requiredProgress ?? 0) / progressUnit) * 100 : 0;
+  const qualEff = qualityUnit > 0 ? (Math.max(0, (params.requiredQuality ?? 0) - initialQuality) / qualityUnit) * 100 : 0;
+  const { qual, prog } = buildBoundTables();
+  const R1 = BOUND_MAXR + 1;
+  const R = params.cp + (params.durabilityMax ?? 0) * 2.93;
+  const r = Math.min(BOUND_MAXR, Math.floor(R / 10));
+  for (let k = 0; k <= BOUND_MAXK; k++) {
+    const q = qual[(((k * R1 + r) * 11 + 0) * 2 + 0) * 2 + 0] as number;
+    const p = prog[((k * R1 + r) * 2 + 0) * 2 + 0] as number;
+    if (q >= qualEff && p >= progEff) return k;
+  }
+  return BOUND_MAXK;
+}
+
 function score(ctx: Context, s: State): number {
   // Estimated total cost to finish from this state (lower is better,
   // negated). Ranking by progress/quality ratios alone prunes the
@@ -983,6 +1135,17 @@ Math.min(params.durabilityMax - s.cumulative, durabilityNeeded) * 1.4;
     creditScale * (durabilityValue + innerValue + buffValue) +
     stepWeight * (s.depth + estimatedRemainingSteps) +
     timePenalty;
+  // Bound penalty: if even the optimistic DP upper
+  // bound cannot cover the remaining quality/progress within the
+  // estimated remaining steps, penalize the shortfall.
+  if ((options.boundWeight ?? 0) > 0 && !qualityObjective) {
+    const h = Math.max(1, Math.min(40, options.targetDepth ? options.targetDepth - s.depth : Math.round(estimatedRemainingSteps)));
+    const qualRemEff = ctx.qualityUnit > 0 ? (qualityRemaining / ctx.qualityUnit) * 100 : 0;
+    const progRemEff = ctx.progressUnit > 0 ? (progressRemaining / ctx.progressUnit) * 100 : 0;
+    const qualShort = Math.max(0, qualRemEff - qualityUpperBoundEff(ctx, s, h));
+    const progShort = Math.max(0, progRemEff - progressUpperBoundEff(ctx, s, h));
+    estimatedTotal += (options.boundWeight as number) * (qualShort / 9 + progShort / 15);
+  }
   // Noise-restart pass: ±5% multiplicative noise on the estimated
   // total, drawn per scored state, so the beam keeps a different
   // mix of near-tied states than the unbiased passes do.
@@ -1129,7 +1292,10 @@ export async function searchMacro(
     params,
     difficulty,
     skills,
-    options: passOptions,
+    options: {
+      boundWeight: options.objective === "steps" ? 1 : undefined,
+      ...passOptions,
+    },
   });
   // Extra evaluation passes exist for 手数最小 only, and only at the
   // top level (a core pass never spawns its own passes).
@@ -1153,7 +1319,15 @@ export async function searchMacro(
           noiseSeed: undefined,
         }),
       ];
-  if (!noiseOnly && options.deepSearch) {
+  // For 手数最小 the deep pass is replaced by the target-depth
+  // passes below (benchmarked 2026-12-20: mean gap 0.65 at ~1/3 the
+  // explored count of deep). Deep remains for 品質の余裕最大 /
+  // 実行時間最小 and the shared search.
+  const deepIndex =
+    !noiseOnly && options.deepSearch && options.objective !== "steps"
+      ? tasks.length
+      : -1;
+  if (deepIndex >= 0) {
     tasks.push(
       pass("深掘りモード", {
         ...options,
@@ -1263,8 +1437,7 @@ export async function searchMacro(
     },
   });
   const normal = noiseOnly ? null : (results[0] as SearchResult);
-  const deep =
-    !noiseOnly && options.deepSearch ? (results[1] as SearchResult) : null;
+  const deep = deepIndex >= 0 ? (results[deepIndex] as SearchResult) : null;
   let standard = normal;
   if (deep && normal) {
     if (!deep.found) {
@@ -1318,6 +1491,52 @@ export async function searchMacro(
   if (!adopted) {
     adopted = results[noiseIndices[0] ?? 0] as SearchResult;
   }
+  // Anytime target passes: try to beat the incumbent
+  // by one step with bound-horizon scoring and a wider bucket cap.
+  let targetExplored = 0;
+  if (
+    options.objective === "steps" &&
+    (options.aggressiveSearch !== false || options.deepSearch) &&
+    adopted.found &&
+    !noiseOnly &&
+    !options.aggressiveSteps &&
+    !options.linearInner &&
+    options.noiseSeed === undefined
+  ) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const targetDepth = adopted.steps.length - 1;
+      if (targetDepth < 1) break;
+      const variant = (label: string, vo: Partial<SearchOptions>): SearchTask =>
+        pass(label, {
+          ...options,
+          deepSearch: false,
+          maxSteps: targetDepth,
+          targetDepth,
+          boundWeight: 2,
+          bucketCapOverride: 10,
+          beamWidth: 15000,
+          noiseSeed: undefined,
+          ...vo,
+        });
+      const allVariants = [
+        variant("目標手数・通常", { aggressiveSteps: false, linearInner: false }),
+        variant("目標手数・積極", { aggressiveSteps: true, linearInner: false }),
+        variant("目標手数・線形", { aggressiveSteps: false, linearInner: true }),
+      ];
+      const targetTasks = allVariants;
+      const targetResults = await runSearchTasks<SearchResult>(targetTasks, {
+        maxWorkers: options.maxParallelWorkers,
+        workerCap: options.parallelBoost ? BOOSTED_WORKER_CAP : undefined,
+        cancelled,
+      });
+      targetExplored += targetResults.reduce((sum, r) => sum + r.explored, 0);
+      let improved = false;
+      for (const r of targetResults) {
+        if (consider(r as SearchResult)) improved = true;
+      }
+      if (!improved) break;
+    }
+  }
   return {
     ...adopted,
     noiseUpdate:
@@ -1327,7 +1546,7 @@ export async function searchMacro(
             baselineCp: preNoise?.found ? preNoise.totalCp : null,
           }
         : null,
-    explored: results.reduce((sum, r) => sum + r.explored, 0),
+    explored: results.reduce((sum, r) => sum + r.explored, 0) + targetExplored,
     elapsedMs: performance.now() - started,
     parallelWorkers: workers,
   };
@@ -1431,6 +1650,17 @@ async function searchMacroCore(
         explored++;
         const next = transition(ctx, state, action);
         if (!next) continue;
+        if ((options.boundWeight ?? 0) > 0 && options.objective === "steps") {
+          const stepsLeft = options.maxSteps - next.depth;
+          const qualRemEff = ctx.qualityUnit > 0 ? (Math.max(0, ctx.neededQualityGain - next.quality) / ctx.qualityUnit) * 100 : 0;
+          const progRemEff = ctx.progressUnit > 0 ? (Math.max(0, requiredProgress - next.progress) / ctx.progressUnit) * 100 : 0;
+          if (
+            qualRemEff > qualityUpperBoundEff(ctx, next, stepsLeft) ||
+            progRemEff > progressUpperBoundEff(ctx, next, stepsLeft)
+          ) {
+            continue;
+          }
+        }
         if (
           next.progress >= requiredProgress &&
           (options.objective === "quality" ||
@@ -1504,7 +1734,7 @@ async function searchMacroCore(
     nearMisses.sort((a, b) => a.score - b.score);
     if (nearMisses.length > 60) nearMisses.length = 60;
 
-beam = selectBeam(pool, (s) => bucketKey(ctx, s), beamWidth, options.deepSearch);
+beam = selectBeam(pool, (s) => bucketKey(ctx, s), beamWidth, options.deepSearch, options.bucketCapOverride ?? NORMAL_BUCKET_CAP);
 
     onProgress?.({
       depth,
@@ -1593,6 +1823,7 @@ beam = selectBeam(pool, (s) => bucketKey(ctx, s), beamWidth, options.deepSearch)
     closest: null,
   };
 }
+
 
 /**
  * Local improvement of a found sequence: greedily remove steps and try
