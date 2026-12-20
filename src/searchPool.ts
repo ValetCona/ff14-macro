@@ -106,12 +106,12 @@ interface RunOptions {
   /** Raises the intended pool size cap above the default 6 (the
    *  independent 並列実行数引き上げ option passes
    *  BOOSTED_WORKER_CAP so a high-end machine's cores can be used,
-   *  whether or not ノイズ再スタート is on). */
+   *  regardless of other options). */
   workerCap?: number;
 }
 
 /** Worker cap while 並列実行数引き上げ is on: cores-1 up to 15.
- *  This is independent of ノイズ再スタート; it only changes how
+ *  It only changes how
  *  many independent searches run at once, never which searches run
  *  or which result is adopted. */
 export const BOOSTED_WORKER_CAP = 15;
@@ -281,7 +281,7 @@ function scheduleIdleTerminate(): void {
 }
 /** Concurrency cap of the current run, set by ensureSearchPool.
  *  The pool may hold more workers than the cap (grown for a
- *  ノイズ再スタート run); dispatch keeps the extras idle so a later
+ *  boosted run); dispatch keeps the extras idle so a later
  *  normal run is back to the default cap. */
 let activeWorkerCap = 6;
 let nextId = 1;

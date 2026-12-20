@@ -74,23 +74,13 @@ const profileSchema = z.object({
   deepSearchOn: z.boolean(),
   aggressiveEvalOn: z.boolean(),
   groupingStrategy: z.enum(["mid", "legacy", "both"]),
-  // ノイズ再スタート mode. The default keeps state documents and
-  // backups saved before this preference existed readable (they
-  // read as "off") instead of failing the parse and starting fresh.
-  noiseRestart: z.enum(["off", "fixed", "random"]).default("off"),
-  // Noise-restart passes per search (shared by シード固定 /
-  // シードランダム）. Older documents read as the previous fixed 8.
-  noiseRestartCount: z.number().int().min(1).max(32).default(8),
-  // Per-mode counts (シード固定 / シードランダム are independent).
-  // Optional so older documents fall back to the shared count above.
-  noiseRestartCountFixed: z.number().int().min(1).max(32).optional(),
-  noiseRestartCountRandom: z.number().int().min(1).max(32).optional(),
-  // 並列実行数引き上げ: independent of ノイズ再スタート, default
+  // 並列実行数引き上げ: independent, default
   // off. Older documents read as off; the actual worker count
   // still depends on the reported thread count (threads-1,
   // capped at 15 instead of 6).
   parallelBoostOn: z.boolean().default(false),
   foodProposalOn: z.boolean().default(false),
+  certifyOn: z.boolean().default(false),
   // Search preferences independent of recipe sets. Defaults keep
   // older stored profiles and backups readable.
   autoMaxSteps: z.number().int().min(5).max(60).default(30),

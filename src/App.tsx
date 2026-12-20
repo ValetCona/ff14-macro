@@ -86,20 +86,13 @@ interface ProfileDraft {
   // only the mid-size-first cover, "legacy" （大規模優先） only the
   // largest-first cover, "both" runs both and adopts fewer groups.
   groupingStrategy: "mid" | "legacy" | "both";
-  // ノイズ再スタート mode （超ハイスペック向け): "off" (default),
-  // "fixed" (same seeds every run, idempotent), or "random" (fresh
-  // seeds; the result may change between runs). Fixed and random
-  // keep independent counts, each defaulting to 8.
-  noiseRestart: "off" | "fixed" | "random";
-  noiseRestartCountFixed: number;
-  noiseRestartCountRandom: number;
   // 並列実行数引き上げ (default off, spec-dependent): raise the
-  // worker cap from 6 to threads-1 (max 15), independently of
-  // ノイズ再スタート.
+  // worker cap from 6 to threads-1 (max 15).
   parallelBoostOn: boolean;
   // 失敗時の食事・薬品提案 (default off): keep near-miss candidates
   // (incl. CP-headroom side beam) during search.
   foodProposalOn: boolean;
+  certifyOn: boolean;
   // Search preferences saved independently of recipe sets.
   autoMaxSteps: number;
   sharedTailOverrunOn: boolean;
@@ -121,11 +114,9 @@ function toProfileDraft(p: Profile): ProfileDraft {
     deepSearchOn: p.deepSearchOn,
     aggressiveEvalOn: p.aggressiveEvalOn,
     groupingStrategy: p.groupingStrategy,
-    noiseRestart: p.noiseRestart,
-    noiseRestartCountFixed: p.noiseRestartCountFixed ?? p.noiseRestartCount,
-    noiseRestartCountRandom: p.noiseRestartCountRandom ?? p.noiseRestartCount,
     parallelBoostOn: p.parallelBoostOn,
     foodProposalOn: p.foodProposalOn ?? false,
+    certifyOn: p.certifyOn ?? false,
     autoMaxSteps: p.autoMaxSteps,
     sharedTailOverrunOn: p.sharedTailOverrunOn,
     sharedTailOverrunCount: p.sharedTailOverrunCount,
@@ -159,23 +150,9 @@ function fromProfileDraft(p: ProfileDraft): Profile {
     deepSearchOn: p.deepSearchOn,
     aggressiveEvalOn: p.aggressiveEvalOn,
     groupingStrategy: p.groupingStrategy,
-    noiseRestart: p.noiseRestart,
-    // Legacy shared count kept for older readers; per-mode counts
-    // below are authoritative.
-    noiseRestartCount: Math.min(
-      32,
-      Math.max(1, Math.trunc(p.noiseRestartCountFixed) || 8),
-    ),
-    noiseRestartCountFixed: Math.min(
-      32,
-      Math.max(1, Math.trunc(p.noiseRestartCountFixed) || 8),
-    ),
-    noiseRestartCountRandom: Math.min(
-      32,
-      Math.max(1, Math.trunc(p.noiseRestartCountRandom) || 8),
-    ),
     parallelBoostOn: p.parallelBoostOn,
     foodProposalOn: p.foodProposalOn,
+    certifyOn: p.certifyOn,
     autoMaxSteps: Math.min(
       60,
       Math.max(5, Math.trunc(p.autoMaxSteps) || 30),
@@ -1375,11 +1352,9 @@ export function App() {
   const deepSearchOn = profileDraft?.deepSearchOn ?? true;
   const aggressiveEvalOn = profileDraft?.aggressiveEvalOn ?? true;
   const groupingStrategy = profileDraft?.groupingStrategy ?? "mid";
-  const noiseRestart = profileDraft?.noiseRestart ?? "off";
-  const noiseRestartCountFixed = profileDraft?.noiseRestartCountFixed ?? 8;
-  const noiseRestartCountRandom = profileDraft?.noiseRestartCountRandom ?? 8;
   const parallelBoostOn = profileDraft?.parallelBoostOn ?? false;
   const foodProposalOn = profileDraft?.foodProposalOn ?? false;
+  const certifyOn = profileDraft?.certifyOn ?? false;
   const autoMaxSteps = profileDraft?.autoMaxSteps ?? 30;
   const sharedTailOverrunOn = profileDraft?.sharedTailOverrunOn ?? false;
   const sharedTailOverrunCount = profileDraft?.sharedTailOverrunCount ?? 2;
@@ -2570,19 +2545,6 @@ export function App() {
                 onGroupingStrategyChange={(strategy) =>
                   updateProfile({ groupingStrategy: strategy })
                 }
-                noiseRestart={noiseRestart}
-                onNoiseRestartChange={(mode) =>
-                  updateProfile({ noiseRestart: mode })
-                }
-                noiseRestartCountFixed={noiseRestartCountFixed}
-                noiseRestartCountRandom={noiseRestartCountRandom}
-                onNoiseRestartCountChange={(mode, count) =>
-                  updateProfile(
-                    mode === "fixed"
-                      ? { noiseRestartCountFixed: count }
-                      : { noiseRestartCountRandom: count },
-                  )
-                }
                 parallelBoostOn={parallelBoostOn}
                 onParallelBoostChange={(on) =>
                   updateProfile({ parallelBoostOn: on })
@@ -2590,6 +2552,10 @@ export function App() {
                 foodProposalOn={foodProposalOn}
                 onFoodProposalChange={(on) =>
                   updateProfile({ foodProposalOn: on })
+                }
+                certifyOn={certifyOn}
+                onCertifyChange={(on) =>
+                  updateProfile({ certifyOn: on })
                 }
                 maxSteps={autoMaxSteps}
                 onMaxStepsChange={(count) =>

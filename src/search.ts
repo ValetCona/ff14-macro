@@ -118,41 +118,21 @@
 // (the orchestrator), never inside a worker task: core passes run
 // through searchPool, but this pass runs after they finish, on the
 // calling thread, so no worker protocol change is needed. Shared
-// grouping singles pass dfsImprove: false (shared application is
-// unmeasured and the cost would multiply per single).
+// grouping singles also run it (v2.0: measured in
+// v2-shared-experiments.md — individual totals -7/-4 steps on the
+// two benchmark sets at +0.1%..+17.5% explored, no total-step
+// regression).
 //
-// ノイズ再スタート (noise restart, 超ハイスペック向け option, off by
-// default) adds a configurable number of further normal-beam
-// passes (default 8) whose scores carry ±5% multiplicative noise
-// from a seeded PRNG, keeping the best result. Each restart costs
-// roughly one normal-beam search, so the added CPU work is about
-// count x a normal search; with spare parallel workers the
-// wall-clock increase can be much smaller, while a saturated pool
-// (or shared-macro subset trials, where it runs per trial) queues
-// the extra passes. The noise breaks the beam's systematic bias
-// toward one family of rotations; experiment (2026-12-15, same 7
-// recipes): 110 -> 105 steps with 8 restarts. "fixed" mode derives
-// its seeds deterministically from one base seed
-// (seed_i = hash(base, i)), so the same input always yields the
-// same result (idempotent, though the quality of the outcome is
-// seed-dependent), and raising the restart count keeps the leading
-// seeds — the best result can only improve; "random" draws fresh
-// seeds each run and the result may change between runs. In random
-// mode the UI offers a retry that reruns only the noise passes
-// with fresh seeds (noiseOnly) and keeps the better of that and
-// the previous best, so the deterministic passes are not paid for
-// again; fixed mode needs no retry (same result). It applies to
-// 手数最小 only (single / 個別 / shared, including grouping
-// singles and subset trials).
+// v2.0: ノイズ再スタートは廃止し、決定的パス＋DFS改善パスに一本化した。
 //
 // 並列実行数引き上げ is a separate option: it raises the
 // worker-pool cap from 6 to BOOSTED_WORKER_CAP (15), i.e.
-// threads-1 up to 15, whether or not noise restart is on. It only
+// threads-1 up to 15, It only
 // changes how many independent searches run at once.
 //
 // Parallelism: the beam search itself is sequential, but the
 // independent core searches around it (normal / deep / aggressive /
-// linear / noise-restart passes, grouping singles, speculative
+// linear passes, grouping singles, speculative
 // subset trials within a size
 // tier, 個別モード rows) run through the Web Worker pool in
 // searchPool.ts, with sequential local execution as the fallback
@@ -179,29 +159,6 @@ import {
 } from "./searchPool";
 
 export type SearchObjective = "quality" | "steps" | "time";
-
-/** ノイズ再スタート mode （超ハイスペック向け, saved preference,
- *  default "off"): "fixed" runs the configured number of noise
- *  passes with the same seed list every time (idempotent),
- *  "random" draws fresh seeds per search (the result may differ
- *  between runs). */
-export type NoiseRestartMode = "off" | "fixed" | "random";
-
-/** Default / bounds for the configurable noise-restart count. */
-export const DEFAULT_NOISE_RESTART_COUNT = 8;
-export const MAX_NOISE_RESTART_COUNT = 32;
-
-export function normalizeNoiseRestartCount(
-  count: number | undefined,
-): number {
-  if (count === undefined || !Number.isFinite(count)) {
-    return DEFAULT_NOISE_RESTART_COUNT;
-  }
-  return Math.min(
-    MAX_NOISE_RESTART_COUNT,
-    Math.max(1, Math.trunc(count)),
-  );
-}
 
 export interface SearchOptions {
   objective: SearchObjective;
@@ -233,29 +190,13 @@ export interface SearchOptions {
    *  手数最小 search (see the header comment). Not a UI option;
    *  searchMacro sets it for its own second pass. */
   aggressiveSteps?: boolean;
-  /** ノイズ再スタート mode for 手数最小 (see the header comment).
-   *  Undefined = "off". Ignored for other objectives. */
-  noiseRestart?: NoiseRestartMode;
-  /** Noise-restart passes per search (1-32, default 8), shared by
-   *  シード固定 / シードランダム. */
-  noiseRestartCount?: number;
   /** 並列実行数引き上げ: raise the worker cap to threads-1
-   *  (max 15) instead of 6, independently of ノイズ再スタート. */
+   *  (max 15) instead of 6. */
   parallelBoost?: boolean;
-  /** Retry in シードランダム mode: run only the noise passes
-   *  (fresh seeds) and skip the deterministic normal / deep /
-   *  aggressive / linear passes. The caller compares the result
-   *  with the previous best and keeps the better one. Ignored
-   *  unless noiseRestart is set. */
-  noiseOnly?: boolean;
   /** Internal: linear Inner Quiet valuation (inner*5, +10 at 10
    *  stacks, max 60) for the linear pass of a 手数最小 search.
    *  Not a UI option; searchMacro sets it for that pass. */
   linearInner?: boolean;
-  /** Internal: PRNG seed for one noise-restart pass; the score
-   *  carries ±5% multiplicative noise drawn from it. Not a UI
-   *  option; searchMacro sets it per noise pass. */
-  noiseSeed?: number;
   /** Parallel worker cap for the independent passes of this search.
    *  1 forces sequential local
    *  execution; undefined uses the worker pool default. Not a UI
@@ -273,8 +214,14 @@ export interface SearchOptions {
   bucketCapOverride?: number;
   /** Internal: DFS改善パス (see header). Undefined = on for a
    *  top-level 手数最小 single search; searchSharedMacro's grouping
-   *  singles set false. Not a UI option. */
+   *  singles run it too (v2.0). Not a UI option. */
   dfsImprove?: boolean;
+  /** 最小手数保証 (opt-in, default off): after the improvement
+   *  pass, keep running the target-limited DFS with a much larger
+   *  budget (CERTIFY_NODE_BUDGET per target) until a target is
+   *  exhausted (certified) or the budget runs out. Very slow on
+   *  deep cases; the result reports certified / not certified. */
+  certify?: boolean;
 }
 
 /** Calm, aggregate progress for the UI: phase label, completed /
@@ -314,50 +261,6 @@ const DEEP_BUCKET_CAP = 200;
  *  the same input always produces the same result, and raising the
  *  restart count keeps the leading seeds, so the adopted best can
  *  only improve (monotonic). */
-const NOISE_BASE_SEED = 0x1a2b3c4d;
-
-function fixedNoiseSeed(index: number): number {
-  let z = (NOISE_BASE_SEED + Math.imul(index, 0x9e3779b9)) >>> 0;
-  z = Math.imul(z ^ (z >>> 16), 0x85ebca6b);
-  z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35);
-  return (z ^ (z >>> 16)) >>> 0;
-}
-
-/** Seeds for the noise passes of one search: the deterministic
- *  fixed sequence, fresh random seeds, or none when the option is
- *  off. Random seeds are drawn per searchMacro / searchSharedSet
- *  call, so each recipe / subset trial restarts from different
- *  noise. */
-function noiseSeeds(
-  mode: NoiseRestartMode | undefined,
-  count: number | undefined,
-): number[] {
-  const length = normalizeNoiseRestartCount(count);
-  if (mode === "fixed") {
-    return Array.from({ length }, (_, i) => fixedNoiseSeed(i));
-  }
-  if (mode === "random") {
-    return Array.from({ length }, () =>
-      Math.floor(Math.random() * 0x100000000),
-    );
-  }
-  return [];
-}
-
-/** Small seeded PRNG (mulberry32) for the score noise. A core search
- *  is single-threaded with a deterministic candidate order, so a
- *  fixed seed reproduces the exact same noise sequence — and thus
- *  the same result — on every run. */
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 /** Old flat Inner Quiet credit for the linear pass: inner*5, +10 at
  *  10 stacks, max 60 (the valuation before the Byregot-finisher
@@ -430,16 +333,8 @@ export interface SearchProgress {
   bestProgressRatio: number;
 }
 
-/** Set when a noise-restart pass produced the adopted result and it
- *  beat every deterministic pass: the pre-noise best it improved on
- *  (null steps/CP when no deterministic pass found a macro). */
-export interface NoiseUpdate {
-  baselineSteps: number | null;
-  baselineCp: number | null;
-}
 
 export interface SearchResult {
-  noiseUpdate?: NoiseUpdate | null;
   objective: SearchObjective;
   found: boolean;
   steps: string[];
@@ -454,6 +349,11 @@ export interface SearchResult {
   elapsedMs: number;
   /** Workers used for the passes; 1 = sequential. */
   parallelWorkers?: number;
+  /** 最小手数保証 (certify option): true when the DFS certification
+   *  exhausted target = steps-1 inside this solver's candidate space,
+   *  proving no shorter sequence exists there; false when the
+   *  certification budget ran out; undefined when not requested. */
+  certified?: boolean;
   /** Closest state seen, for an honest "not found" report. */
   closest: {
     progress: number;
@@ -575,8 +475,6 @@ interface Context {
   neededQualityGain: number;
   byName: Map<string, SkillDef>;
   options: SearchOptions;
-  /** Score-noise PRNG for a noise-restart pass; null otherwise. */
-  noiseRng: (() => number) | null;
 }
 
 /** Execution-time estimate per action: the skill's fixed wait value. */
@@ -1063,6 +961,15 @@ export function boundStepLowerBound(
 // remaining counters, combos repeatable, ビエルゴ base 100+20*inner.
 export const DFS_IMPROVE_MAX_ITERATIONS = 3;
 export const DFS_IMPROVE_NODE_BUDGET = 1_000_000;
+/** Per-iteration budgets of the improvement pass escalate
+ *  (1M, 3M, 9M): measured on X-tight-dur, whose -1 target needed
+ *  ~1.6M expansions — a flat 1M budget aborted the second
+ *  iteration even though the shorter sequence existed
+ *  (v2-guarantee-analysis.md). Only iterations that actually run
+ *  pay their budget, so cases exhausted at 1M cost nothing extra. */
+export const DFS_IMPROVE_BUDGETS = [1_000_000, 3_000_000, 9_000_000];
+/** Expansion budget per target for the opt-in certification mode. */
+export const CERTIFY_NODE_BUDGET = 25_000_000;
 const SEP_RATE = 1.4;
 const SEP_BUCKET = 20;
 const SEP_RMAX = 1240;
@@ -1236,6 +1143,117 @@ function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, canc
   return { found, expanded, exhausted: !found && !aborted, aborted };
 }
 
+// 共用DFS改善パス (v2.0): joint DFS improvement over the shared state space.
+// Lower bound for a shared state: the separated-DP remaining-steps LB
+// computed per uncompleted recipe (with that recipe's own durability /
+// progress / quality units but the shared CP pool and shared cumulative
+// durability consumption), maximised over recipes. A shared sequence
+// must satisfy every recipe, so its remaining length is at least each
+// per-recipe LB; the max is admissible for the joint problem.
+function sharedSepLb(ctx: SharedContext, T: SepTables, s: SharedState): number {
+  let lb = 0;
+  ctx.recipes.forEach((r, i) => {
+    if ((s.completedAt[i] ?? 0) > 0) return;
+    const shim: State = {
+      parent: null, skillName: "", depth: s.depth, cpTotal: s.cpTotal,
+      progress: s.progress[i] ?? 0, quality: s.quality[i] ?? 0,
+      inner: s.inner, cumulative: s.cumulative, buffs: s.buffs,
+      turnsPassed: s.turnsPassed, prevSkillName: s.prevSkillName,
+      usedTrained: s.usedTrained, usedQuickInno: s.usedQuickInno,
+      usedHeartSoul: s.usedHeartSoul, usedCosmic: s.usedCosmic,
+      timeSeconds: s.timeSeconds, score: 0,
+    };
+    const rctx: Context = {
+      params: {
+        cp: ctx.stats.cp, craftsmanship: ctx.stats.craftsmanship,
+        control: ctx.stats.control, durabilityMax: r.input.durabilityMax,
+        requiredProgress: r.input.requiredProgress,
+        requiredQuality: r.input.requiredQuality,
+        cosmicSteadyHandAllowed: ctx.options.allowCosmicSteadyHand,
+      },
+      progressUnit: r.progressUnit, qualityUnit: r.qualityUnit,
+      neededQualityGain: r.neededQualityGain, byName: ctx.byName,
+      options: {
+        objective: "steps", allowMeister: ctx.options.allowMeister,
+        allowCosmicSteadyHand: ctx.options.allowCosmicSteadyHand,
+        maxSteps: ctx.options.maxSteps, initialQuality: r.input.initialQuality,
+      },
+    };
+    const v = sepLbRem(rctx, T, shim);
+    if (v > lb) lb = v;
+  });
+  return lb;
+}
+function sharedDfsDomKey(s: SharedState): string {
+  return `${dfsDomKey(s as unknown as State)}|${s.completedAt.join(",")}`;
+}
+interface SharedDfsOutcome { found: SharedState | null; expanded: number; exhausted: boolean; aborted: boolean }
+/** Target-limited DFS over the joint (shared) state space: find any
+ *  sequence of exactly <= target steps completing every recipe.
+ *  Candidates are sharedCandidateActions plus 経過観察 (mirroring the
+ *  single-recipe DFS relaxations; the shared candidate filter excludes
+ *  it). Dominance cache keyed by buff/combo signature + completion
+ *  pattern, comparing progress/quality vectors componentwise. */
+function sharedDfsImproveTarget(
+  ctx: SharedContext, target: number, nodeBudget: number, cancelled?: () => boolean,
+): SharedDfsOutcome {
+  const T = buildSepTables();
+  const root: SharedState = {
+    parent: null, skillName: "", depth: 0, cpTotal: 0,
+    progress: ctx.recipes.map(() => 0), quality: ctx.recipes.map(() => 0),
+    completedAt: ctx.recipes.map(() => 0),
+    inner: 0, cumulative: 0, buffs: { ...EMPTY_BUFFS }, turnsPassed: 0,
+    prevSkillName: "", usedTrained: false, usedQuickInno: false,
+    usedHeartSoul: false, usedCosmic: false, timeSeconds: 0, score: 0,
+  };
+  const cache = new Map<string, { p: number[]; q: number[]; cp: number; cum: number; depth: number }[]>();
+  let expanded = 0, aborted = false;
+  let found: SharedState | null = null;
+  const search = (s: SharedState, depth: number): boolean => {
+    if (aborted || found) return true;
+    expanded++;
+    if ((expanded & 0x3fff) === 0) {
+      if (expanded > nodeBudget || cancelled?.()) { aborted = true; return true; }
+    }
+    if (depth + sharedSepLb(ctx, T, s) > target) return false;
+    const key = sharedDfsDomKey(s);
+    const arr = cache.get(key);
+    if (arr) {
+      for (const e of arr) {
+        if (e.depth <= depth && e.cp <= s.cpTotal && e.cum <= s.cumulative &&
+          e.p.every((v, i) => v >= (s.progress[i] ?? 0)) &&
+          e.q.every((v, i) => v >= (s.quality[i] ?? 0))) return false;
+      }
+      for (let j = arr.length - 1; j >= 0; j--) {
+        const e = arr[j] as { p: number[]; q: number[]; cp: number; cum: number; depth: number };
+        if (e.depth >= depth && s.cpTotal <= e.cp && s.cumulative <= e.cum &&
+          s.progress.every((v, i) => v >= (e.p[i] ?? 0)) &&
+          s.quality.every((v, i) => v >= (e.q[i] ?? 0))) arr.splice(j, 1);
+      }
+      arr.push({ p: [...s.progress], q: [...s.quality], cp: s.cpTotal, cum: s.cumulative, depth });
+    } else {
+      cache.set(key, [{ p: [...s.progress], q: [...s.quality], cp: s.cpTotal, cum: s.cumulative, depth }]);
+    }
+    if (depth >= target) return false;
+    const acts = sharedCandidateActions(ctx, s);
+    if (s.prevSkillName !== "中級加工" && ctx.byName.has("経過観察") && !acts.includes("経過観察")) {
+      acts.push("経過観察");
+    }
+    for (const name of acts) {
+      const ns = sharedTransition(ctx, s, name);
+      if (!ns) continue;
+      if (sharedIsSolution(ctx, ns)) { found = ns; return true; }
+      if (depth + 1 + sharedSepLb(ctx, T, ns) > target) continue;
+      if (search(ns, depth + 1)) return true;
+      if (aborted) return true;
+    }
+    return false;
+  };
+  search(root, 0);
+  if (expanded > nodeBudget) aborted = true;
+  return { found, expanded, exhausted: !found && !aborted, aborted };
+}
+
 function score(ctx: Context, s: State): number {
   // Estimated total cost to finish from this state (lower is better,
   // negated). Ranking by progress/quality ratios alone prunes the
@@ -1370,12 +1388,6 @@ Math.min(params.durabilityMax - s.cumulative, durabilityNeeded) * 1.4;
     const progShort = Math.max(0, progRemEff - progressUpperBoundEff(ctx, s, h));
     estimatedTotal += (options.boundWeight as number) * (qualShort / 9 + progShort / 15);
   }
-  // Noise-restart pass: ±5% multiplicative noise on the estimated
-  // total, drawn per scored state, so the beam keeps a different
-  // mix of near-tied states than the unbiased passes do.
-  if (ctx.noiseRng) {
-    estimatedTotal *= 1 + (ctx.noiseRng() * 2 - 1) * 0.05;
-  }
   return -estimatedTotal;
 }
 
@@ -1497,7 +1509,7 @@ export async function searchMacro(
   // beam and could return a worse solution), plus, for 手数最小,
   // the aggressive pass (CP priced cheap relative to steps and
   // setup credits), the linear pass (flat Inner Quiet credit), and
-  // any noise-restart passes; the best of all of them wins, so this
+  // passes; the best of all of them wins, so this
   // never returns a worse macro than the standard scoring alone.
   // The aggressive pass used to be capped at the standard pass's
   // step count; uncapped it explores the same depths up to any
@@ -1526,44 +1538,30 @@ export async function searchMacro(
   const extraPasses =
     options.objective === "steps" &&
     !options.aggressiveSteps &&
-    !options.linearInner &&
-    options.noiseSeed === undefined;
-  const seeds = extraPasses
-    ? noiseSeeds(options.noiseRestart, options.noiseRestartCount)
-    : [];
-  // Retry （シードランダム）: only the noise passes, with fresh seeds.
-  const noiseOnly = options.noiseOnly === true && seeds.length > 0;
-  const tasks: SearchTask[] = noiseOnly
-    ? []
-    : [
-        pass("通常評価", {
-          ...options,
-          deepSearch: false,
-          linearInner: false,
-          noiseSeed: undefined,
-        }),
-      ];
+    !options.linearInner;
+  const tasks: SearchTask[] = [
+    pass("通常評価", {
+      ...options,
+      deepSearch: false,
+      linearInner: false,
+    }),
+  ];
   // For 手数最小 the deep pass is replaced by the target-depth
   // passes below (benchmarked 2026-12-20: mean gap 0.65 at ~1/3 the
   // explored count of deep). Deep remains for 品質の余裕最大 /
   // 実行時間最小 and the shared search.
   const deepIndex =
-    !noiseOnly && options.deepSearch && options.objective !== "steps"
-      ? tasks.length
-      : -1;
+    options.deepSearch && options.objective !== "steps" ? tasks.length : -1;
   if (deepIndex >= 0) {
     tasks.push(
       pass("深掘りモード", {
         ...options,
         linearInner: false,
-        noiseSeed: undefined,
       }),
     );
   }
   const aggressiveIndex =
-    !noiseOnly && extraPasses && options.aggressiveSearch !== false
-      ? tasks.length
-      : -1;
+    extraPasses && options.aggressiveSearch !== false ? tasks.length : -1;
   if (aggressiveIndex >= 0) {
     tasks.push(
       pass("積極評価", {
@@ -1571,7 +1569,6 @@ export async function searchMacro(
         deepSearch: false,
         aggressiveSteps: true,
         linearInner: false,
-        noiseSeed: undefined,
       }),
     );
   }
@@ -1584,26 +1581,13 @@ export async function searchMacro(
         ...options,
         deepSearch: false,
         linearInner: true,
-        noiseSeed: undefined,
       }),
     );
   }
-  const noiseIndices: number[] = [];
-  seeds.forEach((seed, i) => {
-    noiseIndices.push(tasks.length);
-    tasks.push(
-      pass(`ノイズ再スタート${i + 1}`, {
-        ...options,
-        deepSearch: false,
-        linearInner: false,
-        noiseSeed: seed,
-      }),
-    );
-  });
   let workers = 1;
   let detail: string | undefined;
   // Anytime provisional result: report the best finished pass so far
-  // while slower passes (deep / noise) are still running. The final
+  // while slower passes are still running. The final
   // adoption below is unchanged, so this never worsens the result.
   let interimBest: SearchResult | null = null;
   const isBetterInterim = (candidate: SearchResult): boolean => {
@@ -1660,7 +1644,7 @@ export async function searchMacro(
       });
     },
   });
-  const normal = noiseOnly ? null : (results[0] as SearchResult);
+  const normal = results[0] as SearchResult;
   const deep = deepIndex >= 0 ? (results[deepIndex] as SearchResult) : null;
   let standard = normal;
   if (deep && normal) {
@@ -1705,15 +1689,8 @@ export async function searchMacro(
   if (linearIndex >= 0) {
     consider(results[linearIndex] as SearchResult);
   }
-  const preNoise = adopted;
-  let adoptedFromNoise = false;
-  for (const i of noiseIndices) {
-    if (consider(results[i] as SearchResult)) adoptedFromNoise = true;
-  }
-  // Noise-only retry that found nothing: report the first noise
-  // pass's not-found result (the caller keeps its previous best).
   if (!adopted) {
-    adopted = results[noiseIndices[0] ?? 0] as SearchResult;
+    adopted = results[0] as SearchResult;
   }
   // Anytime target passes: try to beat the incumbent
   // by one step with bound-horizon scoring and a wider bucket cap.
@@ -1722,10 +1699,8 @@ export async function searchMacro(
     options.objective === "steps" &&
     (options.aggressiveSearch !== false || options.deepSearch) &&
     adopted.found &&
-    !noiseOnly &&
     !options.aggressiveSteps &&
-    !options.linearInner &&
-    options.noiseSeed === undefined
+    !options.linearInner
   ) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const targetDepth = adopted.steps.length - 1;
@@ -1739,7 +1714,6 @@ export async function searchMacro(
           boundWeight: 2,
           bucketCapOverride: 10,
           beamWidth: 15000,
-          noiseSeed: undefined,
           ...vo,
         });
       const allVariants = [
@@ -1771,15 +1745,14 @@ export async function searchMacro(
   // local improveSolution trim as core results. Budget exhaustion
   // or exhaustion of the space simply keeps the incumbent.
   let dfsExplored = 0;
+  let certified: boolean | undefined;
   if (
     options.objective === "steps" &&
     options.dfsImprove !== false &&
     (options.aggressiveSearch !== false || options.deepSearch) &&
     adopted.found &&
-    !noiseOnly &&
     !options.aggressiveSteps &&
-    !options.linearInner &&
-    options.noiseSeed === undefined
+    !options.linearInner
   ) {
     const dfsCtx: Context = {
       params: {
@@ -1802,22 +1775,10 @@ export async function searchMacro(
         (params.requiredQuality ?? 0) - options.initialQuality,
       ),
       byName: new Map(skills.map((s) => [s.name, s])),
-      options: { ...options, boundWeight: undefined, noiseSeed: undefined },
-      noiseRng: null,
+      options: { ...options, boundWeight: undefined },
     };
-    for (let iter = 0; iter < DFS_IMPROVE_MAX_ITERATIONS; iter++) {
-      if (cancelled?.()) break;
-      const target = adopted.steps.length - 1;
-      if (target < 1) break;
-      const outcome = dfsImproveTarget(
-        dfsCtx,
-        target,
-        DFS_IMPROVE_NODE_BUDGET,
-        cancelled,
-      );
-      dfsExplored += outcome.expanded;
-      if (!outcome.found) break;
-      const seq = reconstruct(outcome.found);
+    const tryAdoptDfs = (found: State): boolean => {
+      const seq = reconstruct(found);
       const sim = simulate(
         { ...params, cosmicSteadyHandAllowed: options.allowCosmicSteadyHand },
         difficulty,
@@ -1832,7 +1793,7 @@ export async function searchMacro(
         sim.totalQuality + options.initialQuality >=
           (params.requiredQuality ?? 0) &&
         sim.steps.every((st) => st.warnings.length === 0);
-      if (!valid) break;
+      if (!valid) return false;
       const improved = improveSolution(
         { ...params, cosmicSteadyHandAllowed: options.allowCosmicSteadyHand },
         difficulty,
@@ -1840,9 +1801,10 @@ export async function searchMacro(
         seq,
         options,
       );
-      if (improved.steps.length >= adopted.steps.length) break;
+      const cur = adopted as SearchResult;
+      if (improved.steps.length >= cur.steps.length) return false;
       adopted = {
-        ...adopted,
+        ...cur,
         found: true,
         steps: improved.steps,
         totalCp: improved.totalCp,
@@ -1852,17 +1814,53 @@ export async function searchMacro(
         closest: null,
       };
       onInterimResult?.(adopted);
+      return true;
+    };
+    for (let iter = 0; iter < DFS_IMPROVE_MAX_ITERATIONS; iter++) {
+      if (cancelled?.()) break;
+      const target = adopted.steps.length - 1;
+      if (target < 1) break;
+      const outcome = dfsImproveTarget(
+        dfsCtx,
+        target,
+        DFS_IMPROVE_BUDGETS[iter] ?? DFS_IMPROVE_NODE_BUDGET,
+        cancelled,
+      );
+      dfsExplored += outcome.expanded;
+      if (!outcome.found) break;
+      if (!tryAdoptDfs(outcome.found)) break;
+    }
+    // 最小手数保証 (opt-in): continue with a much larger budget
+    // until a target is exhausted (no shorter sequence exists in
+    // this candidate space) or the budget runs out.
+    if (options.certify === true && adopted.found) {
+      certified = false;
+      for (let iter = 0; iter < 10; iter++) {
+        if (cancelled?.()) break;
+        const target = adopted.steps.length - 1;
+        if (target < 1) {
+          certified = true;
+          break;
+        }
+        const outcome = dfsImproveTarget(
+          dfsCtx,
+          target,
+          CERTIFY_NODE_BUDGET,
+          cancelled,
+        );
+        dfsExplored += outcome.expanded;
+        if (outcome.found) {
+          if (!tryAdoptDfs(outcome.found)) break;
+          continue;
+        }
+        certified = outcome.exhausted;
+        break;
+      }
     }
   }
   return {
     ...adopted,
-    noiseUpdate:
-      adoptedFromNoise && adopted.found
-        ? {
-            baselineSteps: preNoise?.found ? preNoise.steps.length : null,
-            baselineCp: preNoise?.found ? preNoise.totalCp : null,
-          }
-        : null,
+    certified,
     explored: results.reduce((sum, r) => sum + r.explored, 0) + targetExplored + dfsExplored,
     elapsedMs: performance.now() - started,
     parallelWorkers: workers,
@@ -1901,8 +1899,6 @@ async function searchMacroCore(
     neededQualityGain: Math.max(0, requiredQuality - options.initialQuality),
     byName: new Map(skills.map((s) => [s.name, s])),
     options,
-    noiseRng:
-      options.noiseSeed === undefined ? null : mulberry32(options.noiseSeed),
   };
   const beamWidth = options.beamWidth ?? 10000;
 
@@ -2387,24 +2383,12 @@ export interface SharedSearchOptions {
    *  shared-set search (see the header comment). Not a UI option;
    *  searchSharedSet sets it for its own second pass. */
   aggressiveSteps?: boolean;
-  /** ノイズ再スタート mode (see SearchOptions.noiseRestart). Applies
-   *  to every shared-set attempt and to the grouping singles. */
-  noiseRestart?: NoiseRestartMode;
-  /** Noise-restart passes per attempt / single (1-32, default 8). */
-  noiseRestartCount?: number;
+  /** Internal: linear Inner Quiet valuation for the linear pass of
+   *  a shared-set search. Not a UI option; searchSharedSet sets it
+   *  for its own pass. */
+  linearInner?: boolean;
   /** 並列実行数引き上げ (see SearchOptions.parallelBoost). */
   parallelBoost?: boolean;
-  /** Retry in シードランダム mode: every shared-set attempt and
-   *  grouping single runs only its noise passes (see
-   *  SearchOptions.noiseOnly). The caller compares the outcome
-   *  with the previous best and keeps the better one. */
-  noiseOnly?: boolean;
-  /** Internal: linear Inner Quiet valuation for the linear pass
-   *  (see SearchOptions.linearInner). */
-  linearInner?: boolean;
-  /** Internal: PRNG seed for one noise-restart pass (see
-   *  SearchOptions.noiseSeed). */
-  noiseSeed?: number;
   /** Parallel worker cap (see SearchOptions.maxParallelWorkers). */
   maxParallelWorkers?: number;
   /** Internal: label prefix for progress display (combination). */
@@ -2469,7 +2453,6 @@ export interface SharedGroupResult {
   /** Indices into the original recipe array. */
   recipeIndices: number[];
   found: boolean;
-  noiseUpdate?: NoiseUpdate | null;
   steps: string[];
   totalCp: number;
   timeSeconds: number;
@@ -2563,8 +2546,6 @@ interface SharedContext {
   tailOverrun: number;
   byName: Map<string, SkillDef>;
   options: SharedSearchOptions;
-  /** Score-noise PRNG for a noise-restart pass; null otherwise. */
-  noiseRng: (() => number) | null;
 }
 
 interface SharedState {
@@ -2621,8 +2602,6 @@ function sharedContext(
     ),
     byName: new Map(skills.map((s) => [s.name, s])),
     options,
-    noiseRng:
-      options.noiseSeed === undefined ? null : mulberry32(options.noiseSeed),
   };
 }
 
@@ -3151,9 +3130,6 @@ function sharedScore(ctx: SharedContext, s: SharedState): number {
     progressCp -
     creditScale * (durabilityValue + innerValue + buffValue) +
     stepWeight * (s.depth + estimatedRemainingSteps);
-  if (ctx.noiseRng) {
-    estimatedTotal *= 1 + (ctx.noiseRng() * 2 - 1) * 0.05;
-  }
   return -estimatedTotal;
 }
 
@@ -3456,7 +3432,6 @@ function improveSharedSolution(
 
 export interface SharedSetResult {
   found: boolean;
-  noiseUpdate?: NoiseUpdate | null;
   steps: string[];
   totalCp: number;
   timeSeconds: number;
@@ -3465,7 +3440,7 @@ export interface SharedSetResult {
 }
 
 /** Beam search for one exact set of recipes (fewest steps). The
- *  normal / deep / aggressive / linear / noise-restart passes are
+ *  normal / deep / aggressive / linear passes are
  *  independent and run in parallel through the worker pool, keeping
  *  the best result, for the same reasons as in searchMacro. */
 async function searchSharedSet(
@@ -3489,37 +3464,24 @@ async function searchSharedSet(
     skills,
     options: { ...passOptions, onAggregateProgress: undefined },
   });
-  const extraPasses =
-    !options.aggressiveSteps &&
-    !options.linearInner &&
-    options.noiseSeed === undefined;
-  const seeds = extraPasses
-    ? noiseSeeds(options.noiseRestart, options.noiseRestartCount)
-    : [];
-  const noiseOnly = options.noiseOnly === true && seeds.length > 0;
-  const tasks: SearchTask[] = noiseOnly
-    ? []
-    : [
-        pass("通常評価", {
-          ...options,
-          deepSearch: false,
-          linearInner: false,
-          noiseSeed: undefined,
-        }),
-      ];
-  if (!noiseOnly && options.deepSearch) {
+  const extraPasses = !options.aggressiveSteps && !options.linearInner;
+  const tasks: SearchTask[] = [
+    pass("通常評価", {
+      ...options,
+      deepSearch: false,
+      linearInner: false,
+    }),
+  ];
+  if (options.deepSearch) {
     tasks.push(
       pass("深掘りモード", {
         ...options,
         linearInner: false,
-        noiseSeed: undefined,
       }),
     );
   }
   const aggressiveIndex =
-    !noiseOnly && extraPasses && options.aggressiveSearch !== false
-      ? tasks.length
-      : -1;
+    extraPasses && options.aggressiveSearch !== false ? tasks.length : -1;
   if (aggressiveIndex >= 0) {
     tasks.push(
       pass("積極評価", {
@@ -3527,7 +3489,6 @@ async function searchSharedSet(
         deepSearch: false,
         aggressiveSteps: true,
         linearInner: false,
-        noiseSeed: undefined,
       }),
     );
   }
@@ -3538,22 +3499,9 @@ async function searchSharedSet(
         ...options,
         deepSearch: false,
         linearInner: true,
-        noiseSeed: undefined,
       }),
     );
   }
-  const noiseIndices: number[] = [];
-  seeds.forEach((seed, i) => {
-    noiseIndices.push(tasks.length);
-    tasks.push(
-      pass(`ノイズ再スタート${i + 1}`, {
-        ...options,
-        deepSearch: false,
-        linearInner: false,
-        noiseSeed: seed,
-      }),
-    );
-  });
   const results = await runSearchTasks<SharedSetResult>(tasks, {
     maxWorkers: options.maxParallelWorkers,
     workerCap: options.parallelBoost ? BOOSTED_WORKER_CAP : undefined,
@@ -3565,11 +3513,8 @@ async function searchSharedSet(
         workers: a.workers,
       }),
   });
-  const normal = noiseOnly ? null : (results[0] as SharedSetResult);
-  const deep =
-    !noiseOnly && options.deepSearch
-      ? (results[1] as SharedSetResult)
-      : null;
+  const normal = results[0] as SharedSetResult;
+  const deep = options.deepSearch ? (results[1] as SharedSetResult) : null;
   let standard = normal;
   if (deep && normal) {
     if (!deep.found) {
@@ -3605,24 +3550,58 @@ async function searchSharedSet(
   if (linearIndex >= 0) {
     consider(results[linearIndex] as SharedSetResult);
   }
-  const preNoise = adopted;
-  let adoptedFromNoise = false;
-  for (const i of noiseIndices) {
-    if (consider(results[i] as SharedSetResult)) adoptedFromNoise = true;
-  }
   if (!adopted) {
-    adopted = results[noiseIndices[0] ?? 0] as SharedSetResult;
+    adopted = results[0] as SharedSetResult;
+  }
+  // 共用DFS改善パス (v2.0, measured in v2-shared-experiments.md):
+  // joint DFS targeting best-1 steps for all recipes at once,
+  // iterated like the single pass (max DFS_IMPROVE_MAX_ITERATIONS,
+  // per-iteration DFS_IMPROVE_NODE_BUDGET). A found sequence is
+  // verified per recipe (analyzeShared validity, same gate as
+  // trySet) and trimmed with improveSharedSolution before adoption;
+  // budget exhaustion keeps the incumbent, so this never worsens
+  // the result. Measured: set B total steps -2 at +2.2% explored,
+  // set A unchanged at +4.1%.
+  let sharedDfsExplored = 0;
+  if (adopted.found && recipes.length >= 2) {
+    const ctx = sharedContext(recipes, stats, skills, options);
+    for (let iter = 0; iter < DFS_IMPROVE_MAX_ITERATIONS; iter++) {
+      if (cancelled?.()) break;
+      const target = adopted.steps.length - 1;
+      if (target < 1) break;
+      const outcome = sharedDfsImproveTarget(
+        ctx,
+        target,
+        DFS_IMPROVE_NODE_BUDGET,
+        cancelled,
+      );
+      sharedDfsExplored += outcome.expanded;
+      if (!outcome.found) break;
+      const seq = sharedReconstruct(outcome.found);
+      const analysis = analyzeShared(
+        seq,
+        recipes,
+        stats,
+        skills,
+        options.allowCosmicSteadyHand,
+      );
+      if (!sharedAnalysisValid(analysis, seq, ctx.tailOverrun, skills)) break;
+      const improved = improveSharedSolution(recipes, stats, skills, seq, options);
+      if (improved.steps.length >= adopted.steps.length) break;
+      adopted = {
+        ...adopted,
+        found: true,
+        steps: improved.steps,
+        totalCp: improved.totalCp,
+        timeSeconds: improved.timeSeconds,
+        closest: null,
+      };
+    }
   }
   return {
     ...adopted,
-    noiseUpdate:
-      adoptedFromNoise && adopted.found
-        ? {
-            baselineSteps: preNoise?.found ? preNoise.steps.length : null,
-            baselineCp: preNoise?.found ? preNoise.totalCp : null,
-          }
-        : null,
-    explored: results.reduce((sum, r) => sum + r.explored, 0),
+    explored:
+      results.reduce((sum, r) => sum + r.explored, 0) + sharedDfsExplored,
   };
 }
 
@@ -4126,7 +4105,6 @@ export async function searchSharedMacro(
     return {
       recipeIndices: indices,
       found: true,
-      noiseUpdate: result.noiseUpdate ?? null,
       steps: result.steps,
       totalCp: result.totalCp,
       timeSeconds: result.timeSeconds,
@@ -4169,13 +4147,9 @@ export async function searchSharedMacro(
         deepSearch: options.deepSearch,
         candidateCpHeadroom: options.candidateCpHeadroom,
         aggressiveSearch: options.aggressiveSearch,
-        noiseRestart: options.noiseRestart,
-        noiseRestartCount: options.noiseRestartCount,
-        parallelBoost: options.parallelBoost,
-        noiseOnly: options.noiseOnly,
         maxParallelWorkers: options.maxParallelWorkers,
         progressLabel: recipe.name,
-        dfsImprove: false,
+        dfsImprove: true,
       },
       (info) =>
         updateInFlight(`single-${index}`, info.explored, info.activeTasks),
@@ -4218,7 +4192,6 @@ export async function searchSharedMacro(
     return {
       recipeIndices: [index],
       found: valid,
-      noiseUpdate: valid ? (result.noiseUpdate ?? null) : null,
       steps: valid ? result.steps : [],
       totalCp: result.totalCp,
       timeSeconds: result.timeSeconds,
