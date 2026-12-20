@@ -31,7 +31,7 @@
 // Beam pruning keeps state diversity: candidates are deduplicated by an
 // exact state signature, then accepted with a per-bucket cap where the
 // bucket is (progress ratio, quality ratio, Inner Quiet, cumulative
-// consumption). The cap is 20 normally; 深掘りモード (deepSearch) raises
+// consumption). The cap is 7 normally (benchmarked 2026-12-20 against Raphael optima: cap 7 beat cap 20 on mean step gap and explored count); 深掘りモード (deepSearch) raises
 // it to 200 and quadruples the beam width, keeping far more near-tied
 // states per bucket at the cost of roughly an order of magnitude more
 // search time. Both limits bind: with the cap alone raised the 10000
@@ -183,7 +183,7 @@ export interface SearchOptions {
    *  only reaches CP values a preset combination can actually
    *  reach. Undefined = 127. */
   candidateCpHeadroom?: number;
-  /** 深掘りモード: raise the per-bucket beam cap from 20 to 200 and
+  /** 深掘りモード: raise the per-bucket beam cap from 7 to 200 and
    *  quadruple the beam width. Slower (roughly 10x), but keeps states
    *  the normal limits prune. */
   deepSearch?: boolean;
@@ -251,7 +251,7 @@ export interface SearchRunProgress {
 }
 
 /** Per-bucket beam caps: normal vs 深掘りモード. */
-const NORMAL_BUCKET_CAP = 20;
+const NORMAL_BUCKET_CAP = 7;
 const DEEP_BUCKET_CAP = 200;
 
 /** Base seed for シード固定 mode. The i-th restart's seed is derived
@@ -316,7 +316,7 @@ function linearInnerValue(inner: number, qualityRemaining: boolean): number {
 /**
  * Diversity-preserving beam selection from a score-sorted pool: first
  * the best state of each bucket, then fill up to the per-bucket cap.
- * In 深掘りモード the normal selection (cap 20, base beam width) runs
+ * In 深掘りモード the normal selection (cap 7, base beam width) runs
  * first and the deep room (cap 200, 4x width) only adds states on top
  * of it, so the deep beam is always a superset of the normal beam.
  * Filling straight to the deep limits instead is not a superset: the
@@ -888,7 +888,7 @@ function score(ctx: Context, s: State): number {
         (ctx.qualityUnit * 0.09)
       : 0;
   const progressCp =
-    ctx.progressUnit > 0 ? progressRemaining / (ctx.progressUnit * 0.15) : 0;
+ctx.progressUnit > 0 ? progressRemaining / (ctx.progressUnit * 0.15) : 0;
 
   // Remaining durability is worth roughly what buying it back costs
   // (パーフェクトメンド / マスターズメンド), capped at the durability
@@ -903,7 +903,7 @@ function score(ctx: Context, s: State): number {
     : (ctx.qualityUnit > 0 ? qualityRemaining / (ctx.qualityUnit * 0.45) : 0) +
       (ctx.progressUnit > 0 ? progressRemaining / (ctx.progressUnit * 0.5) : 0);
   const durabilityValue =
-    Math.min(params.durabilityMax - s.cumulative, durabilityNeeded) * 1.4;
+Math.min(params.durabilityMax - s.cumulative, durabilityNeeded) * 1.4;
 
   // Inner Quiet's future value, priced as the Byregot finisher it
   // enables rather than a flat per-stack credit (the old inner*5, max
@@ -1063,20 +1063,33 @@ function betterSolution(
   b: State | null,
 ): boolean {
   if (!b) return true;
+  // Lexicographic objective with deterministic final tie-breaks:
+  // quality -> steps -> CP -> time; steps -> CP -> time;
+  // time -> steps -> CP.
   if (objective === "quality") {
     return (
       a.quality > b.quality ||
       (a.quality === b.quality &&
         (a.depth < b.depth ||
-          (a.depth === b.depth && a.cpTotal < b.cpTotal)))
+          (a.depth === b.depth &&
+            (a.cpTotal < b.cpTotal ||
+              (a.cpTotal === b.cpTotal &&
+                a.timeSeconds < b.timeSeconds)))))
     );
   }
   if (objective === "steps") {
-    return a.depth < b.depth || (a.depth === b.depth && a.cpTotal < b.cpTotal);
+    return (
+      a.depth < b.depth ||
+      (a.depth === b.depth &&
+        (a.cpTotal < b.cpTotal ||
+          (a.cpTotal === b.cpTotal && a.timeSeconds < b.timeSeconds)))
+    );
   }
   return (
     a.timeSeconds < b.timeSeconds ||
-    (a.timeSeconds === b.timeSeconds && a.cpTotal < b.cpTotal)
+    (a.timeSeconds === b.timeSeconds &&
+      (a.depth < b.depth ||
+        (a.depth === b.depth && a.cpTotal < b.cpTotal)))
   );
 }
 
@@ -1320,6 +1333,7 @@ export async function searchMacro(
   };
 }
 
+
 async function searchMacroCore(
   params: MacroParams,
   difficulty: DifficultyDef,
@@ -1490,7 +1504,7 @@ async function searchMacroCore(
     nearMisses.sort((a, b) => a.score - b.score);
     if (nearMisses.length > 60) nearMisses.length = 60;
 
-    beam = selectBeam(pool, (s) => bucketKey(ctx, s), beamWidth, options.deepSearch);
+beam = selectBeam(pool, (s) => bucketKey(ctx, s), beamWidth, options.deepSearch);
 
     onProgress?.({
       depth,
@@ -1789,7 +1803,7 @@ export interface SharedSearchOptions {
    *  recipe may have (0 = off, every recipe completes at the final
    *  step). The UI offers 1, 2 or 3. */
   tailOverrunAllowed?: number;
-  /** 深掘りモード: raise the per-bucket beam cap from 20 to 200 and
+  /** 深掘りモード: raise the per-bucket beam cap from 7 to 200 and
    *  quadruple beam widths in the shared search and in the
    *  single-recipe searches grouping runs first. Much slower when many
    *  subset attempts are tried. */
