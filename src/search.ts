@@ -275,6 +275,11 @@ export interface SearchRunProgress {
 
 /** Per-bucket beam caps: normal vs 深掘りモード. */
 const NORMAL_BUCKET_CAP = 7;
+/** Shared-macro beam cap: grouping quality regressed at cap 7
+ *  (2026-12-20 regression: set A 5 groups/69 steps at cap 20 vs
+ *  6/85 at cap 7; set B 5/83 vs 6/95, deep off), so the shared
+ *  search keeps the wider cap while single-recipe uses 7. */
+const SHARED_BUCKET_CAP = 20;
 const DEEP_BUCKET_CAP = 200;
 
 /** Base seed for シード固定 mode. The i-th restart's seed is derived
@@ -3460,6 +3465,7 @@ async function searchSharedSetCore(
       (s) => sharedBucketKey(ctx, s),
       beamWidth,
       options.deepSearch,
+      SHARED_BUCKET_CAP,
     );
 
     onProgress?.({
