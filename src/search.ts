@@ -475,6 +475,12 @@ interface Context {
   neededQualityGain: number;
   byName: Map<string, SkillDef>;
   options: SearchOptions;
+  /** Round 9 (2026-12-21): exact passes (DFS / WA* / certify) never
+   *  read State.score, so their transitions skip computing it. */
+  skipScore?: boolean;
+  /** Round 9: candidateActions' static permission filter, cached. */
+  allowedNames?: Set<string>;
+  allowedNamesRelax?: Set<string>;
 }
 
 /** Execution-time estimate per action: the skill's fixed wait value. */
@@ -492,8 +498,26 @@ function candidateActions(ctx: Context, s: State, dfsRelax = false): string[] {
   const progressRemaining = params.requiredProgress - s.progress;
   const durabilityRemaining = params.durabilityMax - s.cumulative;
   const out: string[] = [];
+  // Round 9: the permission filter at the end of this function is
+  // static per context (EXCLUDED / Meister / Cosmic sets), so it is
+  // precomputed once into a Set and applied inside add() instead of
+  // allocating a filtered copy of the list on every call.
+  const cacheKey = dfsRelax ? "allowedNamesRelax" : "allowedNames";
+  let allowedSet = ctx[cacheKey];
+  if (!allowedSet) {
+    allowedSet = new Set(
+      [...ctx.byName.keys()].filter(
+        (name) =>
+          (!EXCLUDED.has(name) || (dfsRelax && name === "経過観察")) &&
+          (ctx.options.allowMeister || !MEISTER.has(name)) &&
+          (ctx.options.allowCosmicSteadyHand ||
+            (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
+      ),
+    );
+    ctx[cacheKey] = allowedSet;
+  }
   const add = (name: string) => {
-    if (ctx.byName.has(name)) out.push(name);
+    if (allowedSet.has(name)) out.push(name);
   };
   // マスターズメンド threshold scales with the recipe's durability: a
   // surviving state's cumulative consumption stays below durabilityMax,
@@ -648,13 +672,7 @@ function candidateActions(ctx: Context, s: State, dfsRelax = false): string[] {
     else add("ヘイスティタッチ");
   }
 
-  return out.filter(
-    (name) =>
-      (!EXCLUDED.has(name) || (dfsRelax && name === "経過観察")) &&
-      (ctx.options.allowMeister || !MEISTER.has(name)) &&
-      (ctx.options.allowCosmicSteadyHand ||
-        (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
-  );
+  return out;
 }
 
 /** One transition, mirroring calc.ts simulateCore. Null = dead end. */
@@ -819,7 +837,7 @@ function transition(ctx: Context, s: State, skillName: string): State | null {
     timeSeconds: s.timeSeconds + waitSeconds(skill),
     score: 0,
   };
-  next.score = score(ctx, next);
+  next.score = ctx.skipScore ? 0 : score(ctx, next);
   return next;
 }
 
@@ -1106,13 +1124,16 @@ function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, canc
   const cache = new Map<string, [number, number, number, number, number][]>();
   let expanded = 0, aborted = false;
   let found: State | null = null;
-  const search = (s: State, depth: number): boolean => {
+  // Round 9: the child's sepLbRem is computed once at generation
+  // (for the pre-check) and passed down, instead of being recomputed
+  // at node entry.
+  const search = (s: State, depth: number, lbIn?: number): boolean => {
     if (aborted || found) return true;
     expanded++;
     if ((expanded & 0x3fff) === 0) {
       if (expanded > nodeBudget || cancelled?.()) { aborted = true; return true; }
     }
-    if (depth + sepLbRem(ctx, T, s) > target) return false;
+    if (depth + (lbIn !== undefined ? lbIn : sepLbRem(ctx, T, s)) > target) return false;
     const key = dfsDomKey(s);
     const arr = cache.get(key);
     if (arr) {
@@ -1132,8 +1153,9 @@ function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, canc
       const ns = transition(ctx, s, name);
       if (!ns) continue;
       if (ns.progress >= ctx.params.requiredProgress && ns.quality >= ctx.neededQualityGain) { found = ns; return true; }
-      if (depth + 1 + sepLbRem(ctx, T, ns) > target) continue;
-      if (search(ns, depth + 1)) return true;
+      const clb = sepLbRem(ctx, T, ns);
+      if (depth + 1 + clb > target) continue;
+      if (search(ns, depth + 1, clb)) return true;
       if (aborted) return true;
     }
     return false;
@@ -1155,7 +1177,7 @@ function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, canc
 export const WASTAR_WEIGHT = 3;
 export const WASTAR_NODE_BUDGET = 1_000_000;
 export const WASTAR_HEAP_CAP = 2_000_000;
-interface WaNode { s: State; g: number; f: number }
+interface WaNode { s: State; g: number; f: number; lb: number }
 function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean): DfsImproveOutcome {
   const T = buildSepTables();
   const root: State = {
@@ -1184,7 +1206,7 @@ function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, c
   let expanded = 0, aborted = false;
   let found: State | null = null;
   const rootLb = sepLbRem(ctx, T, root);
-  if (rootLb <= target) push({ s: root, g: 0, f: WASTAR_WEIGHT * rootLb });
+  if (rootLb <= target) push({ s: root, g: 0, f: WASTAR_WEIGHT * rootLb, lb: rootLb });
   while (heap.length && !found) {
     const node = pop();
     expanded++;
@@ -1192,7 +1214,7 @@ function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, c
       if (expanded > nodeBudget || heap.length > WASTAR_HEAP_CAP || cancelled?.()) { aborted = true; break; }
     }
     const s = node.s, depth = node.g;
-    if (depth + sepLbRem(ctx, T, s) > target) continue;
+    if (depth + node.lb > target) continue;
     const key = dfsDomKey(s);
     const arr = cache.get(key);
     if (arr) {
@@ -1216,7 +1238,7 @@ function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, c
       if (ns.progress >= ctx.params.requiredProgress && ns.quality >= ctx.neededQualityGain) { found = ns; break; }
       const clb = sepLbRem(ctx, T, ns);
       if (depth + 1 + clb > target) continue;
-      push({ s: ns, g: depth + 1, f: depth + 1 + WASTAR_WEIGHT * clb });
+      push({ s: ns, g: depth + 1, f: depth + 1 + WASTAR_WEIGHT * clb, lb: clb });
     }
   }
   if (expanded > nodeBudget) aborted = true;
@@ -1856,6 +1878,7 @@ export async function searchMacro(
       ),
       byName: new Map(skills.map((s) => [s.name, s])),
       options: { ...options, boundWeight: undefined },
+      skipScore: true,
     };
     const tryAdoptDfs = (found: State): boolean => {
       const seq = reconstruct(found);
@@ -1958,6 +1981,45 @@ export async function searchMacro(
 }
 
 
+
+// --- Round 9 (2026-12-21): numeric beam dedup keys ---
+// signature() builds a 21-field string per generated candidate; the
+// beam dedup only needs an injective key, so the same fields are
+// packed into two exact float64 integers (ranges checked per field;
+// states outside the packed ranges fall back to the string map).
+// Field ranges: progress < 2^15, quality < 2^17, inner < 2^4,
+// cumulative < 2^9 (dedup states never completed, so progress stays
+// below requiredProgress and quality below the needed gain plus one
+// action's overshoot; the fallback covers outliers such as the
+// quality objective's large surplus).
+function sigKeyA(s: State): number {
+  return ((s.progress * 131072 + s.quality) * 16 + s.inner) * 512 + s.cumulative;
+}
+function sigKeyB(s: State): number {
+  const b = s.buffs;
+  let k = b.muscle;
+  k = k * 8 + b.veneration;
+  k = k * 8 + b.innovation;
+  k = k * 4 + b.greatStrides;
+  k = k * 16 + b.manipulation;
+  k = k * 16 + b.wasteNot;
+  k = k * 8 + b.finalAppraisal;
+  k = k * 4 + b.cosmicSteadyHand;
+  k = k * 2 + (b.trainedPerfection ? 1 : 0);
+  k = k * 2 + (b.heartAndSoul ? 1 : 0);
+  k = k * 2 + (b.expedience ? 1 : 0);
+  k = k * 2 + (s.usedTrained ? 1 : 0);
+  k = k * 2 + (s.usedQuickInno ? 1 : 0);
+  k = k * 2 + (s.usedHeartSoul ? 1 : 0);
+  k = k * 2 + (s.usedCosmic ? 1 : 0);
+  k = k * 2 + (s.turnsPassed > 0 ? 1 : 0);
+  k = k * 4 + (s.prevSkillName === "加工" ? 1 : s.prevSkillName === "中級加工" ? 2 : s.prevSkillName === "経過観察" ? 3 : 0);
+  return k;
+}
+function sigInRange(s: State): boolean {
+  return s.progress < 32768 && s.quality < 131072 && s.cumulative < 512;
+}
+
 async function searchMacroCore(
   params: MacroParams,
   difficulty: DifficultyDef,
@@ -2048,6 +2110,7 @@ async function searchMacroCore(
   for (let depth = 1; depth <= options.maxSteps; depth++) {
     if (cancelled?.()) break;
     const candidates = new Map<string, State>();
+    const numCands = new Map<number, Map<number, State>>();
     for (const state of beam) {
       for (const action of candidateActions(ctx, state)) {
         explored++;
@@ -2077,19 +2140,37 @@ async function searchMacroCore(
           if (betterSolution(options.objective, next, best)) best = next;
           continue;
         }
-        const key = signature(next);
-        const existing = candidates.get(key);
-        if (
-          !existing ||
-          next.cpTotal < existing.cpTotal ||
-          (next.cpTotal === existing.cpTotal && next.timeSeconds < existing.timeSeconds)
-        ) {
-          candidates.set(key, next);
+        if (sigInRange(next)) {
+          const ka = sigKeyA(next);
+          let innerMap = numCands.get(ka);
+          if (!innerMap) { innerMap = new Map<number, State>(); numCands.set(ka, innerMap); }
+          const kb = sigKeyB(next);
+          const ex2 = innerMap.get(kb);
+          if (
+            !ex2 ||
+            next.cpTotal < ex2.cpTotal ||
+            (next.cpTotal === ex2.cpTotal && next.timeSeconds < ex2.timeSeconds)
+          ) {
+            innerMap.set(kb, next);
+          }
+        } else {
+          const key = signature(next);
+          const existing = candidates.get(key);
+          if (
+            !existing ||
+            next.cpTotal < existing.cpTotal ||
+            (next.cpTotal === existing.cpTotal && next.timeSeconds < existing.timeSeconds)
+          ) {
+            candidates.set(key, next);
+          }
         }
       }
     }
 
-    const pool = [...candidates.values()].sort((a, b) => b.score - a.score);
+    const pool = [
+      ...[...numCands.values()].flatMap((m) => [...m.values()]),
+      ...candidates.values(),
+    ].sort((a, b) => b.score - a.score);
     for (const s of pool.slice(0, 50)) {
       const closeness =
         Math.min(1, s.progress / requiredProgress) +
