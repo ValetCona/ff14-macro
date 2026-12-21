@@ -1252,11 +1252,50 @@ function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, c
 // durability consumption), maximised over recipes. A shared sequence
 // must satisfy every recipe, so its remaining length is at least each
 // per-recipe LB; the max is admissible for the joint problem.
-function sharedSepLb(ctx: SharedContext, T: SepTables, s: SharedState): number {
+function buildSharedLbCtx(ctx: SharedContext, r: SharedRecipeCtx): Context {
+  return {
+    params: {
+      cp: ctx.stats.cp, craftsmanship: ctx.stats.craftsmanship,
+      control: ctx.stats.control, durabilityMax: r.input.durabilityMax,
+      requiredProgress: r.input.requiredProgress,
+      requiredQuality: r.input.requiredQuality,
+      cosmicSteadyHandAllowed: ctx.options.allowCosmicSteadyHand,
+    },
+    progressUnit: r.progressUnit, qualityUnit: r.qualityUnit,
+    neededQualityGain: r.neededQualityGain, byName: ctx.byName,
+    options: {
+      objective: "steps", allowMeister: ctx.options.allowMeister,
+      allowCosmicSteadyHand: ctx.options.allowCosmicSteadyHand,
+      maxSteps: ctx.options.maxSteps, initialQuality: r.input.initialQuality,
+    },
+  };
+}
+function sharedSepLb(ctx: SharedContext, T: SepTables, s: SharedState, lbCtxs?: Context[]): number {
   let lb = 0;
+  // Round 10: with per-recipe contexts precomputed by the caller, one
+  // shim object is reused across recipes (sepLbRem reads it
+  // synchronously and retains nothing).
+  const shim: State | null = lbCtxs
+    ? {
+        parent: null, skillName: "", depth: s.depth, cpTotal: s.cpTotal,
+        progress: 0, quality: 0,
+        inner: s.inner, cumulative: s.cumulative, buffs: s.buffs,
+        turnsPassed: s.turnsPassed, prevSkillName: s.prevSkillName,
+        usedTrained: s.usedTrained, usedQuickInno: s.usedQuickInno,
+        usedHeartSoul: s.usedHeartSoul, usedCosmic: s.usedCosmic,
+        timeSeconds: s.timeSeconds, score: 0,
+      }
+    : null;
   ctx.recipes.forEach((r, i) => {
     if ((s.completedAt[i] ?? 0) > 0) return;
-    const shim: State = {
+    if (lbCtxs && shim) {
+      shim.progress = s.progress[i] ?? 0;
+      shim.quality = s.quality[i] ?? 0;
+      const v = sepLbRem(lbCtxs[i] as Context, T, shim);
+      if (v > lb) lb = v;
+      return;
+    }
+    const shim1: State = {
       parent: null, skillName: "", depth: s.depth, cpTotal: s.cpTotal,
       progress: s.progress[i] ?? 0, quality: s.quality[i] ?? 0,
       inner: s.inner, cumulative: s.cumulative, buffs: s.buffs,
@@ -1265,23 +1304,7 @@ function sharedSepLb(ctx: SharedContext, T: SepTables, s: SharedState): number {
       usedHeartSoul: s.usedHeartSoul, usedCosmic: s.usedCosmic,
       timeSeconds: s.timeSeconds, score: 0,
     };
-    const rctx: Context = {
-      params: {
-        cp: ctx.stats.cp, craftsmanship: ctx.stats.craftsmanship,
-        control: ctx.stats.control, durabilityMax: r.input.durabilityMax,
-        requiredProgress: r.input.requiredProgress,
-        requiredQuality: r.input.requiredQuality,
-        cosmicSteadyHandAllowed: ctx.options.allowCosmicSteadyHand,
-      },
-      progressUnit: r.progressUnit, qualityUnit: r.qualityUnit,
-      neededQualityGain: r.neededQualityGain, byName: ctx.byName,
-      options: {
-        objective: "steps", allowMeister: ctx.options.allowMeister,
-        allowCosmicSteadyHand: ctx.options.allowCosmicSteadyHand,
-        maxSteps: ctx.options.maxSteps, initialQuality: r.input.initialQuality,
-      },
-    };
-    const v = sepLbRem(rctx, T, shim);
+    const v = sepLbRem(buildSharedLbCtx(ctx, r), T, shim1);
     if (v > lb) lb = v;
   });
   return lb;
@@ -1311,13 +1334,19 @@ function sharedDfsImproveTarget(
   const cache = new Map<string, { p: number[]; q: number[]; cp: number; cum: number; depth: number }[]>();
   let expanded = 0, aborted = false;
   let found: SharedState | null = null;
-  const search = (s: SharedState, depth: number): boolean => {
+  // Round 10: the per-recipe LB contexts are state-independent, so
+  // they are built once here instead of on every sharedSepLb call;
+  // the child's LB (computed for the pre-check below) is passed down
+  // so the node entry does not compute it a second time.
+  const lbCtxs = ctx.recipes.map((r) => buildSharedLbCtx(ctx, r));
+  const lbOf = (st: SharedState) => sharedSepLb(ctx, T, st, lbCtxs);
+  const search = (s: SharedState, depth: number, lbIn?: number): boolean => {
     if (aborted || found) return true;
     expanded++;
     if ((expanded & 0x3fff) === 0) {
       if (expanded > nodeBudget || cancelled?.()) { aborted = true; return true; }
     }
-    if (depth + sharedSepLb(ctx, T, s) > target) return false;
+    if (depth + (lbIn !== undefined ? lbIn : lbOf(s)) > target) return false;
     const key = sharedDfsDomKey(s);
     const arr = cache.get(key);
     if (arr) {
@@ -1345,8 +1374,9 @@ function sharedDfsImproveTarget(
       const ns = sharedTransition(ctx, s, name);
       if (!ns) continue;
       if (sharedIsSolution(ctx, ns)) { found = ns; return true; }
-      if (depth + 1 + sharedSepLb(ctx, T, ns) > target) continue;
-      if (search(ns, depth + 1)) return true;
+      const clb = lbOf(ns);
+      if (depth + 1 + clb > target) continue;
+      if (search(ns, depth + 1, clb)) return true;
       if (aborted) return true;
     }
     return false;
@@ -2717,6 +2747,11 @@ interface SharedContext {
   tailOverrun: number;
   byName: Map<string, SkillDef>;
   options: SharedSearchOptions;
+  /** Round 10 (2026-12-22): the shared DFS pass never reads
+   *  SharedState.score, so its transitions skip computing it. */
+  skipScore?: boolean;
+  /** Round 10: sharedCandidateActions' static permission filter, cached. */
+  allowedSharedNames?: Set<string>;
 }
 
 interface SharedState {
@@ -2995,13 +3030,22 @@ function sharedCandidateActions(ctx: SharedContext, s: SharedState): string[] {
 }
 
 function filterSharedCandidates(ctx: SharedContext, out: string[]): string[] {
-  return out.filter(
-    (name) =>
-      !EXCLUDED.has(name) &&
-      (ctx.options.allowMeister || !MEISTER.has(name)) &&
-      (ctx.options.allowCosmicSteadyHand ||
-        (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
-  );
+  // Round 10: the permission predicate is static per context, so it
+  // is precomputed once into a Set (mirrors Round 9 C).
+  let allowed = ctx.allowedSharedNames;
+  if (!allowed) {
+    allowed = new Set(
+      [...ctx.byName.keys()].filter(
+        (name) =>
+          !EXCLUDED.has(name) &&
+          (ctx.options.allowMeister || !MEISTER.has(name)) &&
+          (ctx.options.allowCosmicSteadyHand ||
+            (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
+      ),
+    );
+    ctx.allowedSharedNames = allowed;
+  }
+  return out.filter((name) => allowed.has(name));
 }
 
 /** One transition, mirroring calc.ts simulateCore per recipe. Null =
@@ -3230,7 +3274,7 @@ function sharedTransition(
     timeSeconds: s.timeSeconds + waitSeconds(skill),
     score: 0,
   };
-  next.score = sharedScore(ctx, next);
+  next.score = ctx.skipScore ? 0 : sharedScore(ctx, next);
   return next;
 }
 
@@ -3336,6 +3380,135 @@ function sharedSignature(s: SharedState): string {
     b.expedience ? 1 : 0,
     s.usedCosmic ? 1 : 0,
   ].join(",");
+}
+
+// --- Round 10 (2026-12-22): numeric dedup keys for the shared beam ---
+// sharedSignature() builds three array joins plus a 22-field join per
+// generated candidate. The dedup only needs an injective key, so the
+// same fields are hashed into two 32-bit imul hashes and collisions
+// (astronomically rare, and harmless) are resolved by an exact
+// field-by-field equality check inside each hash bucket.
+function sharedPrevCat(s: SharedState): string {
+  return s.prevSkillName === "加工" ||
+    s.prevSkillName === "中級加工" ||
+    s.prevSkillName === "経過観察"
+    ? s.prevSkillName
+    : "";
+}
+function sharedSigHash(s: SharedState): [number, number] {
+  let h1 = 0x811c9dc5 | 0;
+  let h2 = 0x27d4eb2f | 0;
+  const mix = (v: number) => {
+    h1 = Math.imul(h1 ^ (v | 0), 0x01000193);
+    const w = ((v | 0) + 0x9e3779b9) | 0;
+    h2 = Math.imul(h2 ^ w, 0x85ebca6b);
+  };
+  const n = s.progress.length;
+  for (let i = 0; i < n; i++) {
+    mix(s.progress[i] ?? 0);
+    mix(s.quality[i] ?? 0);
+    mix(s.completedAt[i] ?? 0);
+  }
+  mix(s.inner);
+  mix(s.cumulative);
+  const b = s.buffs;
+  mix(b.muscle);
+  mix(b.veneration);
+  mix(b.innovation);
+  mix(b.greatStrides);
+  mix(b.manipulation);
+  mix(b.wasteNot);
+  mix(b.trainedPerfection ? 1 : 0);
+  mix(b.heartAndSoul ? 1 : 0);
+  mix(b.finalAppraisal);
+  mix(s.turnsPassed > 0 ? 1 : 0);
+  const prev = sharedPrevCat(s);
+  mix(prev === "加工" ? 1 : prev === "中級加工" ? 2 : prev === "経過観察" ? 3 : 0);
+  mix(s.usedTrained ? 1 : 0);
+  mix(s.usedQuickInno ? 1 : 0);
+  mix(s.usedHeartSoul ? 1 : 0);
+  mix(b.cosmicSteadyHand);
+  mix(b.expedience ? 1 : 0);
+  mix(s.usedCosmic ? 1 : 0);
+  return [h1, h2];
+}
+function sharedSigEqual(a: SharedState, b: SharedState): boolean {
+  if (a.inner !== b.inner || a.cumulative !== b.cumulative) return false;
+  const n = a.progress.length;
+  if (n !== b.progress.length) return false;
+  for (let i = 0; i < n; i++) {
+    if (
+      a.progress[i] !== b.progress[i] ||
+      a.quality[i] !== b.quality[i] ||
+      a.completedAt[i] !== b.completedAt[i]
+    )
+      return false;
+  }
+  const x = a.buffs, y = b.buffs;
+  return (
+    x.muscle === y.muscle &&
+    x.veneration === y.veneration &&
+    x.innovation === y.innovation &&
+    x.greatStrides === y.greatStrides &&
+    x.manipulation === y.manipulation &&
+    x.wasteNot === y.wasteNot &&
+    x.trainedPerfection === y.trainedPerfection &&
+    x.heartAndSoul === y.heartAndSoul &&
+    x.finalAppraisal === y.finalAppraisal &&
+    x.cosmicSteadyHand === y.cosmicSteadyHand &&
+    x.expedience === y.expedience &&
+    (a.turnsPassed > 0) === (b.turnsPassed > 0) &&
+    sharedPrevCat(a) === sharedPrevCat(b) &&
+    a.usedTrained === b.usedTrained &&
+    a.usedQuickInno === b.usedQuickInno &&
+    a.usedHeartSoul === b.usedHeartSoul &&
+    a.usedCosmic === b.usedCosmic
+  );
+}
+interface SharedDedup {
+  add(next: SharedState): void;
+  values(): SharedState[];
+}
+function makeSharedDedup(): SharedDedup {
+  const outer = new Map<number, Map<number, SharedState[]>>();
+  return {
+    add(next) {
+      const [h1, h2] = sharedSigHash(next);
+      let inner = outer.get(h1);
+      if (!inner) {
+        inner = new Map<number, SharedState[]>();
+        outer.set(h1, inner);
+      }
+      let bucket = inner.get(h2);
+      if (!bucket) {
+        bucket = [];
+        inner.set(h2, bucket);
+      }
+      for (let i = 0; i < bucket.length; i++) {
+        const existing = bucket[i] as SharedState;
+        if (sharedSigEqual(existing, next)) {
+          if (
+            next.cpTotal < existing.cpTotal ||
+            (next.cpTotal === existing.cpTotal &&
+              next.timeSeconds < existing.timeSeconds)
+          ) {
+            bucket[i] = next;
+          }
+          return;
+        }
+      }
+      bucket.push(next);
+    },
+    values: () => {
+      const out: SharedState[] = [];
+      for (const inner of outer.values()) {
+        for (const bucket of inner.values()) {
+          for (const s of bucket) out.push(s);
+        }
+      }
+      return out;
+    },
+  };
 }
 
 function sharedBucketKey(ctx: SharedContext, s: SharedState): string {
@@ -3736,6 +3909,9 @@ async function searchSharedSet(
   let sharedDfsExplored = 0;
   if (adopted.found && recipes.length >= 2) {
     const ctx = sharedContext(recipes, stats, skills, options);
+    // Round 10: this ctx feeds only the shared DFS pass and validity
+    // checks; nothing there reads SharedState.score.
+    ctx.skipScore = true;
     for (let iter = 0; iter < DFS_IMPROVE_MAX_ITERATIONS; iter++) {
       if (cancelled?.()) break;
       const target = adopted.steps.length - 1;
@@ -3840,7 +4016,7 @@ async function searchSharedSetCore(
 
   for (let depth = 1; depth <= options.maxSteps; depth++) {
     if (cancelled?.()) break;
-    const candidates = new Map<string, SharedState>();
+    const dedup = makeSharedDedup();
     for (const state of beam) {
       for (const action of sharedCandidateActions(ctx, state)) {
         explored++;
@@ -3856,20 +4032,11 @@ async function searchSharedSetCore(
           }
           continue;
         }
-        const key = sharedSignature(next);
-        const existing = candidates.get(key);
-        if (
-          !existing ||
-          next.cpTotal < existing.cpTotal ||
-          (next.cpTotal === existing.cpTotal &&
-            next.timeSeconds < existing.timeSeconds)
-        ) {
-          candidates.set(key, next);
-        }
+        dedup.add(next);
       }
     }
 
-    const pool = [...candidates.values()].sort((a, b) => b.score - a.score);
+    const pool = dedup.values().sort((a, b) => b.score - a.score);
     for (const s of pool.slice(0, 50)) {
       let closeness = 0;
       ctx.recipes.forEach((r, i) => {
@@ -3887,7 +4054,7 @@ async function searchSharedSetCore(
       collectNearMiss(s);
     }
     if (!best && sideBeam.length > 0 && (options.candidateCpHeadroom ?? 127) > 0) {
-      const sideCandidates = new Map<string, SharedState>();
+      const sideDedup = makeSharedDedup();
       for (const state of sideBeam) {
         for (const action of sharedCandidateActions(sideCtx, state)) {
           const next = sharedTransition(sideCtx, state, action);
@@ -3896,21 +4063,10 @@ async function searchSharedSetCore(
             collectNearMiss(next);
             continue;
           }
-          const key = sharedSignature(next);
-          const existing = sideCandidates.get(key);
-          if (
-            !existing ||
-            next.cpTotal < existing.cpTotal ||
-            (next.cpTotal === existing.cpTotal &&
-              next.timeSeconds < existing.timeSeconds)
-          ) {
-            sideCandidates.set(key, next);
-          }
+          sideDedup.add(next);
         }
       }
-      const sidePool = [...sideCandidates.values()].sort(
-        (a, b) => b.score - a.score,
-      );
+      const sidePool = sideDedup.values().sort((a, b) => b.score - a.score);
       for (const s of sidePool.slice(0, 50)) collectNearMiss(s);
       sideBeam = selectBeam(
         sidePool,
