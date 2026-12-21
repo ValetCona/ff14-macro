@@ -1143,6 +1143,86 @@ function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, canc
   return { found, expanded, exhausted: !found && !aborted, aborted };
 }
 
+// --- 最良優先 (Weighted A*) 改善パス (2026-12-21, ラウンド3) ---
+// DFS改善パスが予算打ち切りで終わった場合にのみ続けて走る、
+// 重み付き最良優先探索 (f = g + W * sepLbRem, W=3)。分離DP下限を
+// ヒューリスティクスとし、署名支配キャッシュを併用する。重み付きの
+// ため枯渇しても認証にはならない (認証は DFS / 保証モードの担当) が、
+// 「現行解より1手短い解の発見」では DFS が到達できなかったケースに
+// 秒級・DFSの数十分の一の展開数で到達した実測がある
+// (round3-cycles.md: チェンソー2件)。ヒープ肥大によるメモリ爆発を
+// 防ぐためヒープ長にも上限を設ける。
+export const WASTAR_WEIGHT = 3;
+export const WASTAR_NODE_BUDGET = 1_000_000;
+export const WASTAR_HEAP_CAP = 2_000_000;
+interface WaNode { s: State; g: number; f: number }
+function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean): DfsImproveOutcome {
+  const T = buildSepTables();
+  const root: State = {
+    parent: null, skillName: "", depth: 0, cpTotal: 0, progress: 0, quality: 0, inner: 0, cumulative: 0,
+    buffs: { ...EMPTY_BUFFS }, turnsPassed: 0, prevSkillName: "", usedTrained: false, usedQuickInno: false,
+    usedHeartSoul: false, usedCosmic: false, timeSeconds: 0, score: 0,
+  };
+  const heap: WaNode[] = [];
+  const less = (a: WaNode, b: WaNode) => a.f < b.f || (a.f === b.f && a.g > b.g);
+  const push = (n: WaNode) => {
+    heap.push(n);
+    let i = heap.length - 1;
+    while (i > 0) { const p = (i - 1) >> 1; if (!less(heap[i] as WaNode, heap[p] as WaNode)) break; const t = heap[i] as WaNode; heap[i] = heap[p] as WaNode; heap[p] = t; i = p; }
+  };
+  const pop = (): WaNode => {
+    const top = heap[0] as WaNode;
+    const last = heap.pop() as WaNode;
+    if (heap.length) {
+      heap[0] = last;
+      let i = 0;
+      for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && less(heap[l] as WaNode, heap[m] as WaNode)) m = l; if (r < heap.length && less(heap[r] as WaNode, heap[m] as WaNode)) m = r; if (m === i) break; const t = heap[i] as WaNode; heap[i] = heap[m] as WaNode; heap[m] = t; i = m; }
+    }
+    return top;
+  };
+  const cache = new Map<string, [number, number, number, number, number][]>();
+  let expanded = 0, aborted = false;
+  let found: State | null = null;
+  const rootLb = sepLbRem(ctx, T, root);
+  if (rootLb <= target) push({ s: root, g: 0, f: WASTAR_WEIGHT * rootLb });
+  while (heap.length && !found) {
+    const node = pop();
+    expanded++;
+    if ((expanded & 0x3fff) === 0) {
+      if (expanded > nodeBudget || heap.length > WASTAR_HEAP_CAP || cancelled?.()) { aborted = true; break; }
+    }
+    const s = node.s, depth = node.g;
+    if (depth + sepLbRem(ctx, T, s) > target) continue;
+    const key = dfsDomKey(s);
+    const arr = cache.get(key);
+    if (arr) {
+      let dominated = false;
+      for (const e of arr) {
+        if (e[4] <= depth && e[0] >= s.progress && e[1] >= s.quality && e[2] <= s.cpTotal && e[3] <= s.cumulative) { dominated = true; break; }
+      }
+      if (dominated) continue;
+      for (let j = arr.length - 1; j >= 0; j--) {
+        const e = arr[j] as [number, number, number, number, number];
+        if (e[4] >= depth && s.progress >= e[0] && s.quality >= e[1] && s.cpTotal <= e[2] && s.cumulative <= e[3]) arr.splice(j, 1);
+      }
+      arr.push([s.progress, s.quality, s.cpTotal, s.cumulative, depth]);
+    } else {
+      cache.set(key, [[s.progress, s.quality, s.cpTotal, s.cumulative, depth]]);
+    }
+    if (depth >= target) continue;
+    for (const name of candidateActions(ctx, s, true)) {
+      const ns = transition(ctx, s, name);
+      if (!ns) continue;
+      if (ns.progress >= ctx.params.requiredProgress && ns.quality >= ctx.neededQualityGain) { found = ns; break; }
+      const clb = sepLbRem(ctx, T, ns);
+      if (depth + 1 + clb > target) continue;
+      push({ s: ns, g: depth + 1, f: depth + 1 + WASTAR_WEIGHT * clb });
+    }
+  }
+  if (expanded > nodeBudget) aborted = true;
+  return { found, expanded, exhausted: !found && !aborted, aborted };
+}
+
 // 共用DFS改善パス (v2.0): joint DFS improvement over the shared state space.
 // Lower bound for a shared state: the separated-DP remaining-steps LB
 // computed per uncompleted recipe (with that recipe's own durability /
@@ -1827,7 +1907,17 @@ export async function searchMacro(
         cancelled,
       );
       dfsExplored += outcome.expanded;
-      if (!outcome.found) break;
+      if (!outcome.found) {
+        // ラウンド3: DFS が予算打ち切り (未認証) で終わった場合のみ、
+        // 重み付き最良優先 (Weighted A*) で同じ target を試す。
+        // 枯渇 (認証済み) の場合は shorter 解が存在しないので試さない。
+        if (!outcome.aborted || cancelled?.()) break;
+        const wa = wastarImproveTarget(dfsCtx, target, WASTAR_NODE_BUDGET, cancelled);
+        dfsExplored += wa.expanded;
+        if (!wa.found) break;
+        if (!tryAdoptDfs(wa.found)) break;
+        continue;
+      }
       if (!tryAdoptDfs(outcome.found)) break;
     }
     // 最小手数保証 (opt-in): continue with a much larger budget
