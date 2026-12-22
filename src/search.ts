@@ -393,7 +393,7 @@ export interface SearchResult {
 registerSearchExecutor({
   run: (task, onProgress, cancelled) =>
     task.kind === "macroCore"
-      ? searchMacroCore(
+      ? searchMacroCoreFlat(
           task.params,
           task.difficulty,
           task.skills,
@@ -401,7 +401,7 @@ registerSearchExecutor({
           onProgress,
           cancelled,
         )
-      : searchSharedSetCore(
+      : searchSharedSetCoreFlat(
           task.recipes,
           task.stats,
           task.skills,
@@ -1480,34 +1480,34 @@ function flatSkillsFor(ctx: Context): FlatSkills {
   return F;
 }
 
-/** Flat mirror of transition(): reads slot `depth`, writes slot
- *  `depth + 1`. Returns false exactly where transition() returns null. */
-function transitionFlat(
+/** Generalized flat transition: reads (srcA, so), writes
+ *  (dstA, dst). Returns false exactly where transition() returns null. */
+function transitionFlatInto(
   ctx: Context,
   F: FlatSkills,
-  A: Float64Array,
-  depth: number,
+  srcA: Float64Array,
+  so: number,
+  dstA: Float64Array,
+  dst: number,
   skillId: number,
 ): boolean {
   const { params } = ctx;
-  const so = depth * FS_STRIDE;
-  const dst = so + FS_STRIDE;
-  const prevId = A[so + O_SKILL] as number;
-  const cpTotal0 = A[so + O_CP] as number;
-  const progress0 = A[so + O_PROG] as number;
-  const quality0 = A[so + O_QUAL] as number;
-  const inner0 = A[so + O_INNER] as number;
-  const cum0 = A[so + O_CUM] as number;
-  const bMuscle = A[so + O_BMUSCLE] as number;
-  const bVen = A[so + O_BVEN] as number;
-  const bInnov = A[so + O_BINNOV] as number;
-  const bGS = A[so + O_BGS] as number;
-  const bManip = A[so + O_BMANIP] as number;
-  const bWaste = A[so + O_BWASTE] as number;
-  const bTP = A[so + O_BTP] as number;
-  const bHS = A[so + O_BHS] as number;
-  const bFA = A[so + O_BFA] as number;
-  const bCSH = A[so + O_BCSH] as number;
+  const prevId = srcA[so + O_SKILL] as number;
+  const cpTotal0 = srcA[so + O_CP] as number;
+  const progress0 = srcA[so + O_PROG] as number;
+  const quality0 = srcA[so + O_QUAL] as number;
+  const inner0 = srcA[so + O_INNER] as number;
+  const cum0 = srcA[so + O_CUM] as number;
+  const bMuscle = srcA[so + O_BMUSCLE] as number;
+  const bVen = srcA[so + O_BVEN] as number;
+  const bInnov = srcA[so + O_BINNOV] as number;
+  const bGS = srcA[so + O_BGS] as number;
+  const bManip = srcA[so + O_BMANIP] as number;
+  const bWaste = srcA[so + O_BWASTE] as number;
+  const bTP = srcA[so + O_BTP] as number;
+  const bHS = srcA[so + O_BHS] as number;
+  const bFA = srcA[so + O_BFA] as number;
+  const bCSH = srcA[so + O_BCSH] as number;
   const noTurn = F.noTurn[skillId] === 1;
   const durabilityBefore = params.durabilityMax - cum0;
 
@@ -1583,7 +1583,7 @@ function transitionFlat(
   let nMuscle = bMuscle, nVen = bVen, nInnov = bInnov, nGS = bGS,
     nManip = bManip, nWaste = bWaste, nTP = bTP, nHS = bHS, nFA = bFA,
     nCSH = bCSH;
-  let nExp = A[so + O_BEXP] as number;
+  let nExp = srcA[so + O_BEXP] as number;
   if (noTurn) {
     nInnov =
       skillId === F.idQuickInno ? (bInnov > 0 ? bInnov : 1) : bInnov;
@@ -1614,31 +1614,43 @@ function transitionFlat(
     nExp = skillId === F.idHasty && bCSH > 0 ? 1 : 0;
   }
 
-  A[dst + O_SKILL] = skillId;
-  A[dst + O_CP] = cpTotal;
-  A[dst + O_PROG] = progress;
-  A[dst + O_QUAL] = quality;
-  A[dst + O_INNER] = inner;
-  A[dst + O_CUM] = cumulative;
-  A[dst + O_TURNS] = (A[so + O_TURNS] as number) + (noTurn ? 0 : 1);
-  A[dst + O_TIME] = (A[so + O_TIME] as number) + (F.wait[skillId] as number);
-  A[dst + O_BMUSCLE] = nMuscle;
-  A[dst + O_BVEN] = nVen;
-  A[dst + O_BINNOV] = nInnov;
-  A[dst + O_BGS] = nGS;
-  A[dst + O_BMANIP] = nManip;
-  A[dst + O_BWASTE] = nWaste;
-  A[dst + O_BTP] = nTP;
-  A[dst + O_BHS] = nHS;
-  A[dst + O_BFA] = nFA;
-  A[dst + O_BCSH] = nCSH;
-  A[dst + O_BEXP] = nExp;
-  A[dst + O_UT] = (A[so + O_UT] as number) || skillId === F.idTrained ? 1 : 0;
-  A[dst + O_UQI] = (A[so + O_UQI] as number) || skillId === F.idQuickInno ? 1 : 0;
-  A[dst + O_UHS] = (A[so + O_UHS] as number) || skillId === F.idHeartSoul ? 1 : 0;
-  A[dst + O_UC] = (A[so + O_UC] as number) || skillId === F.idCosmic ? 1 : 0;
+  dstA[dst + O_SKILL] = skillId;
+  dstA[dst + O_CP] = cpTotal;
+  dstA[dst + O_PROG] = progress;
+  dstA[dst + O_QUAL] = quality;
+  dstA[dst + O_INNER] = inner;
+  dstA[dst + O_CUM] = cumulative;
+  dstA[dst + O_TURNS] = (srcA[so + O_TURNS] as number) + (noTurn ? 0 : 1);
+  dstA[dst + O_TIME] = (srcA[so + O_TIME] as number) + (F.wait[skillId] as number);
+  dstA[dst + O_BMUSCLE] = nMuscle;
+  dstA[dst + O_BVEN] = nVen;
+  dstA[dst + O_BINNOV] = nInnov;
+  dstA[dst + O_BGS] = nGS;
+  dstA[dst + O_BMANIP] = nManip;
+  dstA[dst + O_BWASTE] = nWaste;
+  dstA[dst + O_BTP] = nTP;
+  dstA[dst + O_BHS] = nHS;
+  dstA[dst + O_BFA] = nFA;
+  dstA[dst + O_BCSH] = nCSH;
+  dstA[dst + O_BEXP] = nExp;
+  dstA[dst + O_UT] = (srcA[so + O_UT] as number) || skillId === F.idTrained ? 1 : 0;
+  dstA[dst + O_UQI] = (srcA[so + O_UQI] as number) || skillId === F.idQuickInno ? 1 : 0;
+  dstA[dst + O_UHS] = (srcA[so + O_UHS] as number) || skillId === F.idHeartSoul ? 1 : 0;
+  dstA[dst + O_UC] = (srcA[so + O_UC] as number) || skillId === F.idCosmic ? 1 : 0;
   return true;
 }
+/** Flat mirror of transition(): reads slot `depth`, writes slot
+ *  `depth + 1`. Returns false exactly where transition() returns null. */
+function transitionFlat(
+  ctx: Context,
+  F: FlatSkills,
+  A: Float64Array,
+  depth: number,
+  skillId: number,
+): boolean {
+  return transitionFlatInto(ctx, F, A, depth * FS_STRIDE, A, (depth + 1) * FS_STRIDE, skillId);
+}
+
 
 /** Reusable State view over one arena slot, for the readers that
  *  still take a State (candidateActions / sepLbRem / dfsDomKey). */
@@ -3110,6 +3122,651 @@ function sigKeyB(s: State): number {
 function sigInRange(s: State): boolean {
   return s.progress < 32768 && s.quality < 131072 && s.cumulative < 512;
 }
+
+// --- Round 27 (stage 3): flat beam core -------------------------------
+// searchMacroCoreFlat is a slot-for-slot mirror of searchMacroCore:
+// same generation order, same dedup maps and replacement rules, same
+// pool order and stable score sort, same selectBeam inputs. States
+// live in three arenas:
+//   K  — append-only "kept" arena (FS_STRIDE rows + parallel
+//        score/parent/depth arrays). Beam members, best, closest and
+//        near-miss states are copied here; parent indices make
+//        reconstruct() a chain walk. Never overwritten, so indices
+//        stay valid for the whole call.
+//   G  — per-generation scratch for main-beam children (row = dedup
+//        identity; losing children never consume a row).
+//   G2 — same for the CP-headroom side beam.
+// Generation sizes are bounded by the beam width (pool <= ~130k rows
+// measured on the heavy benchmark cases), so the arenas plateau
+// quickly instead of growing without bound like the WA* heap did in
+// Round 24.
+
+function boundResourceBucketFlat(ctx: Context, A: Float64Array, o: number): number {
+  const cpLeft = Math.max(0, ctx.params.cp - (A[o + O_CP] as number));
+  const durLeft = Math.max(0, ctx.params.durabilityMax - (A[o + O_CUM] as number));
+  const manipValue = (A[o + O_BMANIP] as number) * 5 * 2.93;
+  const wasteValue = Math.min(A[o + O_BWASTE] as number, 8) * 5 * 2.93;
+  const R = cpLeft + durLeft * 2.93 + manipValue + wasteValue;
+  return Math.min(BOUND_MAXR, Math.floor(R / 10));
+}
+
+function qualityUpperBoundEffFlat(ctx: Context, A: Float64Array, o: number, steps: number): number {
+  const { qual } = buildBoundTables();
+  const R1 = BOUND_MAXR + 1;
+  const k = Math.max(0, Math.min(BOUND_MAXK, steps));
+  const r = boundResourceBucketFlat(ctx, A, o);
+  const idx = (((k * R1 + r) * 11 + Math.min(10, A[o + O_INNER] as number)) * 2 + ((A[o + O_BINNOV] as number) > 0 ? 1 : 0)) * 2 + ((A[o + O_BGS] as number) > 0 ? 1 : 0);
+  return qual[idx] as number;
+}
+
+function progressUpperBoundEffFlat(ctx: Context, A: Float64Array, o: number, steps: number): number {
+  const { prog } = buildBoundTables();
+  const R1 = BOUND_MAXR + 1;
+  const k = Math.max(0, Math.min(BOUND_MAXK, steps));
+  const r = boundResourceBucketFlat(ctx, A, o);
+  const idx = ((k * R1 + r) * 2 + ((A[o + O_BVEN] as number) > 0 ? 1 : 0)) * 2 + ((A[o + O_BMUSCLE] as number) > 0 ? 1 : 0);
+  return prog[idx] as number;
+}
+
+/** Slot-reading twin of score(): identical arithmetic and order. */
+function scoreFlat(ctx: Context, A: Float64Array, o: number, depth: number): number {
+  const { params, neededQualityGain, options } = ctx;
+  const qualityObjective = options.objective === "quality";
+  const cpTotal = A[o + O_CP] as number;
+  const progress = A[o + O_PROG] as number;
+  const quality = A[o + O_QUAL] as number;
+  const inner = A[o + O_INNER] as number;
+  const cumulative = A[o + O_CUM] as number;
+  const timeSeconds = A[o + O_TIME] as number;
+  const progressRemaining = Math.max(0, params.requiredProgress - progress);
+  const qualityRemaining = Math.max(0, neededQualityGain - quality);
+
+  const qualityCp =
+    ctx.qualityUnit > 0
+      ? (qualityObjective
+          ? neededQualityGain - quality
+          : qualityRemaining) /
+        (ctx.qualityUnit * 0.09)
+      : 0;
+  const progressCp =
+    ctx.progressUnit > 0 ? progressRemaining / (ctx.progressUnit * 0.15) : 0;
+
+  const durabilityNeeded = qualityObjective
+    ? Math.max(0, params.cp - cpTotal) * 0.35 +
+      (ctx.progressUnit > 0 ? progressRemaining / (ctx.progressUnit * 0.5) : 0)
+    : (ctx.qualityUnit > 0 ? qualityRemaining / (ctx.qualityUnit * 0.45) : 0) +
+      (ctx.progressUnit > 0 ? progressRemaining / (ctx.progressUnit * 0.5) : 0);
+  const durabilityValue =
+    Math.min(params.durabilityMax - cumulative, durabilityNeeded) * 1.4;
+
+  const byregotEff = (100 + inner * 20) * (1 + inner * 0.1);
+  const innerValue =
+    options.linearInner === true && !qualityObjective
+      ? linearInnerValue(inner, qualityRemaining > 0)
+      : inner <= 0 || (qualityRemaining <= 0 && !qualityObjective)
+        ? 0
+        : qualityObjective
+          ? ((byregotEff * 2.5 - 250) / 9) * 0.75
+          : Math.min(qualityCp, ((byregotEff * 2.5 - 250) / 9) * 0.75);
+
+  let buffValue = 0;
+  const bMuscle = A[o + O_BMUSCLE] as number;
+  const bVen = A[o + O_BVEN] as number;
+  const bInnov = A[o + O_BINNOV] as number;
+  const bGS = A[o + O_BGS] as number;
+  const bManip = A[o + O_BMANIP] as number;
+  const bWaste = A[o + O_BWASTE] as number;
+  const bFA = A[o + O_BFA] as number;
+  const bCSH = A[o + O_BCSH] as number;
+  if (bMuscle > 0) buffValue += 20;
+  if (bVen > 0) buffValue += 12 + 2 * bVen;
+  if (bInnov > 0 && (qualityRemaining > 0 || qualityObjective)) {
+    buffValue += (10 + 3 * bInnov) * (1 + 0.05 * inner);
+  }
+  if (bGS > 0 && (qualityRemaining > 0 || qualityObjective)) {
+    buffValue += 18 + 2 * inner;
+  }
+  if (bManip > 0) buffValue += 6 + 4 * bManip;
+  if (bWaste > 0) buffValue += 8 + 3 * Math.min(bWaste, 8);
+  if ((A[o + O_BTP] as number) === 1) buffValue += 15;
+  if ((A[o + O_BHS] as number) === 1) buffValue += 10;
+  if (bFA > 0) buffValue += 5;
+  if (bCSH > 0) buffValue += 10 + 6 * bCSH;
+  if ((A[o + O_BEXP] as number) === 1) buffValue += 8;
+
+  const estimatedRemainingSteps =
+    (ctx.qualityUnit > 0 ? qualityRemaining / (ctx.qualityUnit * 3.2) : 0) +
+    (ctx.progressUnit > 0 ? progressRemaining / (ctx.progressUnit * 3.5) : 0) +
+    (qualityRemaining > 0 && progressRemaining > 0 ? 4 : 1);
+  const aggressive = options.aggressiveSteps === true && !qualityObjective;
+  const stepWeight = qualityObjective ? 1 : aggressive ? 12 : 4;
+  const creditScale = aggressive ? 3 : 1;
+  const timePenalty = options.objective === "time" ? timeSeconds * 2 : 0;
+
+  let estimatedTotal =
+    cpTotal +
+    qualityCp +
+    progressCp -
+    creditScale * (durabilityValue + innerValue + buffValue) +
+    stepWeight * (depth + estimatedRemainingSteps) +
+    timePenalty;
+  if ((options.boundWeight ?? 0) > 0 && !qualityObjective) {
+    const h = Math.max(1, Math.min(40, options.targetDepth ? options.targetDepth - depth : Math.round(estimatedRemainingSteps)));
+    const qualRemEff = ctx.qualityUnit > 0 ? (qualityRemaining / ctx.qualityUnit) * 100 : 0;
+    const progRemEff = ctx.progressUnit > 0 ? (progressRemaining / ctx.progressUnit) * 100 : 0;
+    const qualShort = Math.max(0, qualRemEff - qualityUpperBoundEffFlat(ctx, A, o, h));
+    const progShort = Math.max(0, progRemEff - progressUpperBoundEffFlat(ctx, A, o, h));
+    estimatedTotal += (options.boundWeight as number) * (qualShort / 9 + progShort / 15);
+  }
+  return -estimatedTotal;
+}
+
+function sigKeyAFlat(A: Float64Array, o: number): number {
+  return (((A[o + O_PROG] as number) * 131072 + (A[o + O_QUAL] as number)) * 16 + (A[o + O_INNER] as number)) * 512 + (A[o + O_CUM] as number);
+}
+
+function sigKeyBFlat(F: FlatSkills, A: Float64Array, o: number): number {
+  let k = A[o + O_BMUSCLE] as number;
+  k = k * 8 + (A[o + O_BVEN] as number);
+  k = k * 8 + (A[o + O_BINNOV] as number);
+  k = k * 4 + (A[o + O_BGS] as number);
+  k = k * 16 + (A[o + O_BMANIP] as number);
+  k = k * 16 + (A[o + O_BWASTE] as number);
+  k = k * 8 + (A[o + O_BFA] as number);
+  k = k * 4 + (A[o + O_BCSH] as number);
+  k = k * 2 + (A[o + O_BTP] as number);
+  k = k * 2 + (A[o + O_BHS] as number);
+  k = k * 2 + (A[o + O_BEXP] as number);
+  k = k * 2 + (A[o + O_UT] as number);
+  k = k * 2 + (A[o + O_UQI] as number);
+  k = k * 2 + (A[o + O_UHS] as number);
+  k = k * 2 + (A[o + O_UC] as number);
+  k = k * 2 + ((A[o + O_TURNS] as number) > 0 ? 1 : 0);
+  const prevId = A[o + O_SKILL] as number;
+  const prevName = prevId >= 0 ? (F.names[prevId] as string) : "";
+  k = k * 4 + (prevName === "加工" ? 1 : prevName === "中級加工" ? 2 : prevName === "経過観察" ? 3 : 0);
+  return k;
+}
+
+function sigInRangeFlat(A: Float64Array, o: number): boolean {
+  return (A[o + O_PROG] as number) < 32768 && (A[o + O_QUAL] as number) < 131072 && (A[o + O_CUM] as number) < 512;
+}
+
+/** Slot-reading twin of signature(): identical string. */
+function signatureFlat(F: FlatSkills, A: Float64Array, o: number): string {
+  const prevId = A[o + O_SKILL] as number;
+  const prevName = prevId >= 0 ? (F.names[prevId] as string) : "";
+  const prev =
+    prevName === "加工" || prevName === "中級加工" || prevName === "経過観察"
+      ? prevName
+      : "";
+  return [
+    A[o + O_PROG] as number,
+    A[o + O_QUAL] as number,
+    A[o + O_INNER] as number,
+    A[o + O_CUM] as number,
+    A[o + O_BMUSCLE] as number,
+    A[o + O_BVEN] as number,
+    A[o + O_BINNOV] as number,
+    A[o + O_BGS] as number,
+    A[o + O_BMANIP] as number,
+    A[o + O_BWASTE] as number,
+    A[o + O_BTP] as number,
+    A[o + O_BHS] as number,
+    A[o + O_BFA] as number,
+    (A[o + O_TURNS] as number) > 0 ? 1 : 0,
+    prev,
+    A[o + O_UT] as number,
+    A[o + O_UQI] as number,
+    A[o + O_UHS] as number,
+    A[o + O_BCSH] as number,
+    A[o + O_BEXP] as number,
+    A[o + O_UC] as number,
+  ].join(",");
+}
+
+/** Slot-reading twin of bucketKey(): identical string. */
+function bucketKeyFlat(ctx: Context, A: Float64Array, o: number): string {
+  const pBucket = Math.min(
+    9,
+    Math.floor(Math.min(1, (A[o + O_PROG] as number) / ctx.params.requiredProgress) * 10),
+  );
+  const qBucket =
+    ctx.neededQualityGain <= 0
+      ? 9
+      : Math.min(
+          9,
+          Math.floor(Math.min(1, (A[o + O_QUAL] as number) / ctx.neededQualityGain) * 10),
+        );
+  const inner = A[o + O_INNER] as number;
+  const innerBand = inner >= 10 ? 4 : inner >= 8 ? 3 : inner >= 5 ? 2 : inner >= 1 ? 1 : 0;
+  const cumBucket = Math.min(3, Math.floor((A[o + O_CUM] as number) / 20));
+  return `${pBucket}|${qBucket}|${innerBand}|${cumBucket}`;
+}
+
+/** Slot-reading twin of betterSolution(): a is (aA, ao, aDepth),
+ *  b is (bA, bo, bDepth). */
+function betterSolutionFlat(
+  objective: SearchObjective,
+  aA: Float64Array, ao: number, aDepth: number,
+  bA: Float64Array, bo: number, bDepth: number,
+): boolean {
+  const aQual = aA[ao + O_QUAL] as number;
+  const bQual = bA[bo + O_QUAL] as number;
+  const aCp = aA[ao + O_CP] as number;
+  const bCp = bA[bo + O_CP] as number;
+  const aTime = aA[ao + O_TIME] as number;
+  const bTime = bA[bo + O_TIME] as number;
+  if (objective === "quality") {
+    return (
+      aQual > bQual ||
+      (aQual === bQual &&
+        (aDepth < bDepth ||
+          (aDepth === bDepth &&
+            (aCp < bCp || (aCp === bCp && aTime < bTime)))))
+    );
+  }
+  if (objective === "steps") {
+    return (
+      aDepth < bDepth ||
+      (aDepth === bDepth &&
+        (aCp < bCp || (aCp === bCp && aTime < bTime)))
+    );
+  }
+  return (
+    aTime < bTime ||
+    (aTime === bTime &&
+      (aDepth < bDepth || (aDepth === bDepth && aCp < bCp)))
+  );
+}
+
+async function searchMacroCoreFlat(
+  params: MacroParams,
+  difficulty: DifficultyDef,
+  skills: SkillDef[],
+  options: SearchOptions,
+  onProgress?: (p: SearchProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SearchResult> {
+  const started = performance.now();
+  const durabilityMax = params.durabilityMax ?? 0;
+  const requiredProgress = params.requiredProgress ?? 0;
+  const requiredQuality = params.requiredQuality ?? 0;
+  const ctx: Context = {
+    params: {
+      cp: params.cp,
+      craftsmanship: params.craftsmanship,
+      control: params.control,
+      durabilityMax,
+      requiredProgress,
+      requiredQuality,
+      cosmicSteadyHandAllowed: options.allowCosmicSteadyHand,
+    },
+    progressUnit: Math.floor(
+      (params.craftsmanship / difficulty.progDiv + 2) * difficulty.progFactor,
+    ),
+    qualityUnit: Math.floor(
+      (35 + params.control / difficulty.qualDiv) * difficulty.qualFactor,
+    ),
+    neededQualityGain: Math.max(0, requiredQuality - options.initialQuality),
+    byName: new Map(skills.map((s) => [s.name, s])),
+    options,
+  };
+  const F = flatSkillsFor(ctx);
+  const beamWidth = options.beamWidth ?? 10000;
+
+  // --- arenas ---
+  let kCap = 1 << 16;
+  let K = new Float64Array(kCap * FS_STRIDE);
+  let kScore = new Float64Array(kCap);
+  let kParent = new Int32Array(kCap);
+  let kDepth = new Int32Array(kCap);
+  let kCount = 0;
+  const kAppend = (
+    srcA: Float64Array, srcOff: number,
+    score: number, parent: number, depth: number,
+  ): number => {
+    if (kCount === kCap) {
+      const nCap = kCap * 2;
+      const nK = new Float64Array(nCap * FS_STRIDE);
+      nK.set(K);
+      K = nK;
+      const nScore = new Float64Array(nCap);
+      nScore.set(kScore);
+      kScore = nScore;
+      const nParent = new Int32Array(nCap);
+      nParent.set(kParent);
+      kParent = nParent;
+      const nDepth = new Int32Array(nCap);
+      nDepth.set(kDepth);
+      kDepth = nDepth;
+      kCap = nCap;
+    }
+    const dst = kCount * FS_STRIDE;
+    for (let i = 0; i < FS_STRIDE; i++) K[dst + i] = srcA[srcOff + i] as number;
+    kScore[kCount] = score;
+    kParent[kCount] = parent;
+    kDepth[kCount] = depth;
+    return kCount++;
+  };
+  let gCap = 1 << 16;
+  let G = new Float64Array(gCap * FS_STRIDE);
+  let gScore = new Float64Array(gCap);
+  let gParent = new Int32Array(gCap);
+  const ensureG = (n: number): void => {
+    if (n < gCap) return;
+    let nCap = gCap;
+    while (n >= nCap) nCap *= 2;
+    const nG = new Float64Array(nCap * FS_STRIDE);
+    nG.set(G);
+    G = nG;
+    const nScore = new Float64Array(nCap);
+    nScore.set(gScore);
+    gScore = nScore;
+    const nParent = new Int32Array(nCap);
+    nParent.set(gParent);
+    gParent = nParent;
+    gCap = nCap;
+  };
+  let g2Cap = 1 << 15;
+  let G2 = new Float64Array(g2Cap * FS_STRIDE);
+  let g2Score = new Float64Array(g2Cap);
+  let g2Parent = new Int32Array(g2Cap);
+  const ensureG2 = (n: number): void => {
+    if (n < g2Cap) return;
+    let nCap = g2Cap;
+    while (n >= nCap) nCap *= 2;
+    const nG = new Float64Array(nCap * FS_STRIDE);
+    nG.set(G2);
+    G2 = nG;
+    const nScore = new Float64Array(nCap);
+    nScore.set(g2Score);
+    g2Score = nScore;
+    const nParent = new Int32Array(nCap);
+    nParent.set(g2Parent);
+    g2Parent = nParent;
+    g2Cap = nCap;
+  };
+
+  // Root row: all zeros, skill -1, parent -1.
+  K[O_SKILL] = -1;
+  kScore[0] = 0;
+  kParent[0] = -1;
+  kDepth[0] = 0;
+  kCount = 1;
+
+  const reconstructK = (k: number): string[] => {
+    const steps: string[] = [];
+    let cur = k;
+    while (cur >= 0) {
+      const sid = K[cur * FS_STRIDE + O_SKILL] as number;
+      if (sid < 0) break;
+      steps.push(F.names[sid] as string);
+      cur = kParent[cur] as number;
+    }
+    return steps.reverse();
+  };
+
+  let beam: number[] = [0];
+  let explored = 0;
+  let bestK = -1;
+  let closestK = -1;
+  let closestScore = -Infinity;
+  const nearMisses: { score: number; k: number }[] = [];
+  const sideCtx: Context = {
+    ...ctx,
+    params: {
+      ...ctx.params,
+      cp: params.cp + (options.candidateCpHeadroom ?? 127),
+    },
+  };
+  const sideF = flatSkillsFor(sideCtx);
+  let sideBeam: number[] = [0];
+  const candBuf = new Int32Array(64);
+  const collectNearMiss = (
+    srcA: Float64Array, srcOff: number,
+    score: number, parent: number, depth: number,
+  ) => {
+    const progress = srcA[srcOff + O_PROG] as number;
+    const quality = srcA[srcOff + O_QUAL] as number;
+    if (progress <= 0 || quality <= 0) return;
+    const sc = Math.max(
+      requiredProgress / progress,
+      ctx.neededQualityGain > 0 ? ctx.neededQualityGain / quality : 1,
+      params.cp > 0 ? (srcA[srcOff + O_CP] as number) / params.cp : 1,
+    );
+    if (sc < 1.6) {
+      nearMisses.push({ score: sc, k: kAppend(srcA, srcOff, score, parent, depth) });
+    }
+  };
+
+  for (let depth = 1; depth <= options.maxSteps; depth++) {
+    if (cancelled?.()) break;
+    const numCands = new Map<number, Map<number, number>>();
+    const strCands = new Map<string, number>();
+    let gCount = 0;
+    for (const parentK of beam) {
+      const po = parentK * FS_STRIDE;
+      const n = candidateActionsFlat(ctx, F, K, parentK, false, candBuf);
+      for (let i = 0; i < n; i++) {
+        explored++;
+        ensureG(gCount);
+        const go = gCount * FS_STRIDE;
+        if (!transitionFlatInto(ctx, F, K, po, G, go, candBuf[i] as number)) continue;
+        gScore[gCount] = scoreFlat(ctx, G, go, depth);
+        gParent[gCount] = parentK;
+        if ((options.boundWeight ?? 0) > 0 && options.objective === "steps") {
+          const stepsLeft = options.maxSteps - depth;
+          const qualRemEff = ctx.qualityUnit > 0 ? (Math.max(0, ctx.neededQualityGain - (G[go + O_QUAL] as number)) / ctx.qualityUnit) * 100 : 0;
+          const progRemEff = ctx.progressUnit > 0 ? (Math.max(0, requiredProgress - (G[go + O_PROG] as number)) / ctx.progressUnit) * 100 : 0;
+          if (
+            qualRemEff > qualityUpperBoundEffFlat(ctx, G, go, stepsLeft) * 1.25 + 300 ||
+            progRemEff > progressUpperBoundEffFlat(ctx, G, go, stepsLeft) * 1.25 + 300
+          ) {
+            continue;
+          }
+        }
+        if (
+          (G[go + O_PROG] as number) >= requiredProgress &&
+          (options.objective === "quality" ||
+            (G[go + O_QUAL] as number) >= ctx.neededQualityGain)
+        ) {
+          if (
+            bestK < 0 ||
+            betterSolutionFlat(options.objective, G, go, depth, K, bestK * FS_STRIDE, kDepth[bestK] as number)
+          ) {
+            bestK = kAppend(G, go, gScore[gCount] as number, parentK, depth);
+          }
+          continue;
+        }
+        if (sigInRangeFlat(G, go)) {
+          const ka = sigKeyAFlat(G, go);
+          let innerMap = numCands.get(ka);
+          if (!innerMap) { innerMap = new Map<number, number>(); numCands.set(ka, innerMap); }
+          const kb = sigKeyBFlat(F, G, go);
+          const ex2 = innerMap.get(kb);
+          if (
+            ex2 === undefined ||
+            (G[go + O_CP] as number) < (G[ex2 * FS_STRIDE + O_CP] as number) ||
+            ((G[go + O_CP] as number) === (G[ex2 * FS_STRIDE + O_CP] as number) &&
+              (G[go + O_TIME] as number) < (G[ex2 * FS_STRIDE + O_TIME] as number))
+          ) {
+            innerMap.set(kb, gCount);
+            gCount++;
+          }
+        } else {
+          const key = signatureFlat(F, G, go);
+          const ex = strCands.get(key);
+          if (
+            ex === undefined ||
+            (G[go + O_CP] as number) < (G[ex * FS_STRIDE + O_CP] as number) ||
+            ((G[go + O_CP] as number) === (G[ex * FS_STRIDE + O_CP] as number) &&
+              (G[go + O_TIME] as number) < (G[ex * FS_STRIDE + O_TIME] as number))
+          ) {
+            strCands.set(key, gCount);
+            gCount++;
+          }
+        }
+      }
+    }
+
+    const pool: number[] = [];
+    for (const m of numCands.values()) for (const v of m.values()) pool.push(v);
+    for (const v of strCands.values()) pool.push(v);
+    pool.sort((a, b) => (gScore[b] as number) - (gScore[a] as number));
+    for (const gi of pool.slice(0, 50)) {
+      const go = gi * FS_STRIDE;
+      const closeness =
+        Math.min(1, (G[go + O_PROG] as number) / requiredProgress) +
+        (ctx.neededQualityGain <= 0
+          ? 1
+          : Math.min(1, (G[go + O_QUAL] as number) / ctx.neededQualityGain));
+      if (closeness > closestScore) {
+        closestScore = closeness;
+        closestK = kAppend(G, go, gScore[gi] as number, gParent[gi] as number, depth);
+      }
+      collectNearMiss(G, go, gScore[gi] as number, gParent[gi] as number, depth);
+    }
+    if (bestK < 0 && sideBeam.length > 0 && (options.candidateCpHeadroom ?? 127) > 0) {
+      const sideCands = new Map<string, number>();
+      let g2Count = 0;
+      for (const parentK of sideBeam) {
+        const po = parentK * FS_STRIDE;
+        const n = candidateActionsFlat(sideCtx, sideF, K, parentK, false, candBuf);
+        for (let i = 0; i < n; i++) {
+          ensureG2(g2Count);
+          const go = g2Count * FS_STRIDE;
+          if (!transitionFlatInto(sideCtx, sideF, K, po, G2, go, candBuf[i] as number)) continue;
+          g2Score[g2Count] = scoreFlat(sideCtx, G2, go, depth);
+          g2Parent[g2Count] = parentK;
+          if (
+            (G2[go + O_PROG] as number) >= requiredProgress &&
+            (options.objective === "quality" ||
+              (G2[go + O_QUAL] as number) >= ctx.neededQualityGain)
+          ) {
+            collectNearMiss(G2, go, g2Score[g2Count] as number, parentK, depth);
+            continue;
+          }
+          const key = signatureFlat(sideF, G2, go);
+          const ex = sideCands.get(key);
+          if (
+            ex === undefined ||
+            (G2[go + O_CP] as number) < (G2[ex * FS_STRIDE + O_CP] as number) ||
+            ((G2[go + O_CP] as number) === (G2[ex * FS_STRIDE + O_CP] as number) &&
+              (G2[go + O_TIME] as number) < (G2[ex * FS_STRIDE + O_TIME] as number))
+          ) {
+            sideCands.set(key, g2Count);
+            g2Count++;
+          }
+        }
+      }
+      const sidePool: number[] = [...sideCands.values()];
+      sidePool.sort((a, b) => (g2Score[b] as number) - (g2Score[a] as number));
+      for (const gi of sidePool.slice(0, 50)) {
+        collectNearMiss(G2, gi * FS_STRIDE, g2Score[gi] as number, g2Parent[gi] as number, depth);
+      }
+      const sideSel = selectBeam(
+        sidePool,
+        (gi) => bucketKeyFlat(sideCtx, G2, gi * FS_STRIDE),
+        Math.min(2000, beamWidth),
+        false,
+      );
+      sideBeam = sideSel.map((gi) =>
+        kAppend(G2, gi * FS_STRIDE, g2Score[gi] as number, g2Parent[gi] as number, depth),
+      );
+    }
+    nearMisses.sort((a, b) => a.score - b.score);
+    if (nearMisses.length > 60) nearMisses.length = 60;
+
+    const sel = selectBeam(
+      pool,
+      (gi) => bucketKeyFlat(ctx, G, gi * FS_STRIDE),
+      beamWidth,
+      options.deepSearch,
+      options.bucketCapOverride ?? NORMAL_BUCKET_CAP,
+    );
+    beam = sel.map((gi) =>
+      kAppend(G, gi * FS_STRIDE, gScore[gi] as number, gParent[gi] as number, depth),
+    );
+
+    let maxQual = 0;
+    let maxProg = 0;
+    for (const k of beam.slice(0, 200)) {
+      const q = K[k * FS_STRIDE + O_QUAL] as number;
+      if (q > maxQual) maxQual = q;
+      const p = K[k * FS_STRIDE + O_PROG] as number;
+      if (p > maxProg) maxProg = p;
+    }
+    onProgress?.({
+      depth,
+      beamSize: beam.length,
+      explored,
+      bestQualityRatio:
+        ctx.neededQualityGain <= 0
+          ? 1
+          : Math.max(0, maxQual) / ctx.neededQualityGain,
+      bestProgressRatio: Math.max(0, maxProg) / requiredProgress,
+    });
+
+    if (bestK >= 0 && options.objective === "steps") break;
+    if (bestK >= 0 && options.objective === "time" && depth >= (kDepth[bestK] as number) + 8) {
+      break;
+    }
+    if (beam.length === 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  const elapsedMs = performance.now() - started;
+  if (bestK < 0) {
+    return {
+      objective: options.objective,
+      found: false,
+      steps: [],
+      totalCp: 0,
+      totalProgress: 0,
+      totalQuality: 0,
+      timeSeconds: 0,
+      explored,
+      elapsedMs,
+      closest: closestK >= 0
+        ? {
+            progress: K[closestK * FS_STRIDE + O_PROG] as number,
+            quality: K[closestK * FS_STRIDE + O_QUAL] as number,
+            steps: kDepth[closestK] as number,
+            sequence: reconstructK(closestK),
+            candidateSequences: [
+              ...new Map(
+                nearMisses.map((n) => {
+                  const seq = reconstructK(n.k);
+                  return [seq.join("\n"), seq] as const;
+                }),
+              ).values(),
+            ].slice(0, 30),
+          }
+        : null,
+    };
+  }
+  const improved = improveSolution(
+    { ...params, cosmicSteadyHandAllowed: options.allowCosmicSteadyHand },
+    difficulty,
+    skills,
+    reconstructK(bestK),
+    options,
+  );
+  return {
+    objective: options.objective,
+    found: true,
+    steps: improved.steps,
+    totalCp: improved.totalCp,
+    totalProgress: improved.totalProgress,
+    totalQuality: improved.totalQuality,
+    timeSeconds: improved.timeSeconds,
+    explored,
+    elapsedMs,
+    closest: null,
+  };
+}
+
 
 async function searchMacroCore(
   params: MacroParams,
@@ -5050,6 +5707,1056 @@ async function searchSharedSet(
   };
 }
 
+// --- Round 28 (stage 4): flat shared beam core -------------------------
+// searchSharedSetCoreFlat mirrors searchSharedSetCore the same way
+// searchMacroCoreFlat mirrors searchMacroCore. Shared states carry
+// per-recipe arrays, so the row layout extends the FS_STRIDE base:
+//   slots 0..23  — same O_* offsets (O_PROG/O_QUAL unused, kept 0)
+//   24 + i       — progress[i]
+//   24 + R + i   — quality[i]
+//   24 + 2R + i  — completedAt[i]
+// with R = recipe count and stride SS = 24 + 3R, fixed per context.
+
+interface SharedFlatCtx {
+  F: FlatSkills;
+  R: number;
+  SS: number;
+  reqProg: Float64Array;
+  needQual: Float64Array;
+  progUnit: Float64Array;
+  qualUnit: Float64Array;
+  durMax: Float64Array;
+}
+
+const sharedFlatCtxCache = new WeakMap<SharedContext, SharedFlatCtx>();
+
+function sharedFlatCtxFor(sctx: SharedContext): SharedFlatCtx {
+  const hit = sharedFlatCtxCache.get(sctx);
+  if (hit) return hit;
+  // FlatSkills built from the shared context (same builder logic as
+  // flatSkillsFor, but SharedContext carries its options directly).
+  const names = [...sctx.byName.keys()];
+  const n = names.length;
+  const F: FlatSkills = {
+    names,
+    idOf: new Map(names.map((name, i) => [name, i] as [string, number])),
+    cp: new Float64Array(n),
+    progEff: new Float64Array(n),
+    qualEff: new Float64Array(n),
+    dur: new Float64Array(n),
+    inner: new Float64Array(n),
+    fullRestore: new Uint8Array(n),
+    wait: new Float64Array(n),
+    noTurn: new Uint8Array(n),
+    goodOnly: new Uint8Array(n),
+    idKakou: -1, idChuukyuu: -1, idJoukyuu: -1, idKeika: -1,
+    idHiketsu: -1, idGroundwork: -1, idByregot: -1, idSenshin: -1,
+    idMuscle: -1, idVen: -1, idInnov: -1, idGS: -1, idManip: -1,
+    idWaste: -1, idWaste2: -1, idTrained: -1, idQuickInno: -1,
+    idHeartSoul: -1, idFinalAppraisal: -1, idCosmic: -1, idHasty: -1,
+    idShinka: -1, idPerfectMend: -1, idMastersMend: -1, idSagyou: -1,
+    idMohan: -1, idSetsuyakuSagyou: -1, idSeimitsu: -1,
+    idShuuchuuKakou: -1, idShuuchuuSagyou: -1, idSetsuyakuKakou: -1,
+    idGroundworkKakou: -1, idKamiwaza: -1, idDaring: -1, idTokkan: -1,
+    allowed: new Uint8Array(n), allowedRelax: new Uint8Array(n),
+  };
+  const id = (name: string): number => F.idOf.get(name) ?? -1;
+  names.forEach((name, i) => {
+    const sk = sctx.byName.get(name) as SkillDef;
+    F.cp[i] = sk.cp;
+    F.progEff[i] = sk.progressEff;
+    F.qualEff[i] = sk.qualityEff;
+    F.dur[i] = sk.durability;
+    F.inner[i] = sk.inner;
+    F.fullRestore[i] = sk.fullRestore ? 1 : 0;
+    F.wait[i] = sk.waitSeconds;
+    F.noTurn[i] = NO_TURN.has(name) ? 1 : 0;
+    F.goodOnly[i] = GOOD_ONLY.has(name) ? 1 : 0;
+  });
+  F.idKakou = id("加工");
+  F.idChuukyuu = id("中級加工");
+  F.idJoukyuu = id("上級加工");
+  F.idKeika = id("経過観察");
+  F.idHiketsu = id("秘訣");
+  F.idGroundwork = id("下地作業");
+  F.idByregot = id("ビエルゴの祝福");
+  F.idSenshin = id("洗練加工");
+  F.idMuscle = id("確信");
+  F.idVen = id("ヴェネレーション");
+  F.idInnov = id("イノベーション");
+  F.idGS = id("グレートストライド");
+  F.idManip = id("マニピュレーション");
+  F.idWaste = id("倹約");
+  F.idWaste2 = id("長期倹約");
+  F.idTrained = id("匠の絶技");
+  F.idQuickInno = id("クイックイノベーション");
+  F.idHeartSoul = id("一心不乱");
+  F.idFinalAppraisal = id("最終確認");
+  F.idCosmic = id("コスモステディハンド");
+  F.idHasty = id("ヘイスティタッチ");
+  F.idShinka = id("真価");
+  F.idPerfectMend = id("パーフェクトメンド");
+  F.idMastersMend = id("マスターズメンド");
+  F.idSagyou = id("作業");
+  F.idMohan = id("模範作業");
+  F.idSetsuyakuSagyou = id("倹約作業");
+  F.idSeimitsu = id("精密作業");
+  F.idShuuchuuKakou = id("集中加工");
+  F.idShuuchuuSagyou = id("集中作業");
+  F.idSetsuyakuKakou = id("倹約加工");
+  F.idGroundworkKakou = id("下地加工");
+  F.idKamiwaza = id("匠の神業");
+  F.idDaring = id("デアリングタッチ");
+  F.idTokkan = id("突貫作業");
+  names.forEach((name, i) => {
+    const base =
+      (sctx.options.allowMeister || !MEISTER.has(name)) &&
+      (sctx.options.allowCosmicSteadyHand ||
+        (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name)));
+    F.allowedRelax[i] = base && (!EXCLUDED.has(name) || name === "経過観察") ? 1 : 0;
+    F.allowed[i] = base && !EXCLUDED.has(name) ? 1 : 0;
+  });
+  const R = sctx.recipes.length;
+  const S: SharedFlatCtx = {
+    F,
+    R,
+    SS: 24 + 3 * R,
+    reqProg: new Float64Array(R),
+    needQual: new Float64Array(R),
+    progUnit: new Float64Array(R),
+    qualUnit: new Float64Array(R),
+    durMax: new Float64Array(R),
+  };
+  sctx.recipes.forEach((r, i) => {
+    S.reqProg[i] = r.input.requiredProgress;
+    S.needQual[i] = r.neededQualityGain;
+    S.progUnit[i] = r.progressUnit;
+    S.qualUnit[i] = r.qualityUnit;
+    S.durMax[i] = r.input.durabilityMax;
+  });
+  sharedFlatCtxCache.set(sctx, S);
+  return S;
+}
+
+function sharedActiveMinDurabilityFlat(
+  sctx: SharedContext, S: SharedFlatCtx, A: Float64Array, o: number,
+): number {
+  let min = Infinity;
+  for (let i = 0; i < S.R; i++) {
+    if ((A[o + 24 + 2 * S.R + i] as number) === 0) {
+      min = Math.min(min, S.durMax[i] as number);
+    }
+  }
+  return min === Infinity ? sctx.minDurability : min;
+}
+
+function sharedRemainingFlat(
+  S: SharedFlatCtx, A: Float64Array, o: number,
+): { remProgEffMax: number; remProgEffMin: number; remQualEffMax: number; qualityDone: boolean } {
+  let remProgEffMax = 0;
+  let remProgEffMin = Infinity;
+  let remQualEffMax = 0;
+  for (let i = 0; i < S.R; i++) {
+    if ((A[o + 24 + 2 * S.R + i] as number) > 0) continue;
+    const prog = A[o + 24 + i] as number;
+    const qual = A[o + 24 + S.R + i] as number;
+    const remProgEff =
+      (S.progUnit[i] as number) > 0
+        ? (((S.reqProg[i] as number) - prog) / (S.progUnit[i] as number)) * 100
+        : 0;
+    remProgEffMax = Math.max(remProgEffMax, remProgEff);
+    remProgEffMin = Math.min(remProgEffMin, remProgEff);
+    if ((S.qualUnit[i] as number) > 0) {
+      remQualEffMax = Math.max(
+        remQualEffMax,
+        (Math.max(0, (S.needQual[i] as number) - qual) / (S.qualUnit[i] as number)) * 100,
+      );
+    }
+  }
+  return {
+    remProgEffMax,
+    remProgEffMin: remProgEffMin === Infinity ? 0 : remProgEffMin,
+    remQualEffMax,
+    qualityDone: remQualEffMax <= 0,
+  };
+}
+
+/** Slot-reading twin of sharedCandidateActions(): writes skill IDs
+ *  into buf, returns the count. The permission filter is F.allowed
+ *  (identical set to filterSharedCandidates' allowedSharedNames). */
+function sharedCandidateActionsFlat(
+  sctx: SharedContext, S: SharedFlatCtx, A: Float64Array, slot: number, buf: Int32Array,
+): number {
+  const F = S.F;
+  const o = slot * S.SS;
+  const rem = sharedRemainingFlat(S, A, o);
+  const activeMinDurability = sharedActiveMinDurabilityFlat(sctx, S, A, o);
+  const cumulative = A[o + O_CUM] as number;
+  const durabilityRemaining = activeMinDurability - cumulative;
+  const inner = A[o + O_INNER] as number;
+  const cpTotal = A[o + O_CP] as number;
+  const turnsPassed = A[o + O_TURNS] as number;
+  const prevId = A[o + O_SKILL] as number;
+  const bVen = A[o + O_BVEN] as number;
+  const bInnov = A[o + O_BINNOV] as number;
+  const bGS = A[o + O_BGS] as number;
+  const bManip = A[o + O_BMANIP] as number;
+  const bWaste = A[o + O_BWASTE] as number;
+  const bTP = A[o + O_BTP] as number;
+  const bHS = A[o + O_BHS] as number;
+  const bFA = A[o + O_BFA] as number;
+  const bCSH = A[o + O_BCSH] as number;
+  const bExp = A[o + O_BEXP] as number;
+  const usedTrained = (A[o + O_UT] as number) === 1;
+  const usedQuickInno = (A[o + O_UQI] as number) === 1;
+  const usedHeartSoul = (A[o + O_UHS] as number) === 1;
+  const usedCosmic = (A[o + O_UC] as number) === 1;
+  let anyCompleted = false;
+  for (let i = 0; i < S.R; i++) {
+    if ((A[o + 24 + 2 * S.R + i] as number) > 0) { anyCompleted = true; break; }
+  }
+  let n = 0;
+  const add = (id: number) => {
+    if (id >= 0 && F.allowed[id] === 1) buf[n++] = id;
+  };
+  if (anyCompleted) {
+    add(F.idSagyou);
+    add(F.idMohan);
+    if (bWaste === 0) add(F.idSetsuyakuSagyou);
+    add(F.idGroundwork);
+    add(F.idSeimitsu);
+    if (bHS) add(F.idShuuchuuSagyou);
+    if (bCSH > 0) add(F.idTokkan);
+    return n;
+  }
+  const perfectMendAt = Math.min(35, Math.max(10, activeMinDurability * 0.5));
+  const mastersMendAt = Math.min(25, Math.max(10, activeMinDurability * 0.4));
+  const finalAppraisalUseful =
+    bFA === 0 &&
+    rem.remProgEffMin <= 600 &&
+    (!rem.qualityDone || rem.remProgEffMax - rem.remProgEffMin > 100);
+
+  if (turnsPassed === 0) {
+    add(F.idMuscle);
+    if (!rem.qualityDone) add(F.idShinka);
+  }
+
+  if (rem.qualityDone) {
+    if (bVen === 0 && rem.remProgEffMax > 200) add(F.idVen);
+    if (finalAppraisalUseful) add(F.idFinalAppraisal);
+    if (!usedTrained && !bTP) add(F.idTrained);
+    if (
+      sctx.options.allowCosmicSteadyHand &&
+      !usedCosmic &&
+      bCSH === 0 &&
+      rem.remProgEffMax > 200
+    ) {
+      add(F.idCosmic);
+    }
+    if (durabilityRemaining <= 30) {
+      if (bManip === 0) add(F.idManip);
+      if (bWaste === 0) {
+        add(F.idWaste);
+        add(F.idWaste2);
+      }
+    }
+    if (cumulative >= perfectMendAt) add(F.idPerfectMend);
+    if (cumulative >= mastersMendAt && cumulative < 55) add(F.idMastersMend);
+    add(F.idSagyou);
+    add(F.idMohan);
+    if (bWaste === 0) add(F.idSetsuyakuSagyou);
+    add(F.idGroundwork);
+    add(F.idSeimitsu);
+    if (bHS) add(F.idShuuchuuSagyou);
+    if (bCSH > 0) add(F.idTokkan);
+    return n;
+  }
+
+  if (bVen === 0 && rem.remProgEffMax > 200) add(F.idVen);
+  if (bInnov === 0) add(F.idInnov);
+  if (bGS === 0 && inner >= 5) add(F.idGS);
+  if (bManip === 0) add(F.idManip);
+  if (bWaste === 0) {
+    add(F.idWaste);
+    add(F.idWaste2);
+  }
+  if (!usedTrained && !bTP) add(F.idTrained);
+  if (
+    sctx.options.allowCosmicSteadyHand &&
+    !usedCosmic &&
+    bCSH === 0 &&
+    !bExp &&
+    (rem.remProgEffMax > 200 || rem.remQualEffMax > 150)
+  ) {
+    add(F.idCosmic);
+  }
+  if (cumulative >= perfectMendAt) add(F.idPerfectMend);
+  if (cumulative >= mastersMendAt && cumulative < 55) add(F.idMastersMend);
+  if (sctx.options.allowMeister) {
+    if (!usedQuickInno && bInnov === 0) add(F.idQuickInno);
+    if (!usedHeartSoul && !bHS) add(F.idHeartSoul);
+  }
+  if (bHS) {
+    if (cpTotal >= 20) add(F.idHiketsu);
+    add(F.idShuuchuuKakou);
+    add(F.idShuuchuuSagyou);
+  }
+  if (finalAppraisalUseful) add(F.idFinalAppraisal);
+
+  add(F.idSagyou);
+  add(F.idMohan);
+  if (bWaste === 0) add(F.idSetsuyakuSagyou);
+  const groundworkActualCost = bTP ? 0 : bWaste > 0 ? 10 : 20;
+  if (durabilityRemaining >= groundworkActualCost || bFA > 0) {
+    add(F.idGroundwork);
+  }
+  add(F.idSeimitsu);
+  if (bCSH > 0) add(F.idTokkan);
+
+  add(F.idKakou);
+  if (prevId === F.idKakou) add(F.idChuukyuu);
+  if (prevId === F.idChuukyuu || prevId === F.idKeika) add(F.idJoukyuu);
+  if (bWaste === 0) add(F.idSetsuyakuKakou);
+  if (durabilityRemaining >= 20 || bTP) add(F.idGroundworkKakou);
+  if (prevId === F.idKakou) add(F.idSenshin);
+  if (inner >= 10) add(F.idKamiwaza);
+  if (inner >= 5) add(F.idByregot);
+  if (bCSH > 0) {
+    if (bExp) add(F.idDaring);
+    else add(F.idHasty);
+  }
+  return n;
+}
+
+/** Slot-reading twin of sharedScore(). */
+function sharedScoreFlat(
+  sctx: SharedContext, S: SharedFlatCtx, A: Float64Array, o: number, depth: number,
+): number {
+  const rem = sharedRemainingFlat(S, A, o);
+  const qualityCp = rem.remQualEffMax / 9;
+  const progressCp = rem.remProgEffMax / 15;
+  const durabilityNeeded = rem.remQualEffMax / 45 + rem.remProgEffMax / 50;
+  const durabilityValue =
+    Math.min(
+      sharedActiveMinDurabilityFlat(sctx, S, A, o) - (A[o + O_CUM] as number),
+      durabilityNeeded,
+    ) * 1.4;
+  const inner = A[o + O_INNER] as number;
+  const byregotEff = (100 + inner * 20) * (1 + inner * 0.1);
+  const innerValue =
+    sctx.options.linearInner === true
+      ? linearInnerValue(inner, rem.remQualEffMax > 0)
+      : inner <= 0 || rem.remQualEffMax <= 0
+        ? 0
+        : Math.min(qualityCp, ((byregotEff * 2.5 - 250) / 9) * 0.75);
+  let buffValue = 0;
+  const bMuscle = A[o + O_BMUSCLE] as number;
+  const bVen = A[o + O_BVEN] as number;
+  const bInnov = A[o + O_BINNOV] as number;
+  const bGS = A[o + O_BGS] as number;
+  const bManip = A[o + O_BMANIP] as number;
+  const bWaste = A[o + O_BWASTE] as number;
+  const bFA = A[o + O_BFA] as number;
+  const bCSH = A[o + O_BCSH] as number;
+  if (bMuscle > 0) buffValue += 20;
+  if (bVen > 0) buffValue += 12 + 2 * bVen;
+  if (bInnov > 0 && rem.remQualEffMax > 0) {
+    buffValue += (10 + 3 * bInnov) * (1 + 0.05 * inner);
+  }
+  if (bGS > 0 && rem.remQualEffMax > 0) {
+    buffValue += 18 + 2 * inner;
+  }
+  if (bManip > 0) buffValue += 6 + 4 * bManip;
+  if (bWaste > 0) buffValue += 8 + 3 * Math.min(bWaste, 8);
+  if ((A[o + O_BTP] as number) === 1) buffValue += 15;
+  if ((A[o + O_BHS] as number) === 1) buffValue += 10;
+  if (bFA > 0) buffValue += 5;
+  if (bCSH > 0) buffValue += 10 + 6 * bCSH;
+  if ((A[o + O_BEXP] as number) === 1) buffValue += 8;
+
+  const spreadWindow = 540 + sctx.tailOverrun * 360;
+  const spreadSteps =
+    Math.max(0, rem.remProgEffMax - rem.remProgEffMin - spreadWindow) / 270;
+  const estimatedRemainingSteps =
+    rem.remQualEffMax / 320 +
+    rem.remProgEffMax / 350 +
+    spreadSteps +
+    (rem.remQualEffMax > 0 && rem.remProgEffMax > 0 ? 4 : 1);
+
+  const aggressive = sctx.options.aggressiveSteps === true;
+  const stepWeight = aggressive ? 12 : 4;
+  const creditScale = aggressive ? 3 : 1;
+  const estimatedTotal =
+    (A[o + O_CP] as number) +
+    qualityCp +
+    progressCp -
+    creditScale * (durabilityValue + innerValue + buffValue) +
+    stepWeight * (depth + estimatedRemainingSteps);
+  return -estimatedTotal;
+}
+
+/** Generalized shared transition: reads (srcA, so), writes (dstA, dst).
+ *  Returns the child's score, or null exactly where sharedTransition()
+ *  returns null. (Score returned instead of stored so the caller can
+ *  keep it in its parallel score array.) */
+function sharedTransitionFlatInto(
+  sctx: SharedContext, S: SharedFlatCtx,
+  srcA: Float64Array, so: number,
+  dstA: Float64Array, dst: number,
+  skillId: number, depth: number,
+): number | null {
+  const F = S.F;
+  const R = S.R;
+  const pOff = 24;
+  const qOff = 24 + R;
+  const cOff = 24 + 2 * R;
+  const prevId = srcA[so + O_SKILL] as number;
+  const cpTotal0 = srcA[so + O_CP] as number;
+  const inner0 = srcA[so + O_INNER] as number;
+  const cum0 = srcA[so + O_CUM] as number;
+  const bMuscle = srcA[so + O_BMUSCLE] as number;
+  const bVen = srcA[so + O_BVEN] as number;
+  const bInnov = srcA[so + O_BINNOV] as number;
+  const bGS = srcA[so + O_BGS] as number;
+  const bManip = srcA[so + O_BMANIP] as number;
+  const bWaste = srcA[so + O_BWASTE] as number;
+  const bTP = srcA[so + O_BTP] as number;
+  const bHS = srcA[so + O_BHS] as number;
+  const bFA = srcA[so + O_BFA] as number;
+  const bCSH = srcA[so + O_BCSH] as number;
+  const bExp = srcA[so + O_BEXP] as number;
+  const noTurn = F.noTurn[skillId] === 1;
+  const skillDur = F.dur[skillId] as number;
+  const skillProgEff = F.progEff[skillId] as number;
+  const skillQualEff = F.qualEff[skillId] as number;
+
+  let anyCompSrc = false;
+  for (let i = 0; i < R; i++) {
+    if ((srcA[so + cOff + i] as number) > 0) { anyCompSrc = true; break; }
+  }
+  if (anyCompSrc && skillProgEff <= 0) return null;
+
+  let cpCost = F.cp[skillId] as number;
+  if (
+    (skillId === F.idChuukyuu && prevId === F.idKakou) ||
+    (skillId === F.idJoukyuu &&
+      (prevId === F.idChuukyuu || prevId === F.idKeika))
+  ) {
+    cpCost = Math.min(cpCost, 18);
+  }
+  if (skillId === F.idHiketsu) cpCost = -Math.min(20, cpTotal0);
+  const cpTotal = cpTotal0 + cpCost;
+  if (cpTotal > sctx.stats.cp) return null;
+
+  const progBuff = (bMuscle > 0 ? 1 : 0) + (bVen > 0 ? 0.5 : 0);
+  const qualBuff = (bGS > 0 ? 1 : 0) + (bInnov > 0 ? 0.5 : 0);
+  const baseQualityEff = skillId === F.idByregot ? 100 + inner0 * 20 : skillQualEff;
+  const qualityEff = baseQualityEff * (1 + qualBuff) * (1 + inner0 * 0.1);
+  const consumesFinalAppraisal = bFA > 0 && skillProgEff > 0;
+
+  let anyCompletedHere = false;
+  let allCompleted = true;
+  let qualityAllDone = true;
+  for (let i = 0; i < R; i++) {
+    const progBefore = srcA[so + pOff + i] as number;
+    const qualBefore = srcA[so + qOff + i] as number;
+    const compBefore = srcA[so + cOff + i] as number;
+    if (compBefore > 0) {
+      dstA[dst + pOff + i] = progBefore;
+      dstA[dst + qOff + i] = qualBefore;
+      dstA[dst + cOff + i] = compBefore;
+      if (qualBefore < (S.needQual[i] as number)) qualityAllDone = false;
+      continue;
+    }
+    const groundworkActualCost = bTP ? 0 : bWaste > 0 ? skillDur / 2 : skillDur;
+    const groundworkHalved =
+      skillId === F.idGroundwork &&
+      skillDur > 0 &&
+      (S.durMax[i] as number) - cum0 < groundworkActualCost;
+    const progressEff = skillProgEff * (groundworkHalved ? 0.5 : 1) * (1 + progBuff);
+    let progressGain = Math.floor(((S.progUnit[i] as number) * progressEff) / 100);
+    if (consumesFinalAppraisal && progBefore + progressGain >= (S.reqProg[i] as number)) {
+      progressGain = Math.max(0, (S.reqProg[i] as number) - 1 - progBefore);
+    }
+    const progAfter = progBefore + progressGain;
+    const qualAfter = qualBefore + Math.floor(((S.qualUnit[i] as number) * qualityEff) / 100);
+    dstA[dst + pOff + i] = progAfter;
+    dstA[dst + qOff + i] = qualAfter;
+    const completedHere = progressGain > 0 && progAfter >= (S.reqProg[i] as number);
+    if (completedHere) {
+      anyCompletedHere = true;
+      dstA[dst + cOff + i] = depth;
+    } else {
+      dstA[dst + cOff + i] = 0;
+      allCompleted = false;
+    }
+    if (qualAfter < (S.needQual[i] as number)) qualityAllDone = false;
+  }
+  if (anyCompletedHere && !qualityAllDone) return null;
+  if (anyCompletedHere && !allCompleted && sctx.tailOverrun <= 0) return null;
+  let compCount = 0;
+  let compMin = Infinity;
+  for (let i = 0; i < R; i++) {
+    const c = dstA[dst + cOff + i] as number;
+    if (c > 0) { compCount++; if (c < compMin) compMin = c; }
+  }
+  if (compCount > 0) {
+    const wastedSoFar = depth - compMin;
+    if (allCompleted ? wastedSoFar > sctx.tailOverrun : wastedSoFar >= sctx.tailOverrun) {
+      return null;
+    }
+  }
+  const solution = allCompleted && qualityAllDone;
+
+  let durabilityCost = 0;
+  let cumulativeAfterCost = cum0;
+  if (F.fullRestore[skillId] === 1) {
+    cumulativeAfterCost = 0;
+    durabilityCost = -cum0;
+  } else if (skillDur < 0) {
+    cumulativeAfterCost = Math.max(0, cum0 + skillDur);
+    durabilityCost = cumulativeAfterCost - cum0;
+  } else {
+    durabilityCost = bTP ? 0 : bWaste > 0 ? skillDur / 2 : skillDur;
+    cumulativeAfterCost = cum0 + durabilityCost;
+  }
+  if (durabilityCost > 0) {
+    for (let i = 0; i < R; i++) {
+      if (
+        (srcA[so + cOff + i] as number) === 0 &&
+        (dstA[dst + cOff + i] as number) === 0 &&
+        cumulativeAfterCost >= (S.durMax[i] as number)
+      ) {
+        return null;
+      }
+    }
+  }
+
+  let cumulative = cumulativeAfterCost;
+  if (!solution && !noTurn && bManip > 0) {
+    cumulative = Math.max(0, cumulativeAfterCost - 5);
+  }
+
+  const innerGain =
+    (F.inner[skillId] as number) +
+    (skillId === F.idSenshin && prevId === F.idKakou ? 1 : 0);
+  const inner = skillId === F.idByregot ? 0 : Math.min(10, inner0 + innerGain);
+
+  let nMuscle = bMuscle, nVen = bVen, nInnov = bInnov, nGS = bGS,
+    nManip = bManip, nWaste = bWaste, nTP = bTP, nHS = bHS, nFA = bFA,
+    nCSH = bCSH;
+  let nExp = bExp;
+  if (noTurn) {
+    nInnov = skillId === F.idQuickInno ? (bInnov > 0 ? bInnov : 1) : bInnov;
+    nHS = skillId === F.idHeartSoul ? 1 : bHS;
+    nFA = skillId === F.idFinalAppraisal ? 5 : bFA;
+  } else {
+    nMuscle = skillId === F.idMuscle ? 5 : skillProgEff > 0 ? 0 : dec(bMuscle);
+    nVen = skillId === F.idVen ? 4 : dec(bVen);
+    nInnov = skillId === F.idInnov ? 4 : dec(bInnov);
+    nGS = skillId === F.idGS ? 3 : skillQualEff > 0 ? 0 : dec(bGS);
+    nManip = skillId === F.idManip ? 8 : dec(bManip);
+    nWaste = skillId === F.idWaste ? 4 : skillId === F.idWaste2 ? 8 : dec(bWaste);
+    nTP = skillId === F.idTrained ? 1 : skillDur > 0 ? 0 : bTP;
+    nHS = F.goodOnly[skillId] === 1 ? 0 : bHS;
+    nFA = consumesFinalAppraisal ? 0 : dec(bFA);
+    nCSH = skillId === F.idCosmic ? 3 : dec(bCSH);
+    nExp = skillId === F.idHasty && bCSH > 0 ? 1 : 0;
+  }
+
+  dstA[dst + O_SKILL] = skillId;
+  dstA[dst + O_CP] = cpTotal;
+  dstA[dst + O_PROG] = 0;
+  dstA[dst + O_QUAL] = 0;
+  dstA[dst + O_INNER] = inner;
+  dstA[dst + O_CUM] = cumulative;
+  dstA[dst + O_TURNS] = (srcA[so + O_TURNS] as number) + (noTurn ? 0 : 1);
+  dstA[dst + O_TIME] = (srcA[so + O_TIME] as number) + (F.wait[skillId] as number);
+  dstA[dst + O_BMUSCLE] = nMuscle;
+  dstA[dst + O_BVEN] = nVen;
+  dstA[dst + O_BINNOV] = nInnov;
+  dstA[dst + O_BGS] = nGS;
+  dstA[dst + O_BMANIP] = nManip;
+  dstA[dst + O_BWASTE] = nWaste;
+  dstA[dst + O_BTP] = nTP;
+  dstA[dst + O_BHS] = nHS;
+  dstA[dst + O_BFA] = nFA;
+  dstA[dst + O_BCSH] = nCSH;
+  dstA[dst + O_BEXP] = nExp;
+  dstA[dst + O_UT] = (srcA[so + O_UT] as number) || skillId === F.idTrained ? 1 : 0;
+  dstA[dst + O_UQI] = (srcA[so + O_UQI] as number) || skillId === F.idQuickInno ? 1 : 0;
+  dstA[dst + O_UHS] = (srcA[so + O_UHS] as number) || skillId === F.idHeartSoul ? 1 : 0;
+  dstA[dst + O_UC] = (srcA[so + O_UC] as number) || skillId === F.idCosmic ? 1 : 0;
+  return sctx.skipScore ? 0 : sharedScoreFlat(sctx, S, dstA, dst, depth);
+}
+
+function sharedSigHashFlat(F: FlatSkills, S: SharedFlatCtx, A: Float64Array, o: number): [number, number] {
+  let h1 = 0x811c9dc5 | 0;
+  let h2 = 0x27d4eb2f | 0;
+  const mix = (v: number) => {
+    h1 = Math.imul(h1 ^ (v | 0), 0x01000193);
+    const w = ((v | 0) + 0x9e3779b9) | 0;
+    h2 = Math.imul(h2 ^ w, 0x85ebca6b);
+  };
+  for (let i = 0; i < S.R; i++) {
+    mix(A[o + 24 + i] as number);
+    mix(A[o + 24 + S.R + i] as number);
+    mix(A[o + 24 + 2 * S.R + i] as number);
+  }
+  mix(A[o + O_INNER] as number);
+  mix(A[o + O_CUM] as number);
+  mix(A[o + O_BMUSCLE] as number);
+  mix(A[o + O_BVEN] as number);
+  mix(A[o + O_BINNOV] as number);
+  mix(A[o + O_BGS] as number);
+  mix(A[o + O_BMANIP] as number);
+  mix(A[o + O_BWASTE] as number);
+  mix(A[o + O_BTP] as number);
+  mix(A[o + O_BHS] as number);
+  mix(A[o + O_BFA] as number);
+  mix((A[o + O_TURNS] as number) > 0 ? 1 : 0);
+  const prevId = A[o + O_SKILL] as number;
+  const prevName = prevId >= 0 ? (F.names[prevId] as string) : "";
+  mix(prevName === "加工" ? 1 : prevName === "中級加工" ? 2 : prevName === "経過観察" ? 3 : 0);
+  mix(A[o + O_UT] as number);
+  mix(A[o + O_UQI] as number);
+  mix(A[o + O_UHS] as number);
+  mix(A[o + O_BCSH] as number);
+  mix(A[o + O_BEXP] as number);
+  mix(A[o + O_UC] as number);
+  return [h1, h2];
+}
+
+function sharedSigEqualFlat(S: SharedFlatCtx, A: Float64Array, ao: number, B: Float64Array, bo: number): boolean {
+  if ((A[ao + O_INNER] as number) !== (B[bo + O_INNER] as number)) return false;
+  if ((A[ao + O_CUM] as number) !== (B[bo + O_CUM] as number)) return false;
+  for (let i = 0; i < S.R; i++) {
+    if (
+      (A[ao + 24 + i] as number) !== (B[bo + 24 + i] as number) ||
+      (A[ao + 24 + S.R + i] as number) !== (B[bo + 24 + S.R + i] as number) ||
+      (A[ao + 24 + 2 * S.R + i] as number) !== (B[bo + 24 + 2 * S.R + i] as number)
+    ) {
+      return false;
+    }
+  }
+  const fields = [O_BMUSCLE, O_BVEN, O_BINNOV, O_BGS, O_BMANIP, O_BWASTE, O_BTP, O_BHS, O_BFA, O_BCSH, O_BEXP, O_UT, O_UQI, O_UHS, O_UC];
+  for (const f of fields) {
+    if ((A[ao + f] as number) !== (B[bo + f] as number)) return false;
+  }
+  if (((A[ao + O_TURNS] as number) > 0) !== ((B[bo + O_TURNS] as number) > 0)) return false;
+  const pa = A[ao + O_SKILL] as number;
+  const pb = B[bo + O_SKILL] as number;
+  const catA = pa === S.F.idKakou || pa === S.F.idChuukyuu || pa === S.F.idKeika ? pa : -1;
+  const catB = pb === S.F.idKakou || pb === S.F.idChuukyuu || pb === S.F.idKeika ? pb : -1;
+  return catA === catB;
+}
+
+/** Flat twin of makeSharedDedup over generation-scratch row indices. */
+interface SharedDedupFlat {
+  add(gi: number): void;
+  values(): number[];
+}
+function makeSharedDedupFlat(
+  S: SharedFlatCtx, getG: () => Float64Array,
+): SharedDedupFlat {
+  const outer = new Map<number, Map<number, number[]>>();
+  return {
+    add(gi: number) {
+      const G = getG();
+      const [h1, h2] = sharedSigHashFlat(S.F, S, G, gi * S.SS);
+      let inner = outer.get(h1);
+      if (!inner) {
+        inner = new Map<number, number[]>();
+        outer.set(h1, inner);
+      }
+      let bucket = inner.get(h2);
+      if (!bucket) {
+        bucket = [];
+        inner.set(h2, bucket);
+      }
+      for (let i = 0; i < bucket.length; i++) {
+        const ex = bucket[i] as number;
+        if (sharedSigEqualFlat(S, G, ex * S.SS, G, gi * S.SS)) {
+          const go = gi * S.SS;
+          const eo = ex * S.SS;
+          if (
+            (G[go + O_CP] as number) < (G[eo + O_CP] as number) ||
+            ((G[go + O_CP] as number) === (G[eo + O_CP] as number) &&
+              (G[go + O_TIME] as number) < (G[eo + O_TIME] as number))
+          ) {
+            bucket[i] = gi;
+          }
+          return;
+        }
+      }
+      bucket.push(gi);
+    },
+    values: () => {
+      const out: number[] = [];
+      for (const inner of outer.values()) {
+        for (const bucket of inner.values()) {
+          for (const gi of bucket) out.push(gi);
+        }
+      }
+      return out;
+    },
+  };
+}
+
+function sharedBucketKeyFlat(S: SharedFlatCtx, A: Float64Array, o: number): string {
+  let minProgRatio = 1;
+  let maxProgRatio = 0;
+  let minQualRatio = 1;
+  let doneCount = 0;
+  for (let i = 0; i < S.R; i++) {
+    const progRatio = Math.min(1, (A[o + 24 + i] as number) / (S.reqProg[i] as number));
+    minProgRatio = Math.min(minProgRatio, progRatio);
+    maxProgRatio = Math.max(maxProgRatio, progRatio);
+    if ((S.needQual[i] as number) > 0) {
+      minQualRatio = Math.min(
+        minQualRatio,
+        Math.min(1, (A[o + 24 + S.R + i] as number) / (S.needQual[i] as number)),
+      );
+    }
+    if ((A[o + 24 + 2 * S.R + i] as number) > 0) doneCount++;
+  }
+  const pBucket = Math.min(9, Math.floor(minProgRatio * 10));
+  const qBucket = Math.min(9, Math.floor(minQualRatio * 10));
+  const spreadBucket = Math.min(3, Math.floor((maxProgRatio - minProgRatio) * 4));
+  const inner = A[o + O_INNER] as number;
+  const innerBand = inner >= 10 ? 4 : inner >= 8 ? 3 : inner >= 5 ? 2 : inner >= 1 ? 1 : 0;
+  const cumBucket = Math.min(3, Math.floor((A[o + O_CUM] as number) / 20));
+  const doneBucket = Math.min(3, doneCount);
+  return `${pBucket}|${qBucket}|${spreadBucket}|${innerBand}|${cumBucket}|${doneBucket}`;
+}
+
+function sharedIsSolutionFlat(S: SharedFlatCtx, A: Float64Array, o: number): boolean {
+  for (let i = 0; i < S.R; i++) {
+    if (
+      (A[o + 24 + i] as number) < (S.reqProg[i] as number) ||
+      (A[o + 24 + S.R + i] as number) < (S.needQual[i] as number)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function searchSharedSetCoreFlat(
+  recipes: SharedRecipeInput[],
+  stats: SharedStats,
+  skills: SkillDef[],
+  options: SharedSearchOptions,
+  onProgress?: (p: SearchProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SharedSetResult> {
+  const ctx = sharedContext(recipes, stats, skills, options);
+  const S = sharedFlatCtxFor(ctx);
+  const SS = S.SS;
+  const beamWidth = options.beamWidth ?? 10000;
+
+  // --- arenas (same discipline as searchMacroCoreFlat) ---
+  let kCap = 1 << 15;
+  let K = new Float64Array(kCap * SS);
+  let kScore = new Float64Array(kCap);
+  let kParent = new Int32Array(kCap);
+  let kDepth = new Int32Array(kCap);
+  let kCount = 0;
+  const kAppend = (
+    srcA: Float64Array, srcOff: number,
+    score: number, parent: number, depth: number,
+  ): number => {
+    if (kCount === kCap) {
+      const nCap = kCap * 2;
+      const nK = new Float64Array(nCap * SS);
+      nK.set(K);
+      K = nK;
+      const nScore = new Float64Array(nCap);
+      nScore.set(kScore);
+      kScore = nScore;
+      const nParent = new Int32Array(nCap);
+      nParent.set(kParent);
+      kParent = nParent;
+      const nDepth = new Int32Array(nCap);
+      nDepth.set(kDepth);
+      kDepth = nDepth;
+      kCap = nCap;
+    }
+    const dst = kCount * SS;
+    for (let i = 0; i < SS; i++) K[dst + i] = srcA[srcOff + i] as number;
+    kScore[kCount] = score;
+    kParent[kCount] = parent;
+    kDepth[kCount] = depth;
+    return kCount++;
+  };
+  let gCap = 1 << 15;
+  let G = new Float64Array(gCap * SS);
+  let gScore = new Float64Array(gCap);
+  let gParent = new Int32Array(gCap);
+  const ensureG = (n: number): void => {
+    if (n < gCap) return;
+    let nCap = gCap;
+    while (n >= nCap) nCap *= 2;
+    const nG = new Float64Array(nCap * SS);
+    nG.set(G);
+    G = nG;
+    const nScore = new Float64Array(nCap);
+    nScore.set(gScore);
+    gScore = nScore;
+    const nParent = new Int32Array(nCap);
+    nParent.set(gParent);
+    gParent = nParent;
+    gCap = nCap;
+  };
+  let g2Cap = 1 << 14;
+  let G2 = new Float64Array(g2Cap * SS);
+  let g2Score = new Float64Array(g2Cap);
+  let g2Parent = new Int32Array(g2Cap);
+  const ensureG2 = (n: number): void => {
+    if (n < g2Cap) return;
+    let nCap = g2Cap;
+    while (n >= nCap) nCap *= 2;
+    const nG = new Float64Array(nCap * SS);
+    nG.set(G2);
+    G2 = nG;
+    const nScore = new Float64Array(nCap);
+    nScore.set(g2Score);
+    g2Score = nScore;
+    const nParent = new Int32Array(nCap);
+    nParent.set(g2Parent);
+    g2Parent = nParent;
+    g2Cap = nCap;
+  };
+
+  K[O_SKILL] = -1;
+  kScore[0] = 0;
+  kParent[0] = -1;
+  kDepth[0] = 0;
+  kCount = 1;
+
+  const reconstructK = (k: number): string[] => {
+    const steps: string[] = [];
+    let cur = k;
+    while (cur >= 0) {
+      const sid = K[cur * SS + O_SKILL] as number;
+      if (sid < 0) break;
+      steps.push(S.F.names[sid] as string);
+      cur = kParent[cur] as number;
+    }
+    return steps.reverse();
+  };
+
+  let beam: number[] = [0];
+  let explored = 0;
+  let bestK = -1;
+  let closestK = -1;
+  let closestScore = -Infinity;
+  const nearMisses: { score: number; k: number }[] = [];
+  const sideCtx: SharedContext = {
+    ...ctx,
+    stats: { ...stats, cp: stats.cp + (options.candidateCpHeadroom ?? 127) },
+  };
+  const sideS = sharedFlatCtxFor(sideCtx);
+  let sideBeam: number[] = [0];
+  const candBuf = new Int32Array(64);
+  const collectNearMiss = (
+    srcA: Float64Array, srcOff: number,
+    score: number, parent: number, depth: number,
+  ) => {
+    let sc = stats.cp > 0 ? (srcA[srcOff + O_CP] as number) / stats.cp : 1;
+    let usable = true;
+    for (let i = 0; i < S.R; i++) {
+      const progress = srcA[srcOff + 24 + i] as number;
+      const quality = srcA[srcOff + 24 + S.R + i] as number;
+      if (progress <= 0 || quality <= 0) usable = false;
+      else {
+        sc = Math.max(
+          sc,
+          (S.reqProg[i] as number) / progress,
+          (S.needQual[i] as number) > 0 ? (S.needQual[i] as number) / quality : 1,
+        );
+      }
+    }
+    if (usable && sc < 1.6) {
+      nearMisses.push({ score: sc, k: kAppend(srcA, srcOff, score, parent, depth) });
+    }
+  };
+
+  for (let depth = 1; depth <= options.maxSteps; depth++) {
+    if (cancelled?.()) break;
+    const dedup = makeSharedDedupFlat(S, () => G);
+    let gCount = 0;
+    for (const parentK of beam) {
+      const po = parentK * SS;
+      const n = sharedCandidateActionsFlat(ctx, S, K, parentK, candBuf);
+      for (let i = 0; i < n; i++) {
+        explored++;
+        ensureG(gCount);
+        const go = gCount * SS;
+        const sc = sharedTransitionFlatInto(ctx, S, K, po, G, go, candBuf[i] as number, depth);
+        if (sc === null) continue;
+        gScore[gCount] = sc;
+        gParent[gCount] = parentK;
+        if (sharedIsSolutionFlat(S, G, go)) {
+          if (
+            bestK < 0 ||
+            depth < (kDepth[bestK] as number) ||
+            (depth === (kDepth[bestK] as number) &&
+              (G[go + O_CP] as number) < (K[bestK * SS + O_CP] as number))
+          ) {
+            bestK = kAppend(G, go, sc, parentK, depth);
+          }
+          continue;
+        }
+        dedup.add(gCount);
+        gCount++;
+      }
+    }
+
+    const pool = dedup.values();
+    pool.sort((a, b) => (gScore[b] as number) - (gScore[a] as number));
+    for (const gi of pool.slice(0, 50)) {
+      const go = gi * SS;
+      let closeness = 0;
+      for (let i = 0; i < S.R; i++) {
+        closeness +=
+          Math.min(1, (G[go + 24 + i] as number) / (S.reqProg[i] as number)) +
+          ((S.needQual[i] as number) <= 0
+            ? 1
+            : Math.min(1, (G[go + 24 + S.R + i] as number) / (S.needQual[i] as number)));
+      }
+      closeness /= Math.max(1, S.R);
+      if (closeness > closestScore) {
+        closestScore = closeness;
+        closestK = kAppend(G, go, gScore[gi] as number, gParent[gi] as number, depth);
+      }
+      collectNearMiss(G, go, gScore[gi] as number, gParent[gi] as number, depth);
+    }
+    if (bestK < 0 && sideBeam.length > 0 && (options.candidateCpHeadroom ?? 127) > 0) {
+      const sideDedup = makeSharedDedupFlat(sideS, () => G2);
+      let g2Count = 0;
+      for (const parentK of sideBeam) {
+        const po = parentK * SS;
+        const n = sharedCandidateActionsFlat(sideCtx, sideS, K, parentK, candBuf);
+        for (let i = 0; i < n; i++) {
+          ensureG2(g2Count);
+          const go = g2Count * SS;
+          const sc = sharedTransitionFlatInto(sideCtx, sideS, K, po, G2, go, candBuf[i] as number, depth);
+          if (sc === null) continue;
+          g2Score[g2Count] = sc;
+          g2Parent[g2Count] = parentK;
+          if (sharedIsSolutionFlat(sideS, G2, go)) {
+            collectNearMiss(G2, go, sc, parentK, depth);
+            continue;
+          }
+          sideDedup.add(g2Count);
+          g2Count++;
+        }
+      }
+      const sidePool = sideDedup.values();
+      sidePool.sort((a, b) => (g2Score[b] as number) - (g2Score[a] as number));
+      for (const gi of sidePool.slice(0, 50)) {
+        collectNearMiss(G2, gi * SS, g2Score[gi] as number, g2Parent[gi] as number, depth);
+      }
+      const sideSel = selectBeam(
+        sidePool,
+        (gi) => sharedBucketKeyFlat(sideS, G2, gi * SS),
+        Math.min(2000, beamWidth),
+        false,
+      );
+      sideBeam = sideSel.map((gi) =>
+        kAppend(G2, gi * SS, g2Score[gi] as number, g2Parent[gi] as number, depth),
+      );
+    }
+    nearMisses.sort((a, b) => a.score - b.score);
+    if (nearMisses.length > 60) nearMisses.length = 60;
+
+    const sel = selectBeam(
+      pool,
+      (gi) => sharedBucketKeyFlat(S, G, gi * SS),
+      beamWidth,
+      options.deepSearch,
+      SHARED_BUCKET_CAP,
+    );
+    beam = sel.map((gi) =>
+      kAppend(G, gi * SS, gScore[gi] as number, gParent[gi] as number, depth),
+    );
+
+    let bestQualRatio = 0;
+    let bestProgRatio = 0;
+    for (const k of beam.slice(0, 200)) {
+      const ko = k * SS;
+      let minQ = Infinity;
+      let minP = Infinity;
+      for (let i = 0; i < S.R; i++) {
+        const qr = (S.needQual[i] as number) <= 0 ? 1 : (K[ko + 24 + S.R + i] as number) / (S.needQual[i] as number);
+        if (Number.isFinite(qr) && qr < minQ) minQ = qr;
+        const pr = (K[ko + 24 + i] as number) / (S.reqProg[i] as number);
+        if (pr < minP) minP = pr;
+      }
+      const q = minQ === Infinity ? 1 : minQ;
+      const p = minP === Infinity ? 0 : minP;
+      if (q > bestQualRatio) bestQualRatio = q;
+      if (p > bestProgRatio) bestProgRatio = p;
+    }
+    onProgress?.({
+      depth,
+      beamSize: beam.length,
+      explored,
+      bestQualityRatio: Math.max(0, bestQualRatio),
+      bestProgressRatio: Math.max(0, bestProgRatio),
+    });
+
+    if (bestK >= 0) break;
+    if (beam.length === 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  if (bestK < 0) {
+    return {
+      found: false,
+      steps: [],
+      totalCp: 0,
+      timeSeconds: 0,
+      explored,
+      closest: closestK >= 0
+        ? {
+            perRecipe: ctx.recipes.map((r, i) => ({
+              progress: K[closestK * SS + 24 + i] as number,
+              quality: (K[closestK * SS + 24 + S.R + i] as number) + r.input.initialQuality,
+            })),
+            steps: kDepth[closestK] as number,
+            sequence: reconstructK(closestK),
+            candidateSequences: [
+              ...new Map(
+                nearMisses.map((n) => {
+                  const seq = reconstructK(n.k);
+                  return [seq.join("\n"), seq] as const;
+                }),
+              ).values(),
+            ].slice(0, 30),
+          }
+        : null,
+    };
+  }
+  const improved = improveSharedSolution(
+    recipes,
+    stats,
+    skills,
+    reconstructK(bestK),
+    options,
+  );
+  return {
+    found: true,
+    steps: improved.steps,
+    totalCp: improved.totalCp,
+    timeSeconds: improved.timeSeconds,
+    explored,
+    closest: null,
+  };
+}
+
+
 async function searchSharedSetCore(
   recipes: SharedRecipeInput[],
   stats: SharedStats,
@@ -6354,3 +8061,5 @@ export async function searchSharedMacro(
     parallelWorkers: workers,
   };
 }
+
+
