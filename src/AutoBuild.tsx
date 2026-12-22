@@ -1147,6 +1147,13 @@ export function AutoBuild({
                   ? "個別マクロを並列探索中"
                   : "個別マクロを探索中"
                 : "自動構築中",
+            // With a single target row, pass the phase detail
+            // through so sequential runs (no worker cards) still
+            // name the running improvement phase in the summary.
+            detail:
+              targetRows.length === 1
+                ? [...rowProgress.values()][0]?.detail
+                : undefined,
             completed: completedRows,
             total: targetRows.length,
             workers,
@@ -2463,14 +2470,16 @@ export function AutoBuild({
                       <p
                         className="mt-0.5 truncate text-xs text-[var(--dim)]"
                         title={
-                          task.depth > 0
+                          task.detail ??
+                          (task.depth > 0
                             ? `${task.depth}手目まで／候補${task.beamSize.toLocaleString()}件／${task.explored.toLocaleString()}通りを評価`
-                            : "探索を開始しています"
+                            : "探索を開始しています")
                         }
                       >
-                        {task.depth > 0
-                          ? `${task.depth}手目まで／候補${task.beamSize.toLocaleString()}件／${task.explored.toLocaleString()}通りを評価`
-                          : "探索を開始しています"}
+                        {task.detail ??
+                          (task.depth > 0
+                            ? `${task.depth}手目まで／候補${task.beamSize.toLocaleString()}件／${task.explored.toLocaleString()}通りを評価`
+                            : "探索を開始しています")}
                       </p>
                     </li>
                   ) : (

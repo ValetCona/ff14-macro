@@ -237,12 +237,15 @@ export interface SearchRunProgress {
   workers: number;
   explored: number;
   /** Per-worker task cards: label plus latest depth / beam /
-   *  explored for that task. */
+   *  explored for that task. Local improvement phases (which run
+   *  outside the worker pool) report a single card with `detail`
+   *  set instead of depth / beam numbers. */
   activeTasks: {
     label: string;
     depth: number;
     beamSize: number;
     explored: number;
+    detail?: string;
   }[];
 }
 
@@ -1791,6 +1794,7 @@ function dfsImproveTargetFull(
   target: number,
   nodeBudget: number,
   cancelled?: () => boolean,
+  onProgress?: (expanded: number) => void,
 ): DfsImproveOutcome {
   const T = buildSepTables();
   const F = flatSkillsFor(ctx);
@@ -1809,6 +1813,7 @@ function dfsImproveTargetFull(
     if (aborted || foundDepth >= 0) return true;
     expanded++;
     if ((expanded & 0x3fff) === 0) {
+      onProgress?.(expanded);
       if (expanded > nodeBudget || cancelled?.()) { aborted = true; return true; }
     }
     if (depth + (lbIn !== undefined ? lbIn : sepLbRemFlat(ctx, T, F, A, depth)) > target) return false;
@@ -1860,12 +1865,12 @@ interface DfsImproveOutcome { found: State | null; expanded: number; exhausted: 
  *  candidate-generation order, separated-DP bound pruning (at node
  *  entry and pre-checked at child generation), signature dominance
  *  cache. Budget counts expanded (visited) nodes. */
-function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean): DfsImproveOutcome {
+function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean, onProgress?: (expanded: number) => void): DfsImproveOutcome {
   // Stage-1 flat path (see the flat-arena section above). The flat
   // layout does not carry State.score; the DFS context always sets
   // skipScore: true, and any other caller keeps the object path.
   if (ctx.skipScore) {
-    return dfsImproveTargetFull(ctx, target, nodeBudget, cancelled);
+    return dfsImproveTargetFull(ctx, target, nodeBudget, cancelled, onProgress);
   }
   const T = buildSepTables();
   const root: State = {
@@ -1883,6 +1888,7 @@ function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, canc
     if (aborted || found) return true;
     expanded++;
     if ((expanded & 0x3fff) === 0) {
+      onProgress?.(expanded);
       if (expanded > nodeBudget || cancelled?.()) { aborted = true; return true; }
     }
     if (depth + (lbIn !== undefined ? lbIn : sepLbRem(ctx, T, s)) > target) return false;
@@ -1930,7 +1936,7 @@ export const WASTAR_WEIGHT = 3;
 export const WASTAR_NODE_BUDGET = 1_000_000;
 export const WASTAR_HEAP_CAP = 2_000_000;
 interface WaNode { s: State; g: number; f: number; lb: number }
-function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean): DfsImproveOutcome {
+function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean, onProgress?: (expanded: number) => void): DfsImproveOutcome {
   const T = buildSepTables();
   const root: State = {
     parent: null, skillName: "", depth: 0, cpTotal: 0, progress: 0, quality: 0, inner: 0, cumulative: 0,
@@ -1963,6 +1969,7 @@ function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, c
     const node = pop();
     expanded++;
     if ((expanded & 0x3fff) === 0) {
+      onProgress?.(expanded);
       if (expanded > nodeBudget || heap.length > WASTAR_HEAP_CAP || cancelled?.()) { aborted = true; break; }
     }
     const s = node.s, depth = node.g;
@@ -2073,6 +2080,7 @@ interface SharedDfsOutcome { found: SharedState | null; expanded: number; exhaus
  *  pattern, comparing progress/quality vectors componentwise. */
 function sharedDfsImproveTarget(
   ctx: SharedContext, target: number, nodeBudget: number, cancelled?: () => boolean,
+  onProgress?: (expanded: number) => void,
 ): SharedDfsOutcome {
   const T = buildSepTables();
   const root: SharedState = {
@@ -2096,6 +2104,7 @@ function sharedDfsImproveTarget(
     if (aborted || found) return true;
     expanded++;
     if ((expanded & 0x3fff) === 0) {
+      onProgress?.(expanded);
       if (expanded > nodeBudget || cancelled?.()) { aborted = true; return true; }
     }
     if (depth + (lbIn !== undefined ? lbIn : lbOf(s)) > target) return false;
@@ -2470,6 +2479,11 @@ export async function searchMacro(
   }
   let workers = 1;
   let detail: string | undefined;
+  // Last completion counts reported by a worker-pool phase, reused
+  // by the local improvement-phase progress below so the summary
+  // line does not reset when the phase changes.
+  let lastCompleted = 0;
+  let lastTotal = tasks.length;
   // Anytime provisional result: report the best finished pass so far
   // while slower passes are still running. The final
   // adoption below is unchanged, so this never worsens the result.
@@ -2515,6 +2529,8 @@ export async function searchMacro(
     },
     onAggregate: (a) => {
       workers = a.workers;
+      lastCompleted = a.completed;
+      lastTotal = a.total;
       onProgress?.({
         label: options.progressLabel
           ? `「${options.progressLabel}」を探索中`
@@ -2576,6 +2592,49 @@ export async function searchMacro(
   if (!adopted) {
     adopted = results[0] as SearchResult;
   }
+  // Progress for the phases after the beam passes (target passes,
+  // DFS / WA* improvement, certification). These run outside the
+  // worker pool, so without their own reports the display kept the
+  // beam phase's final frame — every worker card idle — while they
+  // ran, which reads as a hang on heavy recipes. Reports name the
+  // phase, its target and the explored count so far; emission is
+  // throttled to twice a second (forced at phase boundaries), and
+  // the caller yields at those boundaries so the browser can paint
+  // the phase card before the next synchronous block starts.
+  let exploredBase = results.reduce((sum, r) => sum + r.explored, 0);
+  let lastPhaseEmitAt = 0;
+  const emitPhaseProgress = (
+    phaseName: string,
+    phaseDetail: string,
+    phaseExplored: number,
+    force = false,
+  ): void => {
+    if (!onProgress) return;
+    const now = performance.now();
+    if (!force && now - lastPhaseEmitAt < 500) return;
+    lastPhaseEmitAt = now;
+    onProgress({
+      label: options.progressLabel
+        ? `「${options.progressLabel}」を探索中`
+        : "自動構築中",
+      detail: phaseDetail,
+      completed: lastCompleted,
+      total: lastTotal,
+      workers,
+      explored: exploredBase + phaseExplored,
+      activeTasks: [
+        {
+          label: `${labelPrefix}${phaseName}`,
+          depth: 0,
+          beamSize: 0,
+          explored: phaseExplored,
+          detail: phaseDetail,
+        },
+      ],
+    });
+  };
+  const yieldForPaint = (): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, 0));
   // Anytime target passes: try to beat the incumbent
   // by one step with bound-horizon scoring and a wider bucket cap.
   let targetExplored = 0;
@@ -2610,6 +2669,25 @@ export async function searchMacro(
         maxWorkers: options.maxParallelWorkers,
         workerCap: options.parallelBoost ? BOOSTED_WORKER_CAP : undefined,
         cancelled,
+        onProgress: (_i, prog) => {
+          detail = `${prog.depth}手目まで／候補${prog.beamSize.toLocaleString()}件`;
+        },
+        onAggregate: (a) => {
+          workers = a.workers;
+          lastCompleted = a.completed;
+          lastTotal = a.total;
+          onProgress?.({
+            label: options.progressLabel
+              ? `「${options.progressLabel}」を探索中`
+              : "自動構築中",
+            detail: a.workers > 1 ? undefined : detail,
+            completed: a.completed,
+            total: a.total,
+            workers: a.workers,
+            explored: exploredBase + targetExplored + a.explored,
+            activeTasks: a.activeTasks,
+          });
+        },
       });
       targetExplored += targetResults.reduce((sum, r) => sum + r.explored, 0);
       let improved = false;
@@ -2628,6 +2706,7 @@ export async function searchMacro(
   // usage-condition warnings), and is then passed through the same
   // local improveSolution trim as core results. Budget exhaustion
   // or exhaustion of the space simply keeps the incumbent.
+  exploredBase += targetExplored;
   let dfsExplored = 0;
   let certified: boolean | undefined;
   if (
@@ -2705,11 +2784,19 @@ export async function searchMacro(
       if (cancelled?.()) break;
       const target = adopted.steps.length - 1;
       if (target < 1) break;
+      const budget = DFS_IMPROVE_BUDGETS[iter] ?? DFS_IMPROVE_NODE_BUDGET;
+      const dfsBase = dfsExplored;
+      const dfsDetail = (expanded: number): string =>
+        `目標${target}手／${(dfsBase + expanded).toLocaleString()}通りを評価（上限${budget.toLocaleString()}通り）`;
+      emitPhaseProgress("改善パス", dfsDetail(0), dfsBase, true);
+      await yieldForPaint();
       const outcome = dfsImproveTarget(
         dfsCtx,
         target,
-        DFS_IMPROVE_BUDGETS[iter] ?? DFS_IMPROVE_NODE_BUDGET,
+        budget,
         cancelled,
+        (expanded) =>
+          emitPhaseProgress("改善パス", dfsDetail(expanded), dfsBase + expanded),
       );
       dfsExplored += outcome.expanded;
       if (!outcome.found) {
@@ -2717,7 +2804,23 @@ export async function searchMacro(
         // 重み付き最良優先 (Weighted A*) で同じ target を試す。
         // 枯渇 (認証済み) の場合は shorter 解が存在しないので試さない。
         if (!outcome.aborted || cancelled?.()) break;
-        const wa = wastarImproveTarget(dfsCtx, target, WASTAR_NODE_BUDGET, cancelled);
+        const waBase = dfsExplored;
+        const waDetail = (expanded: number): string =>
+          `目標${target}手／${(waBase + expanded).toLocaleString()}通りを評価（上限${WASTAR_NODE_BUDGET.toLocaleString()}通り）`;
+        emitPhaseProgress("改善パス（最良優先）", waDetail(0), waBase, true);
+        await yieldForPaint();
+        const wa = wastarImproveTarget(
+          dfsCtx,
+          target,
+          WASTAR_NODE_BUDGET,
+          cancelled,
+          (expanded) =>
+            emitPhaseProgress(
+              "改善パス（最良優先）",
+              waDetail(expanded),
+              waBase + expanded,
+            ),
+        );
         dfsExplored += wa.expanded;
         if (!wa.found) break;
         if (!tryAdoptDfs(wa.found)) break;
@@ -2737,11 +2840,22 @@ export async function searchMacro(
           certified = true;
           break;
         }
+        const certBase = dfsExplored;
+        const certDetail = (expanded: number): string =>
+          `目標${target}手／${(certBase + expanded).toLocaleString()}通りを評価（上限${CERTIFY_NODE_BUDGET.toLocaleString()}通り）`;
+        emitPhaseProgress("最小手数保証", certDetail(0), certBase, true);
+        await yieldForPaint();
         const outcome = dfsImproveTarget(
           dfsCtx,
           target,
           CERTIFY_NODE_BUDGET,
           cancelled,
+          (expanded) =>
+            emitPhaseProgress(
+              "最小手数保証",
+              certDetail(expanded),
+              certBase + expanded,
+            ),
         );
         dfsExplored += outcome.expanded;
         if (outcome.found) {
@@ -4598,16 +4712,19 @@ async function searchSharedSet(
       }),
     );
   }
+  let setWorkers = 1;
   const results = await runSearchTasks<SharedSetResult>(tasks, {
     maxWorkers: options.maxParallelWorkers,
     workerCap: options.parallelBoost ? BOOSTED_WORKER_CAP : undefined,
     cancelled,
-    onAggregate: (a) =>
+    onAggregate: (a) => {
+      setWorkers = a.workers;
       options.onAggregateProgress?.({
         explored: a.explored,
         activeTasks: a.activeTasks,
         workers: a.workers,
-      }),
+      });
+    },
   });
   const normal = results[0] as SharedSetResult;
   const deep = options.deepSearch ? (results[1] as SharedSetResult) : null;
@@ -4664,15 +4781,49 @@ async function searchSharedSet(
     // Round 10: this ctx feeds only the shared DFS pass and validity
     // checks; nothing there reads SharedState.score.
     ctx.skipScore = true;
+    // Progress for the shared DFS phase, mirroring searchMacro's
+    // improvement-phase reports (phase name, target, explored so
+    // far; throttled, forced at iteration boundaries, with a paint
+    // yield before each synchronous block).
+    const beamExplored = results.reduce((sum, r) => sum + r.explored, 0);
+    let lastSharedPhaseEmitAt = 0;
+    const emitSharedDfsProgress = (
+      target: number,
+      liveTotal: number,
+      force = false,
+    ): void => {
+      if (!options.onAggregateProgress) return;
+      const now = performance.now();
+      if (!force && now - lastSharedPhaseEmitAt < 500) return;
+      lastSharedPhaseEmitAt = now;
+      const detail = `目標${target}手／${liveTotal.toLocaleString()}通りを評価（上限${DFS_IMPROVE_NODE_BUDGET.toLocaleString()}通り）`;
+      options.onAggregateProgress({
+        explored: beamExplored + liveTotal,
+        activeTasks: [
+          {
+            label: `${labelPrefix}改善パス`,
+            depth: 0,
+            beamSize: 0,
+            explored: liveTotal,
+            detail,
+          },
+        ],
+        workers: setWorkers,
+      });
+    };
     for (let iter = 0; iter < DFS_IMPROVE_MAX_ITERATIONS; iter++) {
       if (cancelled?.()) break;
       const target = adopted.steps.length - 1;
       if (target < 1) break;
+      const dfsBase = sharedDfsExplored;
+      emitSharedDfsProgress(target, dfsBase, true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
       const outcome = sharedDfsImproveTarget(
         ctx,
         target,
         DFS_IMPROVE_NODE_BUDGET,
         cancelled,
+        (expanded) => emitSharedDfsProgress(target, dfsBase + expanded),
       );
       sharedDfsExplored += outcome.expanded;
       if (!outcome.found) break;

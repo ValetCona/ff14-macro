@@ -89,6 +89,7 @@ export interface SearchTaskAggregate {
     depth: number;
     beamSize: number;
     explored: number;
+    detail?: string;
   }[];
   /** Worker count in use; 1 means sequential local execution. */
   workers: number;
