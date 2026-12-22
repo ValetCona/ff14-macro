@@ -42,6 +42,7 @@ import { FOOD_PRESETS, MEDICINE_PRESETS } from "./presets";
 import {
   CERTIFY_RUN_NODE_BUDGET,
   midGroupingSizeCap,
+  prewarmSearchTables,
   searchMacro,
   searchSharedMacro,
   type GroupingStrategy,
@@ -576,6 +577,48 @@ export function AutoBuild({
   useEffect(() => {
     onGuideDisabledChange(searching || guideActive);
   }, [searching, guideActive, onGuideDisabledChange]);
+  // First-run warmup (Round 25): while the tab is idle after
+  // opening, start the worker pool and build the search tables in
+  // this thread, so the first search does not pay worker startup
+  // (bundle load + ping) and table construction on top of the
+  // search itself (measured ~0.7s extra on the first run of a
+  // session). Idle-only and one-shot; a search started before the
+  // warmup fires simply pays the old cost, never more.
+  useEffect(() => {
+    let cancelled = false;
+    const warm = () => {
+      if (cancelled) return;
+      void ensureSearchPool();
+      prewarmSearchTables();
+    };
+    const ric = (
+      window as unknown as {
+        requestIdleCallback?: (
+          cb: () => void,
+          opts?: { timeout: number },
+        ) => number;
+        cancelIdleCallback?: (id: number) => void;
+      }
+    ).requestIdleCallback;
+    if (ric) {
+      const id = ric(warm, { timeout: 3000 });
+      return () => {
+        cancelled = true;
+        (
+          window as unknown as {
+            cancelIdleCallback?: (id: number) => void;
+          }
+        ).cancelIdleCallback?.(id);
+      };
+    }
+    const timer = setTimeout(warm, 1200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // One-shot on mount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Report guide start/end so App swaps in the trial stats; the
   // cleanup also fires on unmount (e.g. a backup-import remount
   // mid-guide), so the trial override never outlives the guide.

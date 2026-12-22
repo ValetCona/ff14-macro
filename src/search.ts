@@ -995,6 +995,19 @@ export function boundStepLowerBound(
 }
 
 
+/** First-run warmup (Round 25): build the module-cached bound
+ *  tables (BOUND + separated DP) in the calling thread ahead of
+ *  the first search. Both builders are idempotent singletons, so
+ *  calling this early only moves their one-time cost off the first
+ *  search's critical path (measured cold in Node: BOUND ~0.2s,
+ *  SEP ~1.5s on the shared VM; a real machine is faster but the
+ *  first post-load search measurably paid ~0.7s extra). The
+ *  certification-only exemption layers are NOT built here. */
+export function prewarmSearchTables(): void {
+  buildBoundTables();
+  buildSepTables();
+}
+
 // --- DFS改善パス (cycle5 prototype port) ---
 // Separated DP tables: quality table Q and progress table P over a
 // unified resource R = CP + RATE * (remaining durability incl.
