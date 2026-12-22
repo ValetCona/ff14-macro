@@ -40,6 +40,7 @@ import { GuideOverlay, type GuideStep } from "./Guide";
 import { Note } from "./Note";
 import { FOOD_PRESETS, MEDICINE_PRESETS } from "./presets";
 import {
+  CERTIFY_RUN_NODE_BUDGET,
   midGroupingSizeCap,
   searchMacro,
   searchSharedMacro,
@@ -1063,6 +1064,12 @@ export function AutoBuild({
         // row's passes queue as tasks); entries stay in registration
         // order either way.
         const runStartedAt = performance.now();
+        // 最小手数保証の総量ガード: 対象レシピ全体で共有する
+        // 認証用探索量のカウンタ (上限に達したレシピは未認証の
+        // ままスキップされ、結果にその旨が表示される)。
+        const certifyBudget = effectiveCertifyOn
+          ? { limit: CERTIFY_RUN_NODE_BUDGET, used: 0 }
+          : undefined;
         const workers = await ensureSearchPool(
           undefined,
           effectiveParallelBoostOn ? BOOSTED_WORKER_CAP : undefined,
@@ -1174,7 +1181,8 @@ export function AutoBuild({
                 : 0,
               aggressiveSearch: effectiveAggressiveEvalOn,
               parallelBoost: effectiveParallelBoostOn,
-              certify: effectiveCertifyOn && targetRows.length === 1,
+              certify: effectiveCertifyOn,
+              certifyBudget,
               progressLabel: snapshot.name || undefined,
             },
             (info) => {
@@ -2281,7 +2289,7 @@ export function AutoBuild({
                 最小手数保証
               </label>
               <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                単独の自動構築で、見つけた手順より短い手順が存在しないことを大きな探索量で証明します。条件によっては数分〜数十分かかることがあります。既定はオフです。
+                見つけた手順より短い手順が存在しないことを大きな探索量で証明します。探索量は1レシピあたり1目標2500万通りまで、対象レシピ全体の合計で1億通りまでで、上限に達したレシピは未認証のまま終わります。条件によっては数分〜数十分かかることがあります。既定はオフです。
               </span>
             </div>
           </div>
@@ -3378,7 +3386,9 @@ function SingleResult({
         <p className="mt-1 text-xs text-[var(--dim)]">
           {result.certified
             ? "最小手数を認証済み：本ツールの探索範囲では、これより短い手順は存在しません。"
-            : "最小手数の認証は未完了です（探索量の上限に達しました）。手順が最小でない可能性が残ります。"}
+            : result.certifyBudgetExhausted
+              ? "最小手数保証は、対象レシピ全体の探索量上限（1億通り）に達したため、このレシピでは完了しませんでした。手順が最小でない可能性が残ります。"
+              : "最小手数の認証は未完了です（探索量の上限に達しました）。手順が最小でない可能性が残ります。"}
         </p>
       )}
       <p className="mt-1 text-sm leading-relaxed">{result.steps.join(" → ")}</p>
