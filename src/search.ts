@@ -1096,18 +1096,45 @@ function sepLbRem(ctx: Context, T: SepTables, s: State): number {
   const tr = s.usedTrained ? 1 : 0, cb = Math.min(2, comboOf(s));
   const qReq = ctx.qualityUnit > 0 ? (ctx.neededQualityGain / ctx.qualityUnit) * 100 - (s.quality / ctx.qualityUnit) * 100 : 0;
   const pReq = ctx.progressUnit > 0 ? (ctx.params.requiredProgress / ctx.progressUnit) * 100 - (s.progress / ctx.progressUnit) * 100 : 0;
+  // Round 16: the table offsets do not depend on k; compute them once
+  // instead of on every iteration of the scan below.
+  const qOff = T.qi(bIdx, s.inner, s.buffs.innovation, s.buffs.greatStrides, tr, cb);
+  const pOff = T.pi(bIdx, s.buffs.veneration, s.buffs.muscle, tr);
   for (let k = 0; k <= SEP_KMAX; k++) {
-    const q = T.Q[k * T.QS + T.qi(bIdx, s.inner, s.buffs.innovation, s.buffs.greatStrides, tr, cb)] as number;
-    const pr = T.P[k * T.PS + T.pi(bIdx, s.buffs.veneration, s.buffs.muscle, tr)] as number;
+    const q = T.Q[k * T.QS + qOff] as number;
+    const pr = T.P[k * T.PS + pOff] as number;
     if (q >= qReq - 1e-9 && pr >= pReq - 1e-9) return k;
   }
   return Infinity;
 }
-function dfsDomKey(s: State): string {
+// Round 16: the dominance-cache key packs the same 18 fields as the
+// old string key into one exact float64 integer (same approach as the
+// Round 9 beam keys). Radices are sized with headroom over the field
+// maxima (inner <= 10, innovation <= 4, greatStrides <= 3,
+// veneration <= 4, muscle <= 5, manipulation <= 8, wasteNot <= 8,
+// finalAppraisal <= 5, combo <= 3, cosmicSteadyHand <= 3), so the
+// packing is injective and dominance decisions are unchanged.
+function dfsDomKey(s: State): number {
   const b = s.buffs;
-  return [s.inner, b.innovation, b.greatStrides, b.veneration, b.muscle, b.manipulation, b.wasteNot,
-    b.trainedPerfection ? 1 : 0, s.usedTrained ? 1 : 0, b.finalAppraisal, comboOf(s), s.turnsPassed === 0 ? 1 : 0,
-    b.heartAndSoul ? 1 : 0, b.cosmicSteadyHand, b.expedience ? 1 : 0, s.usedQuickInno ? 1 : 0, s.usedHeartSoul ? 1 : 0, s.usedCosmic ? 1 : 0].join(",");
+  let k = s.inner;
+  k = k * 8 + b.innovation;
+  k = k * 4 + b.greatStrides;
+  k = k * 8 + b.veneration;
+  k = k * 8 + b.muscle;
+  k = k * 16 + b.manipulation;
+  k = k * 16 + b.wasteNot;
+  k = k * 2 + (b.trainedPerfection ? 1 : 0);
+  k = k * 2 + (s.usedTrained ? 1 : 0);
+  k = k * 8 + b.finalAppraisal;
+  k = k * 4 + comboOf(s);
+  k = k * 2 + (s.turnsPassed === 0 ? 1 : 0);
+  k = k * 2 + (b.heartAndSoul ? 1 : 0);
+  k = k * 4 + b.cosmicSteadyHand;
+  k = k * 2 + (b.expedience ? 1 : 0);
+  k = k * 2 + (s.usedQuickInno ? 1 : 0);
+  k = k * 2 + (s.usedHeartSoul ? 1 : 0);
+  k = k * 2 + (s.usedCosmic ? 1 : 0);
+  return k;
 }
 interface DfsImproveOutcome { found: State | null; expanded: number; exhausted: boolean; aborted: boolean }
 /** One target-limited DFS (prototype dfsTarget port): children in
@@ -1121,7 +1148,7 @@ function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, canc
     buffs: { ...EMPTY_BUFFS }, turnsPassed: 0, prevSkillName: "", usedTrained: false, usedQuickInno: false,
     usedHeartSoul: false, usedCosmic: false, timeSeconds: 0, score: 0,
   };
-  const cache = new Map<string, [number, number, number, number, number][]>();
+  const cache = new Map<number, [number, number, number, number, number][]>();
   let expanded = 0, aborted = false;
   let found: State | null = null;
   // Round 9: the child's sepLbRem is computed once at generation
@@ -1202,7 +1229,7 @@ function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, c
     }
     return top;
   };
-  const cache = new Map<string, [number, number, number, number, number][]>();
+  const cache = new Map<number, [number, number, number, number, number][]>();
   let expanded = 0, aborted = false;
   let found: State | null = null;
   const rootLb = sepLbRem(ctx, T, root);
