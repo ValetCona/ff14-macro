@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, SELECTED_MACRO_KEY, type ApiResponse } from "./api";
+import { api, type ApiResponse } from "./api";
 import { FIELDS } from "./fields";
 import {
 reverseRequirements,
@@ -685,10 +685,13 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Load the selected (or first) macro into the draft once data arrives,
-  // without clobbering in-progress edits on refetch. A share link takes
-  // precedence and opens as an unsaved new macro; saved data and the
-  // stat profile are left untouched.
+  // Start the manual tab from a blank new macro once data arrives,
+  // without clobbering in-progress edits on refetch. The previously
+  // selected macro is NOT reopened automatically (state model
+  // decided 2026-12-22: a reload always starts fresh, so what is on
+  // screen is never silently a restored editing state). A share link
+  // takes precedence and opens as an unsaved new macro; saved data
+  // and the stat profile are left untouched.
   useEffect(() => {
     if (!data || draft !== null || !initialShareReady) return;
     if (initialShare) {
@@ -706,9 +709,7 @@ export function App() {
       clearShareHash();
       return;
     }
-    const savedId = Number(localStorage.getItem(SELECTED_MACRO_KEY));
-    const macro = data.macros.find((m) => m.id === savedId);
-    const initialDraft = macro ? toDraft(macro) : blankDraft(data.profile);
+    const initialDraft = blankDraft(data.profile);
     setDraft(initialDraft);
     setAutoCosmic(initialDraft.cosmicSteadyHandAllowed);
   }, [data, draft, initialShare, initialShareReady]);
@@ -885,7 +886,6 @@ export function App() {
             }
           : prev,
       );
-      localStorage.setItem(SELECTED_MACRO_KEY, String(id));
       const savedMessage = vars.overwrite
         ? "マクロを上書き保存しました"
         : "マクロを新規保存しました";
@@ -930,11 +930,6 @@ export function App() {
         return;
       }
       const next = fresh.macros[0];
-      if (next) {
-        localStorage.setItem(SELECTED_MACRO_KEY, String(next.id));
-      } else {
-        localStorage.removeItem(SELECTED_MACRO_KEY);
-      }
       setDraft(next ? toDraft(next) : blankDraft(fresh.profile));
       setDirty(false);
       setConfirmDiscard(null);
@@ -1217,7 +1212,6 @@ export function App() {
   const doSelectMacro = (macro: Macro) => {
     setShareNotice("");
     setShareLoaded(false);
-    localStorage.setItem(SELECTED_MACRO_KEY, String(macro.id));
     setSaveStatus("");
     setConfirmDelete(false);
     setConfirmDiscard(null);
@@ -2603,7 +2597,6 @@ export function App() {
         <BackupSection
           data={data}
           onImported={() => {
-            localStorage.removeItem(SELECTED_MACRO_KEY);
             profileDirtyRef.current = false;
             setProfile(null);
             setDraft(null);

@@ -237,12 +237,15 @@ export interface SearchRunProgress {
   workers: number;
   explored: number;
   /** Per-worker task cards: label plus latest depth / beam /
-   *  explored for that task. */
+   *  explored for that task. Local improvement phases (which run
+   *  outside the worker pool) report a single card with `detail`
+   *  set instead of depth / beam numbers. */
   activeTasks: {
     label: string;
     depth: number;
     beamSize: number;
     explored: number;
+    detail?: string;
   }[];
 }
 
@@ -475,6 +478,12 @@ interface Context {
   neededQualityGain: number;
   byName: Map<string, SkillDef>;
   options: SearchOptions;
+  /** Round 9 (2026-12-21): exact passes (DFS / WA* / certify) never
+   *  read State.score, so their transitions skip computing it. */
+  skipScore?: boolean;
+  /** Round 9: candidateActions' static permission filter, cached. */
+  allowedNames?: Set<string>;
+  allowedNamesRelax?: Set<string>;
 }
 
 /** Execution-time estimate per action: the skill's fixed wait value. */
@@ -492,8 +501,26 @@ function candidateActions(ctx: Context, s: State, dfsRelax = false): string[] {
   const progressRemaining = params.requiredProgress - s.progress;
   const durabilityRemaining = params.durabilityMax - s.cumulative;
   const out: string[] = [];
+  // Round 9: the permission filter at the end of this function is
+  // static per context (EXCLUDED / Meister / Cosmic sets), so it is
+  // precomputed once into a Set and applied inside add() instead of
+  // allocating a filtered copy of the list on every call.
+  const cacheKey = dfsRelax ? "allowedNamesRelax" : "allowedNames";
+  let allowedSet = ctx[cacheKey];
+  if (!allowedSet) {
+    allowedSet = new Set(
+      [...ctx.byName.keys()].filter(
+        (name) =>
+          (!EXCLUDED.has(name) || (dfsRelax && name === "経過観察")) &&
+          (ctx.options.allowMeister || !MEISTER.has(name)) &&
+          (ctx.options.allowCosmicSteadyHand ||
+            (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
+      ),
+    );
+    ctx[cacheKey] = allowedSet;
+  }
   const add = (name: string) => {
-    if (ctx.byName.has(name)) out.push(name);
+    if (allowedSet.has(name)) out.push(name);
   };
   // マスターズメンド threshold scales with the recipe's durability: a
   // surviving state's cumulative consumption stays below durabilityMax,
@@ -648,13 +675,7 @@ function candidateActions(ctx: Context, s: State, dfsRelax = false): string[] {
     else add("ヘイスティタッチ");
   }
 
-  return out.filter(
-    (name) =>
-      (!EXCLUDED.has(name) || (dfsRelax && name === "経過観察")) &&
-      (ctx.options.allowMeister || !MEISTER.has(name)) &&
-      (ctx.options.allowCosmicSteadyHand ||
-        (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
-  );
+  return out;
 }
 
 /** One transition, mirroring calc.ts simulateCore. Null = dead end. */
@@ -819,7 +840,7 @@ function transition(ctx: Context, s: State, skillName: string): State | null {
     timeSeconds: s.timeSeconds + waitSeconds(skill),
     score: 0,
   };
-  next.score = score(ctx, next);
+  next.score = ctx.skipScore ? 0 : score(ctx, next);
   return next;
 }
 
@@ -1078,41 +1099,799 @@ function sepLbRem(ctx: Context, T: SepTables, s: State): number {
   const tr = s.usedTrained ? 1 : 0, cb = Math.min(2, comboOf(s));
   const qReq = ctx.qualityUnit > 0 ? (ctx.neededQualityGain / ctx.qualityUnit) * 100 - (s.quality / ctx.qualityUnit) * 100 : 0;
   const pReq = ctx.progressUnit > 0 ? (ctx.params.requiredProgress / ctx.progressUnit) * 100 - (s.progress / ctx.progressUnit) * 100 : 0;
+  // Round 16: the table offsets do not depend on k; compute them once
+  // instead of on every iteration of the scan below.
+  const qOff = T.qi(bIdx, s.inner, s.buffs.innovation, s.buffs.greatStrides, tr, cb);
+  const pOff = T.pi(bIdx, s.buffs.veneration, s.buffs.muscle, tr);
   for (let k = 0; k <= SEP_KMAX; k++) {
-    const q = T.Q[k * T.QS + T.qi(bIdx, s.inner, s.buffs.innovation, s.buffs.greatStrides, tr, cb)] as number;
-    const pr = T.P[k * T.PS + T.pi(bIdx, s.buffs.veneration, s.buffs.muscle, tr)] as number;
+    const q = T.Q[k * T.QS + qOff] as number;
+    const pr = T.P[k * T.PS + pOff] as number;
     if (q >= qReq - 1e-9 && pr >= pReq - 1e-9) return k;
   }
   return Infinity;
 }
-function dfsDomKey(s: State): string {
+// Round 16: the dominance-cache key packs the same 18 fields as the
+// old string key into one exact float64 integer (same approach as the
+// Round 9 beam keys). Radices are sized with headroom over the field
+// maxima (inner <= 10, innovation <= 4, greatStrides <= 3,
+// veneration <= 4, muscle <= 5, manipulation <= 8, wasteNot <= 8,
+// finalAppraisal <= 5, combo <= 3, cosmicSteadyHand <= 3), so the
+// packing is injective and dominance decisions are unchanged.
+function dfsDomKey(s: State): number {
   const b = s.buffs;
-  return [s.inner, b.innovation, b.greatStrides, b.veneration, b.muscle, b.manipulation, b.wasteNot,
-    b.trainedPerfection ? 1 : 0, s.usedTrained ? 1 : 0, b.finalAppraisal, comboOf(s), s.turnsPassed === 0 ? 1 : 0,
-    b.heartAndSoul ? 1 : 0, b.cosmicSteadyHand, b.expedience ? 1 : 0, s.usedQuickInno ? 1 : 0, s.usedHeartSoul ? 1 : 0, s.usedCosmic ? 1 : 0].join(",");
+  let k = s.inner;
+  k = k * 8 + b.innovation;
+  k = k * 4 + b.greatStrides;
+  k = k * 8 + b.veneration;
+  k = k * 8 + b.muscle;
+  k = k * 16 + b.manipulation;
+  k = k * 16 + b.wasteNot;
+  k = k * 2 + (b.trainedPerfection ? 1 : 0);
+  k = k * 2 + (s.usedTrained ? 1 : 0);
+  k = k * 8 + b.finalAppraisal;
+  k = k * 4 + comboOf(s);
+  k = k * 2 + (s.turnsPassed === 0 ? 1 : 0);
+  k = k * 2 + (b.heartAndSoul ? 1 : 0);
+  k = k * 4 + b.cosmicSteadyHand;
+  k = k * 2 + (b.expedience ? 1 : 0);
+  k = k * 2 + (s.usedQuickInno ? 1 : 0);
+  k = k * 2 + (s.usedHeartSoul ? 1 : 0);
+  k = k * 2 + (s.usedCosmic ? 1 : 0);
+  return k;
 }
+// --- Flat SoA stack-arena state representation for the single-recipe
+// DFS improvement / certification path (stage 1, adopted in Round 22).
+//
+// The DFS is strictly depth-first, so the only live states are the
+// ones on the current path: slot index == depth in one preallocated
+// Float64Array (stride 24). transitionFlat() mirrors transition()
+// statement by statement and writes the child into slot depth+1
+// instead of allocating a State + BuffState object pair.
+// candidateActions / sepLbRem / dfsDomKey have slot-direct mirrors
+// (candidateActionsFlat / sepLbRemFlat / dfsDomKeyFlat) that are
+// statement-level transcriptions of the object versions (same branch
+// order, same arithmetic), so the child-generation order, dominance
+// decisions and bound values are bit-identical to the object path.
+// Equivalence against the originals is verified on large random state
+// samples by the test kept in the experiments workspace
+// (r19-equiv.ts / runR19Equivalence in r19-src) — rerun it after
+// touching either side. NOTE: candidate buffers are per-depth
+// (candBufs[depth]); a buffer shared across recursion frames would be
+// overwritten by child frames while the parent is still iterating
+// (Round 19 bug).
+// The flat layout does not carry State.score, so this path is only
+// used with the DFS context (skipScore: true).
+const FS_STRIDE = 24;
+const O_SKILL = 0;
+const O_CP = 1;
+const O_PROG = 2;
+const O_QUAL = 3;
+const O_INNER = 4;
+const O_CUM = 5;
+const O_TURNS = 6;
+const O_TIME = 7;
+const O_BMUSCLE = 8;
+const O_BVEN = 9;
+const O_BINNOV = 10;
+const O_BGS = 11;
+const O_BMANIP = 12;
+const O_BWASTE = 13;
+const O_BTP = 14;
+const O_BHS = 15;
+const O_BFA = 16;
+const O_BCSH = 17;
+const O_BEXP = 18;
+const O_UT = 19;
+const O_UQI = 20;
+const O_UHS = 21;
+const O_UC = 22;
+
+interface FlatSkills {
+  names: string[];
+  idOf: Map<string, number>;
+  cp: Float64Array;
+  progEff: Float64Array;
+  qualEff: Float64Array;
+  dur: Float64Array;
+  inner: Float64Array;
+  fullRestore: Uint8Array;
+  wait: Float64Array;
+  noTurn: Uint8Array;
+  goodOnly: Uint8Array;
+  idKakou: number;
+  idChuukyuu: number;
+  idJoukyuu: number;
+  idKeika: number;
+  idHiketsu: number;
+  idGroundwork: number;
+  idByregot: number;
+  idSenshin: number;
+  idMuscle: number;
+  idVen: number;
+  idInnov: number;
+  idGS: number;
+  idManip: number;
+  idWaste: number;
+  idWaste2: number;
+  idTrained: number;
+  idQuickInno: number;
+  idHeartSoul: number;
+  idFinalAppraisal: number;
+  idCosmic: number;
+  idHasty: number;
+  // Round 19: extra IDs + per-ID permission tables for the
+  // slot-direct candidateActions mirror.
+  idShinka: number;
+  idPerfectMend: number;
+  idMastersMend: number;
+  idSagyou: number;
+  idMohan: number;
+  idSetsuyakuSagyou: number;
+  idSeimitsu: number;
+  idShuuchuuKakou: number;
+  idShuuchuuSagyou: number;
+  idSetsuyakuKakou: number;
+  idGroundworkKakou: number;
+  idKamiwaza: number;
+  idDaring: number;
+  idTokkan: number;
+  allowed: Uint8Array;
+  allowedRelax: Uint8Array;
+}
+
+const flatSkillsCache = new WeakMap<Context, FlatSkills>();
+function flatSkillsFor(ctx: Context): FlatSkills {
+  const hit = flatSkillsCache.get(ctx);
+  if (hit) return hit;
+  const names = [...ctx.byName.keys()];
+  const n = names.length;
+  const F: FlatSkills = {
+    names,
+    idOf: new Map(names.map((name, i) => [name, i] as [string, number])),
+    cp: new Float64Array(n),
+    progEff: new Float64Array(n),
+    qualEff: new Float64Array(n),
+    dur: new Float64Array(n),
+    inner: new Float64Array(n),
+    fullRestore: new Uint8Array(n),
+    wait: new Float64Array(n),
+    noTurn: new Uint8Array(n),
+    goodOnly: new Uint8Array(n),
+    idKakou: -1, idChuukyuu: -1, idJoukyuu: -1, idKeika: -1,
+    idHiketsu: -1, idGroundwork: -1, idByregot: -1, idSenshin: -1,
+    idMuscle: -1, idVen: -1, idInnov: -1, idGS: -1, idManip: -1,
+    idWaste: -1, idWaste2: -1, idTrained: -1, idQuickInno: -1,
+    idHeartSoul: -1, idFinalAppraisal: -1, idCosmic: -1, idHasty: -1,
+    idShinka: -1, idPerfectMend: -1, idMastersMend: -1, idSagyou: -1,
+    idMohan: -1, idSetsuyakuSagyou: -1, idSeimitsu: -1,
+    idShuuchuuKakou: -1, idShuuchuuSagyou: -1, idSetsuyakuKakou: -1,
+    idGroundworkKakou: -1, idKamiwaza: -1, idDaring: -1, idTokkan: -1,
+    allowed: new Uint8Array(n), allowedRelax: new Uint8Array(n),
+  };
+  const id = (name: string): number => F.idOf.get(name) ?? -1;
+  names.forEach((name, i) => {
+    const sk = ctx.byName.get(name) as SkillDef;
+    F.cp[i] = sk.cp;
+    F.progEff[i] = sk.progressEff;
+    F.qualEff[i] = sk.qualityEff;
+    F.dur[i] = sk.durability;
+    F.inner[i] = sk.inner;
+    F.fullRestore[i] = sk.fullRestore ? 1 : 0;
+    F.wait[i] = sk.waitSeconds;
+    F.noTurn[i] = NO_TURN.has(name) ? 1 : 0;
+    F.goodOnly[i] = GOOD_ONLY.has(name) ? 1 : 0;
+  });
+  F.idKakou = id("加工");
+  F.idChuukyuu = id("中級加工");
+  F.idJoukyuu = id("上級加工");
+  F.idKeika = id("経過観察");
+  F.idHiketsu = id("秘訣");
+  F.idGroundwork = id("下地作業");
+  F.idByregot = id("ビエルゴの祝福");
+  F.idSenshin = id("洗練加工");
+  F.idMuscle = id("確信");
+  F.idVen = id("ヴェネレーション");
+  F.idInnov = id("イノベーション");
+  F.idGS = id("グレートストライド");
+  F.idManip = id("マニピュレーション");
+  F.idWaste = id("倹約");
+  F.idWaste2 = id("長期倹約");
+  F.idTrained = id("匠の絶技");
+  F.idQuickInno = id("クイックイノベーション");
+  F.idHeartSoul = id("一心不乱");
+  F.idFinalAppraisal = id("最終確認");
+  F.idCosmic = id("コスモステディハンド");
+  F.idHasty = id("ヘイスティタッチ");
+  F.idShinka = id("真価");
+  F.idPerfectMend = id("パーフェクトメンド");
+  F.idMastersMend = id("マスターズメンド");
+  F.idSagyou = id("作業");
+  F.idMohan = id("模範作業");
+  F.idSetsuyakuSagyou = id("倹約作業");
+  F.idSeimitsu = id("精密作業");
+  F.idShuuchuuKakou = id("集中加工");
+  F.idShuuchuuSagyou = id("集中作業");
+  F.idSetsuyakuKakou = id("倹約加工");
+  F.idGroundworkKakou = id("下地加工");
+  F.idKamiwaza = id("匠の神業");
+  F.idDaring = id("デアリングタッチ");
+  F.idTokkan = id("突貫作業");
+  // Round 19: per-ID mirror of candidateActions' static permission
+  // filter (the allowedNames / allowedNamesRelax sets), computed from
+  // the same predicates over names.
+  names.forEach((name, i) => {
+    const base =
+      (ctx.options.allowMeister || !MEISTER.has(name)) &&
+      (ctx.options.allowCosmicSteadyHand ||
+        (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name)));
+    F.allowedRelax[i] = base && (!EXCLUDED.has(name) || name === "経過観察") ? 1 : 0;
+    F.allowed[i] = base && !EXCLUDED.has(name) ? 1 : 0;
+  });
+  flatSkillsCache.set(ctx, F);
+  return F;
+}
+
+/** Flat mirror of transition(): reads slot `depth`, writes slot
+ *  `depth + 1`. Returns false exactly where transition() returns null. */
+function transitionFlat(
+  ctx: Context,
+  F: FlatSkills,
+  A: Float64Array,
+  depth: number,
+  skillId: number,
+): boolean {
+  const { params } = ctx;
+  const so = depth * FS_STRIDE;
+  const dst = so + FS_STRIDE;
+  const prevId = A[so + O_SKILL] as number;
+  const cpTotal0 = A[so + O_CP] as number;
+  const progress0 = A[so + O_PROG] as number;
+  const quality0 = A[so + O_QUAL] as number;
+  const inner0 = A[so + O_INNER] as number;
+  const cum0 = A[so + O_CUM] as number;
+  const bMuscle = A[so + O_BMUSCLE] as number;
+  const bVen = A[so + O_BVEN] as number;
+  const bInnov = A[so + O_BINNOV] as number;
+  const bGS = A[so + O_BGS] as number;
+  const bManip = A[so + O_BMANIP] as number;
+  const bWaste = A[so + O_BWASTE] as number;
+  const bTP = A[so + O_BTP] as number;
+  const bHS = A[so + O_BHS] as number;
+  const bFA = A[so + O_BFA] as number;
+  const bCSH = A[so + O_BCSH] as number;
+  const noTurn = F.noTurn[skillId] === 1;
+  const durabilityBefore = params.durabilityMax - cum0;
+
+  let cpCost = F.cp[skillId] as number;
+  if (
+    (skillId === F.idChuukyuu && prevId === F.idKakou) ||
+    (skillId === F.idJoukyuu &&
+      (prevId === F.idChuukyuu || prevId === F.idKeika))
+  ) {
+    cpCost = Math.min(cpCost, 18);
+  }
+  if (skillId === F.idHiketsu) cpCost = -Math.min(20, cpTotal0);
+  const cpTotal = cpTotal0 + cpCost;
+  if (cpTotal > params.cp) return false;
+
+  const skillDur = F.dur[skillId] as number;
+  const groundworkActualCost = bTP ? 0 : bWaste > 0 ? skillDur / 2 : skillDur;
+  const groundworkHalved =
+    skillId === F.idGroundwork && skillDur > 0 && durabilityBefore < groundworkActualCost;
+  const progBuff = (bMuscle > 0 ? 1 : 0) + (bVen > 0 ? 0.5 : 0);
+  const progressEff = (F.progEff[skillId] as number) * (groundworkHalved ? 0.5 : 1) * (1 + progBuff);
+  let progressGain = Math.floor((ctx.progressUnit * progressEff) / 100);
+  const consumesFinalAppraisal = bFA > 0 && (F.progEff[skillId] as number) > 0;
+  if (consumesFinalAppraisal && progress0 + progressGain >= params.requiredProgress) {
+    progressGain = Math.max(0, params.requiredProgress - 1 - progress0);
+  }
+  const progress = progress0 + progressGain;
+
+  const baseQualityEff =
+    skillId === F.idByregot ? 100 + inner0 * 20 : (F.qualEff[skillId] as number);
+  const qualBuff = (bGS > 0 ? 1 : 0) + (bInnov > 0 ? 0.5 : 0);
+  const qualityEff = baseQualityEff * (1 + qualBuff) * (1 + inner0 * 0.1);
+  const qualityGain = Math.floor((ctx.qualityUnit * qualityEff) / 100);
+  const quality = quality0 + qualityGain;
+
+  const completedHere = progressGain > 0 && progress >= params.requiredProgress;
+  if (
+    completedHere &&
+    quality < ctx.neededQualityGain &&
+    ctx.options.objective !== "quality"
+  ) {
+    return false;
+  }
+
+  let durabilityCost = 0;
+  let cumulativeAfterCost = cum0;
+  if (F.fullRestore[skillId] === 1) {
+    cumulativeAfterCost = 0;
+    durabilityCost = -cum0;
+  } else if (skillDur < 0) {
+    cumulativeAfterCost = Math.max(0, cum0 + skillDur);
+    durabilityCost = cumulativeAfterCost - cum0;
+  } else {
+    durabilityCost = bTP ? 0 : bWaste > 0 ? skillDur / 2 : skillDur;
+    cumulativeAfterCost = cum0 + durabilityCost;
+  }
+  const failed =
+    durabilityCost > 0 &&
+    params.durabilityMax - cumulativeAfterCost <= 0 &&
+    !completedHere;
+  if (failed) return false;
+
+  let cumulative = cumulativeAfterCost;
+  if (!completedHere && !noTurn && bManip > 0) {
+    cumulative = Math.max(0, cumulativeAfterCost - 5);
+  }
+
+  const innerGain =
+    (F.inner[skillId] as number) +
+    (skillId === F.idSenshin && prevId === F.idKakou ? 1 : 0);
+  const inner = skillId === F.idByregot ? 0 : Math.min(10, inner0 + innerGain);
+
+  let nMuscle = bMuscle, nVen = bVen, nInnov = bInnov, nGS = bGS,
+    nManip = bManip, nWaste = bWaste, nTP = bTP, nHS = bHS, nFA = bFA,
+    nCSH = bCSH;
+  let nExp = A[so + O_BEXP] as number;
+  if (noTurn) {
+    nInnov =
+      skillId === F.idQuickInno ? (bInnov > 0 ? bInnov : 1) : bInnov;
+    nHS = skillId === F.idHeartSoul ? 1 : bHS;
+    nFA = skillId === F.idFinalAppraisal ? 5 : bFA;
+  } else {
+    nMuscle =
+      skillId === F.idMuscle
+        ? 5
+        : (F.progEff[skillId] as number) > 0
+          ? 0
+          : dec(bMuscle);
+    nVen = skillId === F.idVen ? 4 : dec(bVen);
+    nInnov = skillId === F.idInnov ? 4 : dec(bInnov);
+    nGS =
+      skillId === F.idGS
+        ? 3
+        : (F.qualEff[skillId] as number) > 0
+          ? 0
+          : dec(bGS);
+    nManip = skillId === F.idManip ? 8 : dec(bManip);
+    nWaste =
+      skillId === F.idWaste ? 4 : skillId === F.idWaste2 ? 8 : dec(bWaste);
+    nTP = skillId === F.idTrained ? 1 : skillDur > 0 ? 0 : bTP;
+    nHS = F.goodOnly[skillId] === 1 ? 0 : bHS;
+    nFA = consumesFinalAppraisal ? 0 : dec(bFA);
+    nCSH = skillId === F.idCosmic ? 3 : dec(bCSH);
+    nExp = skillId === F.idHasty && bCSH > 0 ? 1 : 0;
+  }
+
+  A[dst + O_SKILL] = skillId;
+  A[dst + O_CP] = cpTotal;
+  A[dst + O_PROG] = progress;
+  A[dst + O_QUAL] = quality;
+  A[dst + O_INNER] = inner;
+  A[dst + O_CUM] = cumulative;
+  A[dst + O_TURNS] = (A[so + O_TURNS] as number) + (noTurn ? 0 : 1);
+  A[dst + O_TIME] = (A[so + O_TIME] as number) + (F.wait[skillId] as number);
+  A[dst + O_BMUSCLE] = nMuscle;
+  A[dst + O_BVEN] = nVen;
+  A[dst + O_BINNOV] = nInnov;
+  A[dst + O_BGS] = nGS;
+  A[dst + O_BMANIP] = nManip;
+  A[dst + O_BWASTE] = nWaste;
+  A[dst + O_BTP] = nTP;
+  A[dst + O_BHS] = nHS;
+  A[dst + O_BFA] = nFA;
+  A[dst + O_BCSH] = nCSH;
+  A[dst + O_BEXP] = nExp;
+  A[dst + O_UT] = (A[so + O_UT] as number) || skillId === F.idTrained ? 1 : 0;
+  A[dst + O_UQI] = (A[so + O_UQI] as number) || skillId === F.idQuickInno ? 1 : 0;
+  A[dst + O_UHS] = (A[so + O_UHS] as number) || skillId === F.idHeartSoul ? 1 : 0;
+  A[dst + O_UC] = (A[so + O_UC] as number) || skillId === F.idCosmic ? 1 : 0;
+  return true;
+}
+
+/** Reusable State view over one arena slot, for the readers that
+ *  still take a State (candidateActions / sepLbRem / dfsDomKey). */
+function makeFlatView(): { view: State; buffs: BuffState } {
+  const buffs: BuffState = { ...EMPTY_BUFFS };
+  const view: State = {
+    parent: null, skillName: "", depth: 0, cpTotal: 0, progress: 0,
+    quality: 0, inner: 0, cumulative: 0, buffs, turnsPassed: 0,
+    prevSkillName: "", usedTrained: false, usedQuickInno: false,
+    usedHeartSoul: false, usedCosmic: false, timeSeconds: 0, score: 0,
+  };
+  return { view, buffs };
+}
+
+function loadFlatView(
+  A: Float64Array,
+  F: FlatSkills,
+  depth: number,
+  view: State,
+  buffs: BuffState,
+): void {
+  const o = depth * FS_STRIDE;
+  const skillId = A[o + O_SKILL] as number;
+  const name = skillId < 0 ? "" : (F.names[skillId] as string);
+  view.skillName = name;
+  view.prevSkillName = name;
+  view.depth = depth;
+  view.cpTotal = A[o + O_CP] as number;
+  view.progress = A[o + O_PROG] as number;
+  view.quality = A[o + O_QUAL] as number;
+  view.inner = A[o + O_INNER] as number;
+  view.cumulative = A[o + O_CUM] as number;
+  view.turnsPassed = A[o + O_TURNS] as number;
+  view.timeSeconds = A[o + O_TIME] as number;
+  view.usedTrained = (A[o + O_UT] as number) === 1;
+  view.usedQuickInno = (A[o + O_UQI] as number) === 1;
+  view.usedHeartSoul = (A[o + O_UHS] as number) === 1;
+  view.usedCosmic = (A[o + O_UC] as number) === 1;
+  buffs.muscle = A[o + O_BMUSCLE] as number;
+  buffs.veneration = A[o + O_BVEN] as number;
+  buffs.innovation = A[o + O_BINNOV] as number;
+  buffs.greatStrides = A[o + O_BGS] as number;
+  buffs.manipulation = A[o + O_BMANIP] as number;
+  buffs.wasteNot = A[o + O_BWASTE] as number;
+  buffs.trainedPerfection = (A[o + O_BTP] as number) === 1;
+  buffs.heartAndSoul = (A[o + O_BHS] as number) === 1;
+  buffs.finalAppraisal = A[o + O_BFA] as number;
+  buffs.cosmicSteadyHand = A[o + O_BCSH] as number;
+  buffs.expedience = (A[o + O_BEXP] as number) === 1;
+}
+
+/** Materialise the found path (slots 0..depth) as a State chain.
+ *  Runs once per found solution, so object allocation is fine here. */
+function buildStateChainFromArena(A: Float64Array, F: FlatSkills, depth: number): State {
+  const { view, buffs } = makeFlatView();
+  let parent: State | null = null;
+  for (let d = 0; d <= depth; d++) {
+    loadFlatView(A, F, d, view, buffs);
+    const st: State = {
+      parent,
+      skillName: view.skillName,
+      depth: d,
+      cpTotal: view.cpTotal,
+      progress: view.progress,
+      quality: view.quality,
+      inner: view.inner,
+      cumulative: view.cumulative,
+      buffs: { ...buffs },
+      turnsPassed: view.turnsPassed,
+      prevSkillName: view.prevSkillName,
+      usedTrained: view.usedTrained,
+      usedQuickInno: view.usedQuickInno,
+      usedHeartSoul: view.usedHeartSoul,
+      usedCosmic: view.usedCosmic,
+      timeSeconds: view.timeSeconds,
+      score: 0,
+    };
+    parent = st;
+  }
+  return parent as State;
+}
+
+function comboFlat(F: FlatSkills, prevId: number): number {
+  return prevId === F.idKakou ? 1 : prevId === F.idChuukyuu ? 2 : prevId === F.idKeika ? 3 : 0;
+}
+
+/** Slot-direct mirror of dfsDomKey(). */
+function dfsDomKeyFlat(F: FlatSkills, A: Float64Array, depth: number): number {
+  const o = depth * FS_STRIDE;
+  let k = A[o + O_INNER] as number;
+  k = k * 8 + (A[o + O_BINNOV] as number);
+  k = k * 4 + (A[o + O_BGS] as number);
+  k = k * 8 + (A[o + O_BVEN] as number);
+  k = k * 8 + (A[o + O_BMUSCLE] as number);
+  k = k * 16 + (A[o + O_BMANIP] as number);
+  k = k * 16 + (A[o + O_BWASTE] as number);
+  k = k * 2 + (A[o + O_BTP] as number);
+  k = k * 2 + (A[o + O_UT] as number);
+  k = k * 8 + (A[o + O_BFA] as number);
+  k = k * 4 + comboFlat(F, A[o + O_SKILL] as number);
+  k = k * 2 + ((A[o + O_TURNS] as number) === 0 ? 1 : 0);
+  k = k * 2 + (A[o + O_BHS] as number);
+  k = k * 4 + (A[o + O_BCSH] as number);
+  k = k * 2 + (A[o + O_BEXP] as number);
+  k = k * 2 + (A[o + O_UQI] as number);
+  k = k * 2 + (A[o + O_UHS] as number);
+  k = k * 2 + (A[o + O_UC] as number);
+  return k;
+}
+
+/** Slot-direct mirror of sepLbRem(). */
+function sepLbRemFlat(ctx: Context, T: SepTables, F: FlatSkills, A: Float64Array, depth: number): number {
+  const o = depth * FS_STRIDE;
+  const cpTotal = A[o + O_CP] as number;
+  const cumulative = A[o + O_CUM] as number;
+  const bManip = A[o + O_BMANIP] as number;
+  const bWaste = A[o + O_BWASTE] as number;
+  const bTP = A[o + O_BTP] as number;
+  const R = Math.max(0, ctx.params.cp - cpTotal) + SEP_RATE * (Math.max(0, ctx.params.durabilityMax - cumulative) + bManip * 5 + bWaste * 10 + (bTP ? 20 : 0));
+  const bIdx = Math.min(SEP_NB - 1, Math.ceil(R / SEP_BUCKET));
+  const tr = A[o + O_UT] as number, cb = Math.min(2, comboFlat(F, A[o + O_SKILL] as number));
+  const qReq = ctx.qualityUnit > 0 ? (ctx.neededQualityGain / ctx.qualityUnit) * 100 - ((A[o + O_QUAL] as number) / ctx.qualityUnit) * 100 : 0;
+  const pReq = ctx.progressUnit > 0 ? (ctx.params.requiredProgress / ctx.progressUnit) * 100 - ((A[o + O_PROG] as number) / ctx.progressUnit) * 100 : 0;
+  const qOff = T.qi(bIdx, A[o + O_INNER] as number, A[o + O_BINNOV] as number, A[o + O_BGS] as number, tr, cb);
+  const pOff = T.pi(bIdx, A[o + O_BVEN] as number, A[o + O_BMUSCLE] as number, tr);
+  for (let k = 0; k <= SEP_KMAX; k++) {
+    const q = T.Q[k * T.QS + qOff] as number;
+    const pr = T.P[k * T.PS + pOff] as number;
+    if (q >= qReq - 1e-9 && pr >= pReq - 1e-9) return k;
+  }
+  return Infinity;
+}
+
+/** Slot-direct mirror of candidateActions(): writes candidate skill
+ *  IDs into `buf` in the original generation order and returns the
+ *  count. Transcribed branch by branch from candidateActions(). */
+function candidateActionsFlat(
+  ctx: Context,
+  F: FlatSkills,
+  A: Float64Array,
+  depth: number,
+  dfsRelax: boolean,
+  buf: Int32Array,
+): number {
+  const { params, neededQualityGain } = ctx;
+  const o = depth * FS_STRIDE;
+  const quality = A[o + O_QUAL] as number;
+  const progress = A[o + O_PROG] as number;
+  const cumulative = A[o + O_CUM] as number;
+  const turnsPassed = A[o + O_TURNS] as number;
+  const cpTotal = A[o + O_CP] as number;
+  const inner = A[o + O_INNER] as number;
+  const prevId = A[o + O_SKILL] as number;
+  const bVen = A[o + O_BVEN] as number;
+  const bInnov = A[o + O_BINNOV] as number;
+  const bGS = A[o + O_BGS] as number;
+  const bManip = A[o + O_BMANIP] as number;
+  const bWaste = A[o + O_BWASTE] as number;
+  const bTP = A[o + O_BTP] as number;
+  const bHS = A[o + O_BHS] as number;
+  const bFA = A[o + O_BFA] as number;
+  const bCSH = A[o + O_BCSH] as number;
+  const bExp = A[o + O_BEXP] as number;
+  const usedTrained = (A[o + O_UT] as number) === 1;
+  const usedQuickInno = (A[o + O_UQI] as number) === 1;
+  const usedHeartSoul = (A[o + O_UHS] as number) === 1;
+  const usedCosmic = (A[o + O_UC] as number) === 1;
+
+  const qualityDone =
+    ctx.options.objective !== "quality" && quality >= neededQualityGain;
+  const progressRemaining = params.requiredProgress - progress;
+  const durabilityRemaining = params.durabilityMax - cumulative;
+  const allowed = dfsRelax ? F.allowedRelax : F.allowed;
+  let n = 0;
+  const add = (id: number) => {
+    if (id >= 0 && allowed[id] === 1) buf[n++] = id;
+  };
+  const mastersMendAt = dfsRelax ? 10 : Math.min(25, params.durabilityMax - 5);
+
+  if (turnsPassed === 0) {
+    add(F.idMuscle);
+    if (!qualityDone) add(F.idShinka);
+  }
+
+  if (qualityDone) {
+    if (bVen === 0 && progressRemaining > ctx.progressUnit * 2) {
+      add(F.idVen);
+    }
+    if (!usedTrained && !bTP) add(F.idTrained);
+    if (
+      ctx.options.allowCosmicSteadyHand &&
+      !usedCosmic &&
+      bCSH === 0 &&
+      progressRemaining > ctx.progressUnit * 2
+    ) {
+      add(F.idCosmic);
+    }
+    if (cumulative >= 30) add(F.idPerfectMend);
+    if (cumulative >= mastersMendAt && (dfsRelax || cumulative < 55)) {
+      add(F.idMastersMend);
+    }
+    add(F.idSagyou);
+    add(F.idMohan);
+    if (bWaste === 0) add(F.idSetsuyakuSagyou);
+    add(F.idGroundwork);
+    add(F.idSeimitsu);
+    if (bHS) add(F.idShuuchuuSagyou);
+    if (bCSH > 0) add(F.idTokkan);
+    return n;
+  }
+
+  if (bVen === 0 && progressRemaining > ctx.progressUnit * 2) {
+    add(F.idVen);
+  }
+  if (bInnov === 0) add(F.idInnov);
+  if (bGS === 0 && inner >= 5) add(F.idGS);
+  if (bManip === 0) add(F.idManip);
+  if (bWaste === 0) {
+    add(F.idWaste);
+    add(F.idWaste2);
+  }
+  if (!usedTrained && !bTP) add(F.idTrained);
+  if (
+    ctx.options.allowCosmicSteadyHand &&
+    !usedCosmic &&
+    bCSH === 0 &&
+    !bExp &&
+    (ctx.options.objective === "quality" ||
+      progressRemaining > ctx.progressUnit * 2 ||
+      neededQualityGain - quality > ctx.qualityUnit * 1.5)
+  ) {
+    add(F.idCosmic);
+  }
+
+  if (cumulative >= 35) add(F.idPerfectMend);
+  if (
+    cumulative >= mastersMendAt &&
+    (dfsRelax || ctx.options.objective === "quality" || cumulative < 55)
+  ) {
+    add(F.idMastersMend);
+  }
+
+  if (ctx.options.allowMeister) {
+    if (!usedQuickInno && bInnov === 0) add(F.idQuickInno);
+    if (!usedHeartSoul && !bHS) add(F.idHeartSoul);
+  }
+  if (bHS) {
+    if (cpTotal >= 20) add(F.idHiketsu);
+    add(F.idShuuchuuKakou);
+    add(F.idShuuchuuSagyou);
+  }
+
+  const smallestProgressGain = Math.floor(
+    (ctx.progressUnit * 120 * (1 + ((A[o + O_BMUSCLE] as number) > 0 ? 1 : 0) + (bVen > 0 ? 0.5 : 0))) / 100,
+  );
+  if (progressRemaining <= smallestProgressGain && bFA === 0) {
+    add(F.idFinalAppraisal);
+  }
+  if (
+    ctx.options.objective === "quality" ||
+    progressRemaining <= ctx.progressUnit * 1.6
+  ) {
+    add(F.idSagyou);
+  }
+  add(F.idMohan);
+  if (bWaste === 0) add(F.idSetsuyakuSagyou);
+  const groundworkActualCost = bTP ? 0 : bWaste > 0 ? 10 : 20;
+  if (durabilityRemaining >= groundworkActualCost) add(F.idGroundwork);
+  add(F.idSeimitsu);
+  if (bCSH > 0) add(F.idTokkan);
+
+  add(F.idKakou);
+  if (prevId === F.idKakou) add(F.idChuukyuu);
+  if (prevId === F.idChuukyuu || prevId === F.idKeika) add(F.idJoukyuu);
+  if (bWaste === 0) add(F.idSetsuyakuKakou);
+  if (dfsRelax) {
+    const prepCost = bTP ? 0 : bWaste > 0 ? 10 : 20;
+    if (durabilityRemaining >= prepCost) add(F.idGroundworkKakou);
+  } else if (durabilityRemaining >= 20 || bTP) {
+    add(F.idGroundworkKakou);
+  }
+  if (dfsRelax && prevId !== F.idChuukyuu) add(F.idKeika);
+  if (prevId === F.idKakou) add(F.idSenshin);
+  if (inner >= 10) add(F.idKamiwaza);
+  if (inner >= 5) add(F.idByregot);
+  if (bCSH > 0) {
+    if (bExp) add(F.idDaring);
+    else add(F.idHasty);
+  }
+
+  return n;
+}
+
+/** Full-flat twin of dfsImproveTarget: identical traversal order,
+ *  dominance cache, bound pre-checks and budget accounting to the
+ *  object version, but every reader (candidateActions / sepLbRem /
+ *  dfsDomKey / dominance scalars) reads the arena slot directly.
+ *  The only remaining view use is buildStateChainFromArena, which
+ *  runs once per found solution. */
+function dfsImproveTargetFull(
+  ctx: Context,
+  target: number,
+  nodeBudget: number,
+  cancelled?: () => boolean,
+  onProgress?: (expanded: number) => void,
+): DfsImproveOutcome {
+  const T = buildSepTables();
+  const F = flatSkillsFor(ctx);
+  const A = new Float64Array((target + 2) * FS_STRIDE);
+  A[O_SKILL] = -1;
+  const cache = new Map<number, [number, number, number, number, number][]>();
+  // One candidate buffer per depth: the recursion descends while the
+  // parent frame is still iterating its own candidate list, so a
+  // single shared buffer would be overwritten by child frames (this
+  // exact bug corrupted traversal order in the first r19 build).
+  const candBufs: Int32Array[] = [];
+  for (let d = 0; d <= target + 1; d++) candBufs.push(new Int32Array(64));
+  let expanded = 0, aborted = false;
+  let foundDepth = -1;
+  const search = (depth: number, lbIn?: number): boolean => {
+    if (aborted || foundDepth >= 0) return true;
+    expanded++;
+    if ((expanded & 0x3fff) === 0) {
+      onProgress?.(expanded);
+      if (expanded > nodeBudget || cancelled?.()) { aborted = true; return true; }
+    }
+    if (depth + (lbIn !== undefined ? lbIn : sepLbRemFlat(ctx, T, F, A, depth)) > target) return false;
+    const o = depth * FS_STRIDE;
+    const prog = A[o + O_PROG] as number;
+    const qual = A[o + O_QUAL] as number;
+    const cpT = A[o + O_CP] as number;
+    const cum = A[o + O_CUM] as number;
+    const key = dfsDomKeyFlat(F, A, depth);
+    const arr = cache.get(key);
+    if (arr) {
+      for (const e of arr) {
+        if (e[4] <= depth && e[0] >= prog && e[1] >= qual && e[2] <= cpT && e[3] <= cum) return false;
+      }
+      for (let j = arr.length - 1; j >= 0; j--) {
+        const e = arr[j] as [number, number, number, number, number];
+        if (e[4] >= depth && prog >= e[0] && qual >= e[1] && cpT <= e[2] && cum <= e[3]) arr.splice(j, 1);
+      }
+      arr.push([prog, qual, cpT, cum, depth]);
+    } else {
+      cache.set(key, [[prog, qual, cpT, cum, depth]]);
+    }
+    if (depth >= target) return false;
+    const candBuf = candBufs[depth] as Int32Array;
+    const nCand = candidateActionsFlat(ctx, F, A, depth, true, candBuf);
+    for (let ci = 0; ci < nCand; ci++) {
+      const id = candBuf[ci] as number;
+      if (!transitionFlat(ctx, F, A, depth, id)) continue;
+      const co = (depth + 1) * FS_STRIDE;
+      if ((A[co + O_PROG] as number) >= ctx.params.requiredProgress && (A[co + O_QUAL] as number) >= ctx.neededQualityGain) {
+        foundDepth = depth + 1;
+        return true;
+      }
+      const clb = sepLbRemFlat(ctx, T, F, A, depth + 1);
+      if (depth + 1 + clb > target) continue;
+      if (search(depth + 1, clb)) return true;
+      if (aborted) return true;
+    }
+    return false;
+  };
+  search(0);
+  if (expanded > nodeBudget) aborted = true;
+  const found = foundDepth >= 0 ? buildStateChainFromArena(A, F, foundDepth) : null;
+  return { found, expanded, exhausted: !found && !aborted, aborted };
+}
+
 interface DfsImproveOutcome { found: State | null; expanded: number; exhausted: boolean; aborted: boolean }
 /** One target-limited DFS (prototype dfsTarget port): children in
  *  candidate-generation order, separated-DP bound pruning (at node
  *  entry and pre-checked at child generation), signature dominance
  *  cache. Budget counts expanded (visited) nodes. */
-function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean): DfsImproveOutcome {
+function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean, onProgress?: (expanded: number) => void): DfsImproveOutcome {
+  // Stage-1 flat path (see the flat-arena section above). The flat
+  // layout does not carry State.score; the DFS context always sets
+  // skipScore: true, and any other caller keeps the object path.
+  if (ctx.skipScore) {
+    return dfsImproveTargetFull(ctx, target, nodeBudget, cancelled, onProgress);
+  }
   const T = buildSepTables();
   const root: State = {
     parent: null, skillName: "", depth: 0, cpTotal: 0, progress: 0, quality: 0, inner: 0, cumulative: 0,
     buffs: { ...EMPTY_BUFFS }, turnsPassed: 0, prevSkillName: "", usedTrained: false, usedQuickInno: false,
     usedHeartSoul: false, usedCosmic: false, timeSeconds: 0, score: 0,
   };
-  const cache = new Map<string, [number, number, number, number, number][]>();
+  const cache = new Map<number, [number, number, number, number, number][]>();
   let expanded = 0, aborted = false;
   let found: State | null = null;
-  const search = (s: State, depth: number): boolean => {
+  // Round 9: the child's sepLbRem is computed once at generation
+  // (for the pre-check) and passed down, instead of being recomputed
+  // at node entry.
+  const search = (s: State, depth: number, lbIn?: number): boolean => {
     if (aborted || found) return true;
     expanded++;
     if ((expanded & 0x3fff) === 0) {
+      onProgress?.(expanded);
       if (expanded > nodeBudget || cancelled?.()) { aborted = true; return true; }
     }
-    if (depth + sepLbRem(ctx, T, s) > target) return false;
+    if (depth + (lbIn !== undefined ? lbIn : sepLbRem(ctx, T, s)) > target) return false;
     const key = dfsDomKey(s);
     const arr = cache.get(key);
     if (arr) {
@@ -1132,8 +1911,9 @@ function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, canc
       const ns = transition(ctx, s, name);
       if (!ns) continue;
       if (ns.progress >= ctx.params.requiredProgress && ns.quality >= ctx.neededQualityGain) { found = ns; return true; }
-      if (depth + 1 + sepLbRem(ctx, T, ns) > target) continue;
-      if (search(ns, depth + 1)) return true;
+      const clb = sepLbRem(ctx, T, ns);
+      if (depth + 1 + clb > target) continue;
+      if (search(ns, depth + 1, clb)) return true;
       if (aborted) return true;
     }
     return false;
@@ -1155,8 +1935,8 @@ function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, canc
 export const WASTAR_WEIGHT = 3;
 export const WASTAR_NODE_BUDGET = 1_000_000;
 export const WASTAR_HEAP_CAP = 2_000_000;
-interface WaNode { s: State; g: number; f: number }
-function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean): DfsImproveOutcome {
+interface WaNode { s: State; g: number; f: number; lb: number }
+function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean, onProgress?: (expanded: number) => void): DfsImproveOutcome {
   const T = buildSepTables();
   const root: State = {
     parent: null, skillName: "", depth: 0, cpTotal: 0, progress: 0, quality: 0, inner: 0, cumulative: 0,
@@ -1180,19 +1960,20 @@ function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, c
     }
     return top;
   };
-  const cache = new Map<string, [number, number, number, number, number][]>();
+  const cache = new Map<number, [number, number, number, number, number][]>();
   let expanded = 0, aborted = false;
   let found: State | null = null;
   const rootLb = sepLbRem(ctx, T, root);
-  if (rootLb <= target) push({ s: root, g: 0, f: WASTAR_WEIGHT * rootLb });
+  if (rootLb <= target) push({ s: root, g: 0, f: WASTAR_WEIGHT * rootLb, lb: rootLb });
   while (heap.length && !found) {
     const node = pop();
     expanded++;
     if ((expanded & 0x3fff) === 0) {
+      onProgress?.(expanded);
       if (expanded > nodeBudget || heap.length > WASTAR_HEAP_CAP || cancelled?.()) { aborted = true; break; }
     }
     const s = node.s, depth = node.g;
-    if (depth + sepLbRem(ctx, T, s) > target) continue;
+    if (depth + node.lb > target) continue;
     const key = dfsDomKey(s);
     const arr = cache.get(key);
     if (arr) {
@@ -1216,7 +1997,7 @@ function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, c
       if (ns.progress >= ctx.params.requiredProgress && ns.quality >= ctx.neededQualityGain) { found = ns; break; }
       const clb = sepLbRem(ctx, T, ns);
       if (depth + 1 + clb > target) continue;
-      push({ s: ns, g: depth + 1, f: depth + 1 + WASTAR_WEIGHT * clb });
+      push({ s: ns, g: depth + 1, f: depth + 1 + WASTAR_WEIGHT * clb, lb: clb });
     }
   }
   if (expanded > nodeBudget) aborted = true;
@@ -1230,11 +2011,50 @@ function wastarImproveTarget(ctx: Context, target: number, nodeBudget: number, c
 // durability consumption), maximised over recipes. A shared sequence
 // must satisfy every recipe, so its remaining length is at least each
 // per-recipe LB; the max is admissible for the joint problem.
-function sharedSepLb(ctx: SharedContext, T: SepTables, s: SharedState): number {
+function buildSharedLbCtx(ctx: SharedContext, r: SharedRecipeCtx): Context {
+  return {
+    params: {
+      cp: ctx.stats.cp, craftsmanship: ctx.stats.craftsmanship,
+      control: ctx.stats.control, durabilityMax: r.input.durabilityMax,
+      requiredProgress: r.input.requiredProgress,
+      requiredQuality: r.input.requiredQuality,
+      cosmicSteadyHandAllowed: ctx.options.allowCosmicSteadyHand,
+    },
+    progressUnit: r.progressUnit, qualityUnit: r.qualityUnit,
+    neededQualityGain: r.neededQualityGain, byName: ctx.byName,
+    options: {
+      objective: "steps", allowMeister: ctx.options.allowMeister,
+      allowCosmicSteadyHand: ctx.options.allowCosmicSteadyHand,
+      maxSteps: ctx.options.maxSteps, initialQuality: r.input.initialQuality,
+    },
+  };
+}
+function sharedSepLb(ctx: SharedContext, T: SepTables, s: SharedState, lbCtxs?: Context[]): number {
   let lb = 0;
+  // Round 10: with per-recipe contexts precomputed by the caller, one
+  // shim object is reused across recipes (sepLbRem reads it
+  // synchronously and retains nothing).
+  const shim: State | null = lbCtxs
+    ? {
+        parent: null, skillName: "", depth: s.depth, cpTotal: s.cpTotal,
+        progress: 0, quality: 0,
+        inner: s.inner, cumulative: s.cumulative, buffs: s.buffs,
+        turnsPassed: s.turnsPassed, prevSkillName: s.prevSkillName,
+        usedTrained: s.usedTrained, usedQuickInno: s.usedQuickInno,
+        usedHeartSoul: s.usedHeartSoul, usedCosmic: s.usedCosmic,
+        timeSeconds: s.timeSeconds, score: 0,
+      }
+    : null;
   ctx.recipes.forEach((r, i) => {
     if ((s.completedAt[i] ?? 0) > 0) return;
-    const shim: State = {
+    if (lbCtxs && shim) {
+      shim.progress = s.progress[i] ?? 0;
+      shim.quality = s.quality[i] ?? 0;
+      const v = sepLbRem(lbCtxs[i] as Context, T, shim);
+      if (v > lb) lb = v;
+      return;
+    }
+    const shim1: State = {
       parent: null, skillName: "", depth: s.depth, cpTotal: s.cpTotal,
       progress: s.progress[i] ?? 0, quality: s.quality[i] ?? 0,
       inner: s.inner, cumulative: s.cumulative, buffs: s.buffs,
@@ -1243,23 +2063,7 @@ function sharedSepLb(ctx: SharedContext, T: SepTables, s: SharedState): number {
       usedHeartSoul: s.usedHeartSoul, usedCosmic: s.usedCosmic,
       timeSeconds: s.timeSeconds, score: 0,
     };
-    const rctx: Context = {
-      params: {
-        cp: ctx.stats.cp, craftsmanship: ctx.stats.craftsmanship,
-        control: ctx.stats.control, durabilityMax: r.input.durabilityMax,
-        requiredProgress: r.input.requiredProgress,
-        requiredQuality: r.input.requiredQuality,
-        cosmicSteadyHandAllowed: ctx.options.allowCosmicSteadyHand,
-      },
-      progressUnit: r.progressUnit, qualityUnit: r.qualityUnit,
-      neededQualityGain: r.neededQualityGain, byName: ctx.byName,
-      options: {
-        objective: "steps", allowMeister: ctx.options.allowMeister,
-        allowCosmicSteadyHand: ctx.options.allowCosmicSteadyHand,
-        maxSteps: ctx.options.maxSteps, initialQuality: r.input.initialQuality,
-      },
-    };
-    const v = sepLbRem(rctx, T, shim);
+    const v = sepLbRem(buildSharedLbCtx(ctx, r), T, shim1);
     if (v > lb) lb = v;
   });
   return lb;
@@ -1276,6 +2080,7 @@ interface SharedDfsOutcome { found: SharedState | null; expanded: number; exhaus
  *  pattern, comparing progress/quality vectors componentwise. */
 function sharedDfsImproveTarget(
   ctx: SharedContext, target: number, nodeBudget: number, cancelled?: () => boolean,
+  onProgress?: (expanded: number) => void,
 ): SharedDfsOutcome {
   const T = buildSepTables();
   const root: SharedState = {
@@ -1289,13 +2094,20 @@ function sharedDfsImproveTarget(
   const cache = new Map<string, { p: number[]; q: number[]; cp: number; cum: number; depth: number }[]>();
   let expanded = 0, aborted = false;
   let found: SharedState | null = null;
-  const search = (s: SharedState, depth: number): boolean => {
+  // Round 10: the per-recipe LB contexts are state-independent, so
+  // they are built once here instead of on every sharedSepLb call;
+  // the child's LB (computed for the pre-check below) is passed down
+  // so the node entry does not compute it a second time.
+  const lbCtxs = ctx.recipes.map((r) => buildSharedLbCtx(ctx, r));
+  const lbOf = (st: SharedState) => sharedSepLb(ctx, T, st, lbCtxs);
+  const search = (s: SharedState, depth: number, lbIn?: number): boolean => {
     if (aborted || found) return true;
     expanded++;
     if ((expanded & 0x3fff) === 0) {
+      onProgress?.(expanded);
       if (expanded > nodeBudget || cancelled?.()) { aborted = true; return true; }
     }
-    if (depth + sharedSepLb(ctx, T, s) > target) return false;
+    if (depth + (lbIn !== undefined ? lbIn : lbOf(s)) > target) return false;
     const key = sharedDfsDomKey(s);
     const arr = cache.get(key);
     if (arr) {
@@ -1323,8 +2135,9 @@ function sharedDfsImproveTarget(
       const ns = sharedTransition(ctx, s, name);
       if (!ns) continue;
       if (sharedIsSolution(ctx, ns)) { found = ns; return true; }
-      if (depth + 1 + sharedSepLb(ctx, T, ns) > target) continue;
-      if (search(ns, depth + 1)) return true;
+      const clb = lbOf(ns);
+      if (depth + 1 + clb > target) continue;
+      if (search(ns, depth + 1, clb)) return true;
       if (aborted) return true;
     }
     return false;
@@ -1666,6 +2479,11 @@ export async function searchMacro(
   }
   let workers = 1;
   let detail: string | undefined;
+  // Last completion counts reported by a worker-pool phase, reused
+  // by the local improvement-phase progress below so the summary
+  // line does not reset when the phase changes.
+  let lastCompleted = 0;
+  let lastTotal = tasks.length;
   // Anytime provisional result: report the best finished pass so far
   // while slower passes are still running. The final
   // adoption below is unchanged, so this never worsens the result.
@@ -1711,6 +2529,8 @@ export async function searchMacro(
     },
     onAggregate: (a) => {
       workers = a.workers;
+      lastCompleted = a.completed;
+      lastTotal = a.total;
       onProgress?.({
         label: options.progressLabel
           ? `「${options.progressLabel}」を探索中`
@@ -1772,6 +2592,49 @@ export async function searchMacro(
   if (!adopted) {
     adopted = results[0] as SearchResult;
   }
+  // Progress for the phases after the beam passes (target passes,
+  // DFS / WA* improvement, certification). These run outside the
+  // worker pool, so without their own reports the display kept the
+  // beam phase's final frame — every worker card idle — while they
+  // ran, which reads as a hang on heavy recipes. Reports name the
+  // phase, its target and the explored count so far; emission is
+  // throttled to twice a second (forced at phase boundaries), and
+  // the caller yields at those boundaries so the browser can paint
+  // the phase card before the next synchronous block starts.
+  let exploredBase = results.reduce((sum, r) => sum + r.explored, 0);
+  let lastPhaseEmitAt = 0;
+  const emitPhaseProgress = (
+    phaseName: string,
+    phaseDetail: string,
+    phaseExplored: number,
+    force = false,
+  ): void => {
+    if (!onProgress) return;
+    const now = performance.now();
+    if (!force && now - lastPhaseEmitAt < 500) return;
+    lastPhaseEmitAt = now;
+    onProgress({
+      label: options.progressLabel
+        ? `「${options.progressLabel}」を探索中`
+        : "自動構築中",
+      detail: phaseDetail,
+      completed: lastCompleted,
+      total: lastTotal,
+      workers,
+      explored: exploredBase + phaseExplored,
+      activeTasks: [
+        {
+          label: `${labelPrefix}${phaseName}`,
+          depth: 0,
+          beamSize: 0,
+          explored: phaseExplored,
+          detail: phaseDetail,
+        },
+      ],
+    });
+  };
+  const yieldForPaint = (): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, 0));
   // Anytime target passes: try to beat the incumbent
   // by one step with bound-horizon scoring and a wider bucket cap.
   let targetExplored = 0;
@@ -1806,6 +2669,25 @@ export async function searchMacro(
         maxWorkers: options.maxParallelWorkers,
         workerCap: options.parallelBoost ? BOOSTED_WORKER_CAP : undefined,
         cancelled,
+        onProgress: (_i, prog) => {
+          detail = `${prog.depth}手目まで／候補${prog.beamSize.toLocaleString()}件`;
+        },
+        onAggregate: (a) => {
+          workers = a.workers;
+          lastCompleted = a.completed;
+          lastTotal = a.total;
+          onProgress?.({
+            label: options.progressLabel
+              ? `「${options.progressLabel}」を探索中`
+              : "自動構築中",
+            detail: a.workers > 1 ? undefined : detail,
+            completed: a.completed,
+            total: a.total,
+            workers: a.workers,
+            explored: exploredBase + targetExplored + a.explored,
+            activeTasks: a.activeTasks,
+          });
+        },
       });
       targetExplored += targetResults.reduce((sum, r) => sum + r.explored, 0);
       let improved = false;
@@ -1824,6 +2706,7 @@ export async function searchMacro(
   // usage-condition warnings), and is then passed through the same
   // local improveSolution trim as core results. Budget exhaustion
   // or exhaustion of the space simply keeps the incumbent.
+  exploredBase += targetExplored;
   let dfsExplored = 0;
   let certified: boolean | undefined;
   if (
@@ -1856,6 +2739,7 @@ export async function searchMacro(
       ),
       byName: new Map(skills.map((s) => [s.name, s])),
       options: { ...options, boundWeight: undefined },
+      skipScore: true,
     };
     const tryAdoptDfs = (found: State): boolean => {
       const seq = reconstruct(found);
@@ -1900,11 +2784,19 @@ export async function searchMacro(
       if (cancelled?.()) break;
       const target = adopted.steps.length - 1;
       if (target < 1) break;
+      const budget = DFS_IMPROVE_BUDGETS[iter] ?? DFS_IMPROVE_NODE_BUDGET;
+      const dfsBase = dfsExplored;
+      const dfsDetail = (expanded: number): string =>
+        `目標${target}手／${(dfsBase + expanded).toLocaleString()}通りを評価（上限${budget.toLocaleString()}通り）`;
+      emitPhaseProgress("改善パス", dfsDetail(0), dfsBase, true);
+      await yieldForPaint();
       const outcome = dfsImproveTarget(
         dfsCtx,
         target,
-        DFS_IMPROVE_BUDGETS[iter] ?? DFS_IMPROVE_NODE_BUDGET,
+        budget,
         cancelled,
+        (expanded) =>
+          emitPhaseProgress("改善パス", dfsDetail(expanded), dfsBase + expanded),
       );
       dfsExplored += outcome.expanded;
       if (!outcome.found) {
@@ -1912,7 +2804,23 @@ export async function searchMacro(
         // 重み付き最良優先 (Weighted A*) で同じ target を試す。
         // 枯渇 (認証済み) の場合は shorter 解が存在しないので試さない。
         if (!outcome.aborted || cancelled?.()) break;
-        const wa = wastarImproveTarget(dfsCtx, target, WASTAR_NODE_BUDGET, cancelled);
+        const waBase = dfsExplored;
+        const waDetail = (expanded: number): string =>
+          `目標${target}手／${(waBase + expanded).toLocaleString()}通りを評価（上限${WASTAR_NODE_BUDGET.toLocaleString()}通り）`;
+        emitPhaseProgress("改善パス（最良優先）", waDetail(0), waBase, true);
+        await yieldForPaint();
+        const wa = wastarImproveTarget(
+          dfsCtx,
+          target,
+          WASTAR_NODE_BUDGET,
+          cancelled,
+          (expanded) =>
+            emitPhaseProgress(
+              "改善パス（最良優先）",
+              waDetail(expanded),
+              waBase + expanded,
+            ),
+        );
         dfsExplored += wa.expanded;
         if (!wa.found) break;
         if (!tryAdoptDfs(wa.found)) break;
@@ -1932,11 +2840,22 @@ export async function searchMacro(
           certified = true;
           break;
         }
+        const certBase = dfsExplored;
+        const certDetail = (expanded: number): string =>
+          `目標${target}手／${(certBase + expanded).toLocaleString()}通りを評価（上限${CERTIFY_NODE_BUDGET.toLocaleString()}通り）`;
+        emitPhaseProgress("最小手数保証", certDetail(0), certBase, true);
+        await yieldForPaint();
         const outcome = dfsImproveTarget(
           dfsCtx,
           target,
           CERTIFY_NODE_BUDGET,
           cancelled,
+          (expanded) =>
+            emitPhaseProgress(
+              "最小手数保証",
+              certDetail(expanded),
+              certBase + expanded,
+            ),
         );
         dfsExplored += outcome.expanded;
         if (outcome.found) {
@@ -1957,6 +2876,45 @@ export async function searchMacro(
   };
 }
 
+
+
+// --- Round 9 (2026-12-21): numeric beam dedup keys ---
+// signature() builds a 21-field string per generated candidate; the
+// beam dedup only needs an injective key, so the same fields are
+// packed into two exact float64 integers (ranges checked per field;
+// states outside the packed ranges fall back to the string map).
+// Field ranges: progress < 2^15, quality < 2^17, inner < 2^4,
+// cumulative < 2^9 (dedup states never completed, so progress stays
+// below requiredProgress and quality below the needed gain plus one
+// action's overshoot; the fallback covers outliers such as the
+// quality objective's large surplus).
+function sigKeyA(s: State): number {
+  return ((s.progress * 131072 + s.quality) * 16 + s.inner) * 512 + s.cumulative;
+}
+function sigKeyB(s: State): number {
+  const b = s.buffs;
+  let k = b.muscle;
+  k = k * 8 + b.veneration;
+  k = k * 8 + b.innovation;
+  k = k * 4 + b.greatStrides;
+  k = k * 16 + b.manipulation;
+  k = k * 16 + b.wasteNot;
+  k = k * 8 + b.finalAppraisal;
+  k = k * 4 + b.cosmicSteadyHand;
+  k = k * 2 + (b.trainedPerfection ? 1 : 0);
+  k = k * 2 + (b.heartAndSoul ? 1 : 0);
+  k = k * 2 + (b.expedience ? 1 : 0);
+  k = k * 2 + (s.usedTrained ? 1 : 0);
+  k = k * 2 + (s.usedQuickInno ? 1 : 0);
+  k = k * 2 + (s.usedHeartSoul ? 1 : 0);
+  k = k * 2 + (s.usedCosmic ? 1 : 0);
+  k = k * 2 + (s.turnsPassed > 0 ? 1 : 0);
+  k = k * 4 + (s.prevSkillName === "加工" ? 1 : s.prevSkillName === "中級加工" ? 2 : s.prevSkillName === "経過観察" ? 3 : 0);
+  return k;
+}
+function sigInRange(s: State): boolean {
+  return s.progress < 32768 && s.quality < 131072 && s.cumulative < 512;
+}
 
 async function searchMacroCore(
   params: MacroParams,
@@ -2048,6 +3006,7 @@ async function searchMacroCore(
   for (let depth = 1; depth <= options.maxSteps; depth++) {
     if (cancelled?.()) break;
     const candidates = new Map<string, State>();
+    const numCands = new Map<number, Map<number, State>>();
     for (const state of beam) {
       for (const action of candidateActions(ctx, state)) {
         explored++;
@@ -2077,19 +3036,37 @@ async function searchMacroCore(
           if (betterSolution(options.objective, next, best)) best = next;
           continue;
         }
-        const key = signature(next);
-        const existing = candidates.get(key);
-        if (
-          !existing ||
-          next.cpTotal < existing.cpTotal ||
-          (next.cpTotal === existing.cpTotal && next.timeSeconds < existing.timeSeconds)
-        ) {
-          candidates.set(key, next);
+        if (sigInRange(next)) {
+          const ka = sigKeyA(next);
+          let innerMap = numCands.get(ka);
+          if (!innerMap) { innerMap = new Map<number, State>(); numCands.set(ka, innerMap); }
+          const kb = sigKeyB(next);
+          const ex2 = innerMap.get(kb);
+          if (
+            !ex2 ||
+            next.cpTotal < ex2.cpTotal ||
+            (next.cpTotal === ex2.cpTotal && next.timeSeconds < ex2.timeSeconds)
+          ) {
+            innerMap.set(kb, next);
+          }
+        } else {
+          const key = signature(next);
+          const existing = candidates.get(key);
+          if (
+            !existing ||
+            next.cpTotal < existing.cpTotal ||
+            (next.cpTotal === existing.cpTotal && next.timeSeconds < existing.timeSeconds)
+          ) {
+            candidates.set(key, next);
+          }
         }
       }
     }
 
-    const pool = [...candidates.values()].sort((a, b) => b.score - a.score);
+    const pool = [
+      ...[...numCands.values()].flatMap((m) => [...m.values()]),
+      ...candidates.values(),
+    ].sort((a, b) => b.score - a.score);
     for (const s of pool.slice(0, 50)) {
       const closeness =
         Math.min(1, s.progress / requiredProgress) +
@@ -2636,6 +3613,11 @@ interface SharedContext {
   tailOverrun: number;
   byName: Map<string, SkillDef>;
   options: SharedSearchOptions;
+  /** Round 10 (2026-12-22): the shared DFS pass never reads
+   *  SharedState.score, so its transitions skip computing it. */
+  skipScore?: boolean;
+  /** Round 10: sharedCandidateActions' static permission filter, cached. */
+  allowedSharedNames?: Set<string>;
 }
 
 interface SharedState {
@@ -2914,13 +3896,22 @@ function sharedCandidateActions(ctx: SharedContext, s: SharedState): string[] {
 }
 
 function filterSharedCandidates(ctx: SharedContext, out: string[]): string[] {
-  return out.filter(
-    (name) =>
-      !EXCLUDED.has(name) &&
-      (ctx.options.allowMeister || !MEISTER.has(name)) &&
-      (ctx.options.allowCosmicSteadyHand ||
-        (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
-  );
+  // Round 10: the permission predicate is static per context, so it
+  // is precomputed once into a Set (mirrors Round 9 C).
+  let allowed = ctx.allowedSharedNames;
+  if (!allowed) {
+    allowed = new Set(
+      [...ctx.byName.keys()].filter(
+        (name) =>
+          !EXCLUDED.has(name) &&
+          (ctx.options.allowMeister || !MEISTER.has(name)) &&
+          (ctx.options.allowCosmicSteadyHand ||
+            (name !== "コスモステディハンド" && !SUCCESS_RATE.has(name))),
+      ),
+    );
+    ctx.allowedSharedNames = allowed;
+  }
+  return out.filter((name) => allowed.has(name));
 }
 
 /** One transition, mirroring calc.ts simulateCore per recipe. Null =
@@ -3149,7 +4140,7 @@ function sharedTransition(
     timeSeconds: s.timeSeconds + waitSeconds(skill),
     score: 0,
   };
-  next.score = sharedScore(ctx, next);
+  next.score = ctx.skipScore ? 0 : sharedScore(ctx, next);
   return next;
 }
 
@@ -3255,6 +4246,135 @@ function sharedSignature(s: SharedState): string {
     b.expedience ? 1 : 0,
     s.usedCosmic ? 1 : 0,
   ].join(",");
+}
+
+// --- Round 10 (2026-12-22): numeric dedup keys for the shared beam ---
+// sharedSignature() builds three array joins plus a 22-field join per
+// generated candidate. The dedup only needs an injective key, so the
+// same fields are hashed into two 32-bit imul hashes and collisions
+// (astronomically rare, and harmless) are resolved by an exact
+// field-by-field equality check inside each hash bucket.
+function sharedPrevCat(s: SharedState): string {
+  return s.prevSkillName === "加工" ||
+    s.prevSkillName === "中級加工" ||
+    s.prevSkillName === "経過観察"
+    ? s.prevSkillName
+    : "";
+}
+function sharedSigHash(s: SharedState): [number, number] {
+  let h1 = 0x811c9dc5 | 0;
+  let h2 = 0x27d4eb2f | 0;
+  const mix = (v: number) => {
+    h1 = Math.imul(h1 ^ (v | 0), 0x01000193);
+    const w = ((v | 0) + 0x9e3779b9) | 0;
+    h2 = Math.imul(h2 ^ w, 0x85ebca6b);
+  };
+  const n = s.progress.length;
+  for (let i = 0; i < n; i++) {
+    mix(s.progress[i] ?? 0);
+    mix(s.quality[i] ?? 0);
+    mix(s.completedAt[i] ?? 0);
+  }
+  mix(s.inner);
+  mix(s.cumulative);
+  const b = s.buffs;
+  mix(b.muscle);
+  mix(b.veneration);
+  mix(b.innovation);
+  mix(b.greatStrides);
+  mix(b.manipulation);
+  mix(b.wasteNot);
+  mix(b.trainedPerfection ? 1 : 0);
+  mix(b.heartAndSoul ? 1 : 0);
+  mix(b.finalAppraisal);
+  mix(s.turnsPassed > 0 ? 1 : 0);
+  const prev = sharedPrevCat(s);
+  mix(prev === "加工" ? 1 : prev === "中級加工" ? 2 : prev === "経過観察" ? 3 : 0);
+  mix(s.usedTrained ? 1 : 0);
+  mix(s.usedQuickInno ? 1 : 0);
+  mix(s.usedHeartSoul ? 1 : 0);
+  mix(b.cosmicSteadyHand);
+  mix(b.expedience ? 1 : 0);
+  mix(s.usedCosmic ? 1 : 0);
+  return [h1, h2];
+}
+function sharedSigEqual(a: SharedState, b: SharedState): boolean {
+  if (a.inner !== b.inner || a.cumulative !== b.cumulative) return false;
+  const n = a.progress.length;
+  if (n !== b.progress.length) return false;
+  for (let i = 0; i < n; i++) {
+    if (
+      a.progress[i] !== b.progress[i] ||
+      a.quality[i] !== b.quality[i] ||
+      a.completedAt[i] !== b.completedAt[i]
+    )
+      return false;
+  }
+  const x = a.buffs, y = b.buffs;
+  return (
+    x.muscle === y.muscle &&
+    x.veneration === y.veneration &&
+    x.innovation === y.innovation &&
+    x.greatStrides === y.greatStrides &&
+    x.manipulation === y.manipulation &&
+    x.wasteNot === y.wasteNot &&
+    x.trainedPerfection === y.trainedPerfection &&
+    x.heartAndSoul === y.heartAndSoul &&
+    x.finalAppraisal === y.finalAppraisal &&
+    x.cosmicSteadyHand === y.cosmicSteadyHand &&
+    x.expedience === y.expedience &&
+    (a.turnsPassed > 0) === (b.turnsPassed > 0) &&
+    sharedPrevCat(a) === sharedPrevCat(b) &&
+    a.usedTrained === b.usedTrained &&
+    a.usedQuickInno === b.usedQuickInno &&
+    a.usedHeartSoul === b.usedHeartSoul &&
+    a.usedCosmic === b.usedCosmic
+  );
+}
+interface SharedDedup {
+  add(next: SharedState): void;
+  values(): SharedState[];
+}
+function makeSharedDedup(): SharedDedup {
+  const outer = new Map<number, Map<number, SharedState[]>>();
+  return {
+    add(next) {
+      const [h1, h2] = sharedSigHash(next);
+      let inner = outer.get(h1);
+      if (!inner) {
+        inner = new Map<number, SharedState[]>();
+        outer.set(h1, inner);
+      }
+      let bucket = inner.get(h2);
+      if (!bucket) {
+        bucket = [];
+        inner.set(h2, bucket);
+      }
+      for (let i = 0; i < bucket.length; i++) {
+        const existing = bucket[i] as SharedState;
+        if (sharedSigEqual(existing, next)) {
+          if (
+            next.cpTotal < existing.cpTotal ||
+            (next.cpTotal === existing.cpTotal &&
+              next.timeSeconds < existing.timeSeconds)
+          ) {
+            bucket[i] = next;
+          }
+          return;
+        }
+      }
+      bucket.push(next);
+    },
+    values: () => {
+      const out: SharedState[] = [];
+      for (const inner of outer.values()) {
+        for (const bucket of inner.values()) {
+          for (const s of bucket) out.push(s);
+        }
+      }
+      return out;
+    },
+  };
 }
 
 function sharedBucketKey(ctx: SharedContext, s: SharedState): string {
@@ -3592,16 +4712,19 @@ async function searchSharedSet(
       }),
     );
   }
+  let setWorkers = 1;
   const results = await runSearchTasks<SharedSetResult>(tasks, {
     maxWorkers: options.maxParallelWorkers,
     workerCap: options.parallelBoost ? BOOSTED_WORKER_CAP : undefined,
     cancelled,
-    onAggregate: (a) =>
+    onAggregate: (a) => {
+      setWorkers = a.workers;
       options.onAggregateProgress?.({
         explored: a.explored,
         activeTasks: a.activeTasks,
         workers: a.workers,
-      }),
+      });
+    },
   });
   const normal = results[0] as SharedSetResult;
   const deep = options.deepSearch ? (results[1] as SharedSetResult) : null;
@@ -3655,15 +4778,52 @@ async function searchSharedSet(
   let sharedDfsExplored = 0;
   if (adopted.found && recipes.length >= 2) {
     const ctx = sharedContext(recipes, stats, skills, options);
+    // Round 10: this ctx feeds only the shared DFS pass and validity
+    // checks; nothing there reads SharedState.score.
+    ctx.skipScore = true;
+    // Progress for the shared DFS phase, mirroring searchMacro's
+    // improvement-phase reports (phase name, target, explored so
+    // far; throttled, forced at iteration boundaries, with a paint
+    // yield before each synchronous block).
+    const beamExplored = results.reduce((sum, r) => sum + r.explored, 0);
+    let lastSharedPhaseEmitAt = 0;
+    const emitSharedDfsProgress = (
+      target: number,
+      liveTotal: number,
+      force = false,
+    ): void => {
+      if (!options.onAggregateProgress) return;
+      const now = performance.now();
+      if (!force && now - lastSharedPhaseEmitAt < 500) return;
+      lastSharedPhaseEmitAt = now;
+      const detail = `目標${target}手／${liveTotal.toLocaleString()}通りを評価（上限${DFS_IMPROVE_NODE_BUDGET.toLocaleString()}通り）`;
+      options.onAggregateProgress({
+        explored: beamExplored + liveTotal,
+        activeTasks: [
+          {
+            label: `${labelPrefix}改善パス`,
+            depth: 0,
+            beamSize: 0,
+            explored: liveTotal,
+            detail,
+          },
+        ],
+        workers: setWorkers,
+      });
+    };
     for (let iter = 0; iter < DFS_IMPROVE_MAX_ITERATIONS; iter++) {
       if (cancelled?.()) break;
       const target = adopted.steps.length - 1;
       if (target < 1) break;
+      const dfsBase = sharedDfsExplored;
+      emitSharedDfsProgress(target, dfsBase, true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
       const outcome = sharedDfsImproveTarget(
         ctx,
         target,
         DFS_IMPROVE_NODE_BUDGET,
         cancelled,
+        (expanded) => emitSharedDfsProgress(target, dfsBase + expanded),
       );
       sharedDfsExplored += outcome.expanded;
       if (!outcome.found) break;
@@ -3759,7 +4919,7 @@ async function searchSharedSetCore(
 
   for (let depth = 1; depth <= options.maxSteps; depth++) {
     if (cancelled?.()) break;
-    const candidates = new Map<string, SharedState>();
+    const dedup = makeSharedDedup();
     for (const state of beam) {
       for (const action of sharedCandidateActions(ctx, state)) {
         explored++;
@@ -3775,20 +4935,11 @@ async function searchSharedSetCore(
           }
           continue;
         }
-        const key = sharedSignature(next);
-        const existing = candidates.get(key);
-        if (
-          !existing ||
-          next.cpTotal < existing.cpTotal ||
-          (next.cpTotal === existing.cpTotal &&
-            next.timeSeconds < existing.timeSeconds)
-        ) {
-          candidates.set(key, next);
-        }
+        dedup.add(next);
       }
     }
 
-    const pool = [...candidates.values()].sort((a, b) => b.score - a.score);
+    const pool = dedup.values().sort((a, b) => b.score - a.score);
     for (const s of pool.slice(0, 50)) {
       let closeness = 0;
       ctx.recipes.forEach((r, i) => {
@@ -3806,7 +4957,7 @@ async function searchSharedSetCore(
       collectNearMiss(s);
     }
     if (!best && sideBeam.length > 0 && (options.candidateCpHeadroom ?? 127) > 0) {
-      const sideCandidates = new Map<string, SharedState>();
+      const sideDedup = makeSharedDedup();
       for (const state of sideBeam) {
         for (const action of sharedCandidateActions(sideCtx, state)) {
           const next = sharedTransition(sideCtx, state, action);
@@ -3815,21 +4966,10 @@ async function searchSharedSetCore(
             collectNearMiss(next);
             continue;
           }
-          const key = sharedSignature(next);
-          const existing = sideCandidates.get(key);
-          if (
-            !existing ||
-            next.cpTotal < existing.cpTotal ||
-            (next.cpTotal === existing.cpTotal &&
-              next.timeSeconds < existing.timeSeconds)
-          ) {
-            sideCandidates.set(key, next);
-          }
+          sideDedup.add(next);
         }
       }
-      const sidePool = [...sideCandidates.values()].sort(
-        (a, b) => b.score - a.score,
-      );
+      const sidePool = sideDedup.values().sort((a, b) => b.score - a.score);
       for (const s of sidePool.slice(0, 50)) collectNearMiss(s);
       sideBeam = selectBeam(
         sidePool,
