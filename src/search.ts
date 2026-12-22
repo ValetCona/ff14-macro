@@ -222,6 +222,15 @@ export interface SearchOptions {
    *  exhausted (certified) or the budget runs out. Very slow on
    *  deep cases; the result reports certified / not certified. */
   certify?: boolean;
+  /** Shared run-level certification budget (total-budget guard):
+   *  one mutable counter object shared by every searchMacro call
+   *  of a single 個別構築 run. Certification expansions are charged
+   *  against it; when it runs out, later recipes skip certification
+   *  (certified = false, certifyBudgetExhausted = true) instead of
+   *  piling per-recipe worst cases on top of each other. Undefined
+   *  = no run-level cap (the per-call CERTIFY_TOTAL_NODE_BUDGET
+   *  still applies). */
+  certifyBudget?: { limit: number; used: number };
 }
 
 /** Calm, aggregate progress for the UI: phase label, completed /
@@ -357,6 +366,12 @@ export interface SearchResult {
    *  proving no shorter sequence exists there; false when the
    *  certification budget ran out; undefined when not requested. */
   certified?: boolean;
+  /** Expansions spent in the certification phase of this call. */
+  certifyExplored?: number;
+  /** True when certification was skipped or cut short because the
+   *  shared run-level certify budget (CERTIFY_RUN_NODE_BUDGET) ran
+   *  out, so the UI can say so instead of a plain 未認証. */
+  certifyBudgetExhausted?: boolean;
   /** Closest state seen, for an honest "not found" report. */
   closest: {
     progress: number;
@@ -950,7 +965,14 @@ function progressUpperBoundEff(ctx: Context, s: State, steps: number): number {
 }
 /** Optimistic remaining-steps lower bound from the DP tables:
  *  smallest k whose quality and progress upper bounds both cover
- *  the remaining work (resource double-counted, hence a bound). */
+ *  the remaining work (resource double-counted, hence a bound).
+ *  WARNING (Round 5b audit): do NOT use this as a lower bound for
+ *  pruning or certification. The BOUND tables omit mend-type
+ *  actions and 匠の神業, so the "bound" can overshoot the true
+ *  optimum badly (returned the cap 40 against exact 8-9 in 5/108
+ *  root cases). It is currently unused (export only); the live
+ *  BOUND uses are the margin-guarded beam penalty/prune, which do
+ *  not assume strictness. */
 export function boundStepLowerBound(
   params: MacroParams,
   difficulty: DifficultyDef,
@@ -973,6 +995,19 @@ export function boundStepLowerBound(
 }
 
 
+/** First-run warmup (Round 25): build the module-cached bound
+ *  tables (BOUND + separated DP) in the calling thread ahead of
+ *  the first search. Both builders are idempotent singletons, so
+ *  calling this early only moves their one-time cost off the first
+ *  search's critical path (measured cold in Node: BOUND ~0.2s,
+ *  SEP ~1.5s on the shared VM; a real machine is faster but the
+ *  first post-load search measurably paid ~0.7s extra). The
+ *  certification-only exemption layers are NOT built here. */
+export function prewarmSearchTables(): void {
+  buildBoundTables();
+  buildSepTables();
+}
+
 // --- DFS改善パス (cycle5 prototype port) ---
 // Separated DP tables: quality table Q and progress table P over a
 // unified resource R = CP + RATE * (remaining durability incl.
@@ -991,6 +1026,18 @@ export const DFS_IMPROVE_NODE_BUDGET = 1_000_000;
 export const DFS_IMPROVE_BUDGETS = [1_000_000, 3_000_000, 9_000_000];
 /** Expansion budget per target for the opt-in certification mode. */
 export const CERTIFY_NODE_BUDGET = 25_000_000;
+/** Total certify budget within one searchMacro call, across all
+ *  certification iterations (a found shorter sequence re-runs
+ *  certification for the new target). Without a total cap the
+ *  worst case was 10 iterations x 25M expansions for a single
+ *  recipe. Certification that stops on this cap simply reports
+ *  未認証 (certified = false), never a false 認証済み. */
+export const CERTIFY_TOTAL_NODE_BUDGET = 50_000_000;
+/** Run-level certify budget shared across every target recipe of
+ *  one 個別構築 run (see SearchOptions.certifyBudget). 8 recipes at
+ *  the per-call worst case would otherwise reach billions of
+ *  expansions and freeze the browser (observed 2026-12-22). */
+export const CERTIFY_RUN_NODE_BUDGET = 100_000_000;
 const SEP_RATE = 1.4;
 const SEP_BUCKET = 20;
 const SEP_RMAX = 1240;
@@ -1007,7 +1054,7 @@ const SEP_TACT: { name: string; pe: number; qe: number; dc: number; cp: number; 
   ["匠の絶技", 0, 0, 0, 0, 0], ["経過観察", 0, 0, 0, 7, 0],
 ].map((a) => ({ name: a[0] as string, pe: a[1] as number, qe: a[2] as number, dc: a[3] as number, cp: a[4] as number, ig: a[5] as number }));
 const sepCreditOf = (n: string): number => (n === "倹約" ? 40 : n === "長期倹約" ? 80 : n === "匠の絶技" ? 20 : 0);
-interface SepTables { Q: Float32Array; QS: number; qi: (b: number, i: number, inn: number, gs: number, tr: number, cb: number) => number; P: Float32Array; PS: number; pi: (b: number, ven: number, mus: number, tr: number) => number }
+interface SepTables { Q: Float32Array; QS: number; qi: (b: number, i: number, inn: number, gs: number, tr: number, cb: number) => number; P: Float32Array; PS: number; pi: (b: number, ven: number, mus: number, tr: number) => number; /** Completion-exemption layers (Round 5b patch), built lazily by ensureSepExemptionTables() only for certification runs. */ QX?: Float32Array; PX?: Float32Array }
 let sepTables: SepTables | null = null;
 function buildSepTables(): SepTables {
   if (sepTables) return sepTables;
@@ -1089,11 +1136,111 @@ function buildSepTables(): SepTables {
   sepTables = { Q, QS, qi, P, PS, pi };
   return sepTables;
 }
+// --- Completion-exemption layers QX/PX (Round 5b patch, 2026-12-22) --
+// The separated tables above charge every action its durability
+// cost, but in the real rules the progress-completing final action
+// is exempt from durability failure (it still pays CP). QX[k] =
+// max(Q[k], best gain of one final action whose durability charge
+// is zeroed, on top of Q[k-1]); PX likewise. QX >= Q pointwise by
+// construction (each layer starts as a copy of Q[k]).
+// Verified in Round 5b (experiments, r5b_body_search_fixed.ts):
+// no LB value changed in their populations (450 samples +
+// adversarial 300 + probe + 8 benchmark representatives), and the
+// Round 23 re-check confirmed all 40 benchmark ROOT LBs unchanged.
+// On resource-tight mid-search states the exempt LB can be 1 lower
+// (that is the correction working: the old LB charged durability
+// on the completing action and could overestimate); it can never
+// be higher, since QX >= Q / PX >= P pointwise by construction.
+// A weaker bound only makes certification explore more, never
+// certify falsely. Cost is real (table build
+// +~3.1s once, +~14.2MB), so the layers are built LAZILY and read
+// only when a caller passes exempt=true (certification runs only):
+// normal improvement / WA* / shared searches pay nothing and keep
+// the exact pre-patch bound values.
+function ensureSepExemptionTables(T: SepTables): void {
+  if (T.QX && T.PX) return;
+  const { Q, QS, qi, P, PS, pi } = T;
+  const QX = new Float32Array(Q.length);
+  const PX = new Float32Array(P.length);
+  for (let k = 1; k <= SEP_KMAX; k++) {
+    const prevQ = Q.subarray((k - 1) * QS, k * QS), curX = QX.subarray(k * QS, (k + 1) * QS);
+    curX.set(Q.subarray(k * QS, (k + 1) * QS));
+    for (let b = 0; b < SEP_NB; b++) { const R = b * SEP_BUCKET;
+      for (let inner = 0; inner < 11; inner++) for (let inn = 0; inn < 5; inn++)
+      for (let gs = 0; gs < 4; gs++) for (let tr = 0; tr < 2; tr++) for (let cb = 0; cb < 3; cb++) {
+        let best = curX[qi(b, inner, inn, gs, tr, cb)] as number;
+        for (const a of SEP_TACT) {
+          if (a.pe > 0 && a.qe === 0) continue;
+          if (a.name === "真価" || a.name === "ヴェネレーション") continue;
+          if (a.name === "匠の神業" && inner < 10) continue;
+          if (a.name === "ビエルゴの祝福" && inner === 0) continue;
+          if (a.name === "匠の絶技" && tr) continue;
+          if (a.name === "グレートストライド" && gs > 0) continue;
+          if (a.name === "イノベーション" && inn > 1) continue;
+          let acp = a.cp;
+          if (a.name === "中級加工") acp = cb === 1 ? 18 : 32;
+          if (a.name === "上級加工") acp = cb === 2 ? 18 : 46;
+          const costRx = acp - SEP_RATE * sepCreditOf(a.name);
+          if (R < acp) continue;
+          const nb = Math.min(SEP_NB - 1, Math.ceil((R - costRx) / SEP_BUCKET));
+          if (nb < 0) continue;
+          const baseQe = a.name === "ビエルゴの祝福" ? 100 + 20 * inner : a.qe;
+          const gain = baseQe ? baseQe * (1 + (inn > 0 ? 0.5 : 0) + (gs > 0 ? 1 : 0)) * (1 + 0.1 * inner) : 0;
+          const nInn = a.name === "イノベーション" ? 4 : Math.max(0, inn - 1);
+          const nGs = a.name === "グレートストライド" ? 3 : (baseQe > 0 ? 0 : Math.max(0, gs - 1));
+          const ig = a.name === "洗練加工" ? (cb === 1 ? 2 : 1) : a.ig;
+          const nInner = a.name === "ビエルゴの祝福" ? 0 : Math.min(10, inner + ig);
+          const nTr = (tr || a.name === "匠の絶技") ? 1 : 0;
+          const nCb = a.name === "加工" ? 1 : a.name === "中級加工" ? 2 : a.name === "経過観察" ? 2 : 0;
+          const v = gain + (prevQ[qi(nb, nInner, nInn, nGs, nTr, nCb)] as number);
+          if (v > best) best = v;
+        }
+        curX[qi(b, inner, inn, gs, tr, cb)] = best;
+      }
+    }
+    for (let b = 1; b < SEP_NB; b++) for (let j = 0; j < 11 * 5 * 4 * 2 * 3; j++) {
+      const i1 = b * 11 * 5 * 4 * 2 * 3 + j, i0 = (b - 1) * 11 * 5 * 4 * 2 * 3 + j;
+      if ((curX[i1] as number) < (curX[i0] as number)) curX[i1] = curX[i0] as number;
+    }
+    const prevP = P.subarray((k - 1) * PS, k * PS), curPX = PX.subarray(k * PS, (k + 1) * PS);
+    curPX.set(P.subarray(k * PS, (k + 1) * PS));
+    for (let b = 0; b < SEP_NB; b++) { const R = b * SEP_BUCKET;
+      for (let ven = 0; ven < 5; ven++) for (let mus = 0; mus < 6; mus++) for (let tr = 0; tr < 2; tr++) {
+        let best = curPX[pi(b, ven, mus, tr)] as number;
+        for (const a of SEP_TACT) {
+          if (a.pe === 0 && a.qe > 0) continue;
+          if (["イノベーション", "グレートストライド", "経過観察", "確信"].includes(a.name)) continue;
+          if (a.name === "匠の絶技" && tr) continue;
+          if (a.name === "ヴェネレーション" && ven > 1) continue;
+          const costRx = a.cp - SEP_RATE * sepCreditOf(a.name);
+          if (R < a.cp) continue;
+          const nb = Math.min(SEP_NB - 1, Math.ceil((R - costRx) / SEP_BUCKET));
+          if (nb < 0) continue;
+          const gain = a.pe ? a.pe * (1 + (mus > 0 ? 1 : 0) + (ven > 0 ? 0.5 : 0)) : 0;
+          const nVen = a.name === "ヴェネレーション" ? 4 : Math.max(0, ven - 1);
+          const nMus = a.name === "確信" ? 5 : (a.pe > 0 ? 0 : Math.max(0, mus - 1));
+          const nTr = (tr || a.name === "匠の絶技") ? 1 : 0;
+          const v = gain + (prevP[pi(nb, nVen, nMus, nTr)] as number);
+          if (v > best) best = v;
+        }
+        curPX[pi(b, ven, mus, tr)] = best;
+      }
+    }
+    for (let b = 1; b < SEP_NB; b++) for (let j = 0; j < 5 * 6 * 2; j++) {
+      const i1 = b * 5 * 6 * 2 + j, i0 = (b - 1) * 5 * 6 * 2 + j;
+      if ((curPX[i1] as number) < (curPX[i0] as number)) curPX[i1] = curPX[i0] as number;
+    }
+  }
+  T.QX = QX;
+  T.PX = PX;
+}
 function comboOf(s: State): number {
   return s.prevSkillName === "加工" ? 1 : s.prevSkillName === "中級加工" ? 2 : s.prevSkillName === "経過観察" ? 3 : 0;
 }
-/** Remaining-steps lower bound from the separated tables. */
-function sepLbRem(ctx: Context, T: SepTables, s: State): number {
+/** Remaining-steps lower bound from the separated tables.
+ *  exempt=true reads the completion-exemption layers QX/PX
+ *  (certification runs only; see ensureSepExemptionTables). */
+function sepLbRem(ctx: Context, T: SepTables, s: State, exempt = false): number {
   const R = Math.max(0, ctx.params.cp - s.cpTotal) + SEP_RATE * (Math.max(0, ctx.params.durabilityMax - s.cumulative) + s.buffs.manipulation * 5 + s.buffs.wasteNot * 10 + (s.buffs.trainedPerfection ? 20 : 0));
   const bIdx = Math.min(SEP_NB - 1, Math.ceil(R / SEP_BUCKET));
   const tr = s.usedTrained ? 1 : 0, cb = Math.min(2, comboOf(s));
@@ -1103,9 +1250,11 @@ function sepLbRem(ctx: Context, T: SepTables, s: State): number {
   // instead of on every iteration of the scan below.
   const qOff = T.qi(bIdx, s.inner, s.buffs.innovation, s.buffs.greatStrides, tr, cb);
   const pOff = T.pi(bIdx, s.buffs.veneration, s.buffs.muscle, tr);
+  const QT = exempt && T.QX ? T.QX : T.Q;
+  const PT = exempt && T.PX ? T.PX : T.P;
   for (let k = 0; k <= SEP_KMAX; k++) {
-    const q = T.Q[k * T.QS + qOff] as number;
-    const pr = T.P[k * T.PS + pOff] as number;
+    const q = QT[k * T.QS + qOff] as number;
+    const pr = PT[k * T.PS + pOff] as number;
     if (q >= qReq - 1e-9 && pr >= pReq - 1e-9) return k;
   }
   return Infinity;
@@ -1601,7 +1750,7 @@ function dfsDomKeyFlat(F: FlatSkills, A: Float64Array, depth: number): number {
 }
 
 /** Slot-direct mirror of sepLbRem(). */
-function sepLbRemFlat(ctx: Context, T: SepTables, F: FlatSkills, A: Float64Array, depth: number): number {
+function sepLbRemFlat(ctx: Context, T: SepTables, F: FlatSkills, A: Float64Array, depth: number, exempt = false): number {
   const o = depth * FS_STRIDE;
   const cpTotal = A[o + O_CP] as number;
   const cumulative = A[o + O_CUM] as number;
@@ -1615,9 +1764,11 @@ function sepLbRemFlat(ctx: Context, T: SepTables, F: FlatSkills, A: Float64Array
   const pReq = ctx.progressUnit > 0 ? (ctx.params.requiredProgress / ctx.progressUnit) * 100 - ((A[o + O_PROG] as number) / ctx.progressUnit) * 100 : 0;
   const qOff = T.qi(bIdx, A[o + O_INNER] as number, A[o + O_BINNOV] as number, A[o + O_BGS] as number, tr, cb);
   const pOff = T.pi(bIdx, A[o + O_BVEN] as number, A[o + O_BMUSCLE] as number, tr);
+  const QT = exempt && T.QX ? T.QX : T.Q;
+  const PT = exempt && T.PX ? T.PX : T.P;
   for (let k = 0; k <= SEP_KMAX; k++) {
-    const q = T.Q[k * T.QS + qOff] as number;
-    const pr = T.P[k * T.PS + pOff] as number;
+    const q = QT[k * T.QS + qOff] as number;
+    const pr = PT[k * T.PS + pOff] as number;
     if (q >= qReq - 1e-9 && pr >= pReq - 1e-9) return k;
   }
   return Infinity;
@@ -1795,8 +1946,10 @@ function dfsImproveTargetFull(
   nodeBudget: number,
   cancelled?: () => boolean,
   onProgress?: (expanded: number) => void,
+  useExemption = false,
 ): DfsImproveOutcome {
   const T = buildSepTables();
+  if (useExemption) ensureSepExemptionTables(T);
   const F = flatSkillsFor(ctx);
   const A = new Float64Array((target + 2) * FS_STRIDE);
   A[O_SKILL] = -1;
@@ -1816,7 +1969,7 @@ function dfsImproveTargetFull(
       onProgress?.(expanded);
       if (expanded > nodeBudget || cancelled?.()) { aborted = true; return true; }
     }
-    if (depth + (lbIn !== undefined ? lbIn : sepLbRemFlat(ctx, T, F, A, depth)) > target) return false;
+    if (depth + (lbIn !== undefined ? lbIn : sepLbRemFlat(ctx, T, F, A, depth, useExemption)) > target) return false;
     const o = depth * FS_STRIDE;
     const prog = A[o + O_PROG] as number;
     const qual = A[o + O_QUAL] as number;
@@ -1847,7 +2000,7 @@ function dfsImproveTargetFull(
         foundDepth = depth + 1;
         return true;
       }
-      const clb = sepLbRemFlat(ctx, T, F, A, depth + 1);
+      const clb = sepLbRemFlat(ctx, T, F, A, depth + 1, useExemption);
       if (depth + 1 + clb > target) continue;
       if (search(depth + 1, clb)) return true;
       if (aborted) return true;
@@ -1865,14 +2018,15 @@ interface DfsImproveOutcome { found: State | null; expanded: number; exhausted: 
  *  candidate-generation order, separated-DP bound pruning (at node
  *  entry and pre-checked at child generation), signature dominance
  *  cache. Budget counts expanded (visited) nodes. */
-function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean, onProgress?: (expanded: number) => void): DfsImproveOutcome {
+function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, cancelled?: () => boolean, onProgress?: (expanded: number) => void, useExemption = false): DfsImproveOutcome {
   // Stage-1 flat path (see the flat-arena section above). The flat
   // layout does not carry State.score; the DFS context always sets
   // skipScore: true, and any other caller keeps the object path.
   if (ctx.skipScore) {
-    return dfsImproveTargetFull(ctx, target, nodeBudget, cancelled, onProgress);
+    return dfsImproveTargetFull(ctx, target, nodeBudget, cancelled, onProgress, useExemption);
   }
   const T = buildSepTables();
+  if (useExemption) ensureSepExemptionTables(T);
   const root: State = {
     parent: null, skillName: "", depth: 0, cpTotal: 0, progress: 0, quality: 0, inner: 0, cumulative: 0,
     buffs: { ...EMPTY_BUFFS }, turnsPassed: 0, prevSkillName: "", usedTrained: false, usedQuickInno: false,
@@ -1891,7 +2045,7 @@ function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, canc
       onProgress?.(expanded);
       if (expanded > nodeBudget || cancelled?.()) { aborted = true; return true; }
     }
-    if (depth + (lbIn !== undefined ? lbIn : sepLbRem(ctx, T, s)) > target) return false;
+    if (depth + (lbIn !== undefined ? lbIn : sepLbRem(ctx, T, s, useExemption)) > target) return false;
     const key = dfsDomKey(s);
     const arr = cache.get(key);
     if (arr) {
@@ -1911,7 +2065,7 @@ function dfsImproveTarget(ctx: Context, target: number, nodeBudget: number, canc
       const ns = transition(ctx, s, name);
       if (!ns) continue;
       if (ns.progress >= ctx.params.requiredProgress && ns.quality >= ctx.neededQualityGain) { found = ns; return true; }
-      const clb = sepLbRem(ctx, T, ns);
+      const clb = sepLbRem(ctx, T, ns, useExemption);
       if (depth + 1 + clb > target) continue;
       if (search(ns, depth + 1, clb)) return true;
       if (aborted) return true;
@@ -2709,6 +2863,8 @@ export async function searchMacro(
   exploredBase += targetExplored;
   let dfsExplored = 0;
   let certified: boolean | undefined;
+  let certifyExplored = 0;
+  let certifyBudgetExhausted = false;
   if (
     options.objective === "steps" &&
     options.dfsImprove !== false &&
@@ -2831,8 +2987,20 @@ export async function searchMacro(
     // 最小手数保証 (opt-in): continue with a much larger budget
     // until a target is exhausted (no shorter sequence exists in
     // this candidate space) or the budget runs out.
+    // Total-budget guard (2026-12-22): three nested caps bound the
+    // total certification work — per target (CERTIFY_NODE_BUDGET),
+    // per searchMacro call across iterations
+    // (CERTIFY_TOTAL_NODE_BUDGET), and per 個別構築 run across
+    // recipes (options.certifyBudget, set by the caller). Hitting
+    // any cap ends certification as 未認証 (never 認証済み), and the
+    // run-level cap additionally flags certifyBudgetExhausted so
+    // the UI can explain why this recipe was not certified.
+    // Certification reads the completion-exemption SEP layers
+    // (useExemption), built lazily on first use.
     if (options.certify === true && adopted.found) {
       certified = false;
+      let certifyTotal = 0;
+      const shared = options.certifyBudget;
       for (let iter = 0; iter < 10; iter++) {
         if (cancelled?.()) break;
         const target = adopted.steps.length - 1;
@@ -2840,15 +3008,28 @@ export async function searchMacro(
           certified = true;
           break;
         }
+        const callRemaining = CERTIFY_TOTAL_NODE_BUDGET - certifyTotal;
+        const sharedRemaining = shared
+          ? shared.limit - shared.used
+          : Infinity;
+        const iterBudget = Math.min(
+          CERTIFY_NODE_BUDGET,
+          callRemaining,
+          sharedRemaining,
+        );
+        if (iterBudget <= 0) {
+          if (shared && sharedRemaining <= 0) certifyBudgetExhausted = true;
+          break;
+        }
         const certBase = dfsExplored;
         const certDetail = (expanded: number): string =>
-          `目標${target}手／${(certBase + expanded).toLocaleString()}通りを評価（上限${CERTIFY_NODE_BUDGET.toLocaleString()}通り）`;
+          `目標${target}手／${(certBase + expanded).toLocaleString()}通りを評価（上限${iterBudget.toLocaleString()}通り）`;
         emitPhaseProgress("最小手数保証", certDetail(0), certBase, true);
         await yieldForPaint();
         const outcome = dfsImproveTarget(
           dfsCtx,
           target,
-          CERTIFY_NODE_BUDGET,
+          iterBudget,
           cancelled,
           (expanded) =>
             emitPhaseProgress(
@@ -2856,13 +3037,25 @@ export async function searchMacro(
               certDetail(expanded),
               certBase + expanded,
             ),
+          true,
         );
         dfsExplored += outcome.expanded;
+        certifyTotal += outcome.expanded;
+        certifyExplored += outcome.expanded;
+        if (shared) shared.used += outcome.expanded;
         if (outcome.found) {
           if (!tryAdoptDfs(outcome.found)) break;
           continue;
         }
         certified = outcome.exhausted;
+        if (
+          !certified &&
+          shared &&
+          shared.limit - shared.used <= 0 &&
+          outcome.aborted
+        ) {
+          certifyBudgetExhausted = true;
+        }
         break;
       }
     }
@@ -2870,6 +3063,8 @@ export async function searchMacro(
   return {
     ...adopted,
     certified,
+    certifyExplored: certifyExplored > 0 ? certifyExplored : undefined,
+    certifyBudgetExhausted: certifyBudgetExhausted || undefined,
     explored: results.reduce((sum, r) => sum + r.explored, 0) + targetExplored + dfsExplored,
     elapsedMs: performance.now() - started,
     parallelWorkers: workers,
