@@ -43,10 +43,13 @@ function storageNamespace(): string {
 
 const NAMESPACE = storageNamespace();
 const STATE_KEY = `ff14-macro-tool:${NAMESPACE}:state`;
-/** Selected macro id, kept beside the state document. */
-export const SELECTED_MACRO_KEY = `ff14-macro-tool:${NAMESPACE}:selected-id`;
-/** Auto-tab draft (unsaved recipe rows etc.), same namespace split. */
-export const AUTO_DRAFT_KEY = `ff14-macro-tool:${NAMESPACE}:auto-draft`;
+/** Editing-state persistence keys (selected macro id, auto-tab
+ *  draft) were removed with the 2026-12-22 state model: a reload
+ *  always starts from a blank new macro / unselected set, so no
+ *  editing state is restored. Values left in localStorage by older
+ *  versions under the old keys are simply never read again; saved
+ *  macros, recipe sets and the stat profile live in the state
+ *  document below and are unaffected. */
 const STEP_DIFF_DEFAULT_MIGRATED_KEY = `ff14-macro-tool:${NAMESPACE}:step-diff-default-3-v2`;
 
 // --- Schemas (same shapes and limits as the Space version's actions) ---

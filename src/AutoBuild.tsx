@@ -20,7 +20,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, AUTO_DRAFT_KEY, type ApiResponse } from "./api";
+import { api, type ApiResponse } from "./api";
 import { FIELDS } from "./fields";
 import {
   reverseRequirementsMulti,
@@ -145,57 +145,13 @@ function blankRow(recipeLevel = ""): RowDraft {
   };
 }
 
-/** Unsaved auto-tab input, autosaved on this device so a reload or a
- *  tool update does not lose typed recipe rows (mirrors the Space
- *  version). Guide trial input is never saved. */
-interface AutoDraft {
-  rows: Omit<RowDraft, "key">[];
-  setName: string;
-  selectedSetId: number | null;
-  mode: "shared" | "individual";
-  allowMeister: boolean;
-  dirty: boolean;
-  sortCriterion: "difficulty" | "name" | "durability" | "progress" | "quality";
-}
-
-function loadAutoDraft(): AutoDraft | null {
-  try {
-    const raw = localStorage.getItem(AUTO_DRAFT_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<AutoDraft>;
-    if (!Array.isArray(parsed.rows) || parsed.rows.length === 0) return null;
-    const rows = parsed.rows.slice(0, MAX_RECIPE_SET_ITEMS).map((r) => ({
-      name: typeof r?.name === "string" ? r.name : "",
-      recipeLevel: typeof r?.recipeLevel === "string" ? r.recipeLevel : "",
-      durabilityMax:
-        typeof r?.durabilityMax === "number" ? r.durabilityMax : null,
-      requiredProgress:
-        typeof r?.requiredProgress === "number" ? r.requiredProgress : null,
-      requiredQuality:
-        typeof r?.requiredQuality === "number" ? r.requiredQuality : null,
-      initialQuality:
-        typeof r?.initialQuality === "number" ? r.initialQuality : null,
-    }));
-    return {
-      rows,
-      setName: typeof parsed.setName === "string" ? parsed.setName : "",
-      selectedSetId:
-        typeof parsed.selectedSetId === "number" ? parsed.selectedSetId : null,
-      mode: parsed.mode === "shared" ? "shared" : "individual",
-      allowMeister: parsed.allowMeister === true,
-      dirty: parsed.dirty === true,
-      sortCriterion:
-        parsed.sortCriterion === "name" ||
-        parsed.sortCriterion === "durability" ||
-        parsed.sortCriterion === "progress" ||
-        parsed.sortCriterion === "quality"
-          ? parsed.sortCriterion
-          : "difficulty",
-    };
-  } catch {
-    return null;
-  }
-}
+/** The auto tab always starts fresh (state model decided
+ *  2026-12-22): no draft of unsaved rows / set selection is saved or
+ *  restored, so a reload shows an unselected set with one blank row
+ *  instead of silently restoring an editing state whose stats came
+ *  from a different source. Draft values left in localStorage by
+ *  older versions are never read again. Saved recipe sets, saved
+ *  macros and the stat profile are unaffected. */
 
 /** Recipe settings carried into the manual tab with a found sequence. */
 export interface LoadToManualPayload {
@@ -420,31 +376,24 @@ export function AutoBuild({
   // Bumped on every edit, so a save/delete finishing late can tell
   // whether the editor changed while the request was in flight.
   const editRevisionRef = useRef(0);
-  const [initialDraft] = useState(loadAutoDraft);
-  const [selectedSetId, setSelectedSetId] = useState<number | null>(
-    initialDraft?.selectedSetId ?? null,
-  );
-  const [setName, setSetName] = useState(initialDraft?.setName ?? "");
-  // Start with the restored draft rows, or one row carrying the manual
-  // tab's recipe so the common single-recipe case needs no re-entry.
-  const [rows, setRows] = useState<RowDraft[]>(() =>
-    initialDraft
-      ? initialDraft.rows.map((r) => ({ ...blankRow(r.recipeLevel), ...r }))
-      : [
-          {
-            ...blankRow(currentRecipe.recipeLevel),
-            name: currentRecipe.name,
-            durabilityMax: currentRecipe.durabilityMax,
-            requiredProgress: currentRecipe.requiredProgress,
-            requiredQuality: currentRecipe.requiredQuality,
-            initialQuality: currentRecipe.initialQuality,
-          },
-        ],
-  );
-  const [dirty, setDirty] = useState(initialDraft?.dirty ?? false);
-  const [saveStatus, setSaveStatus] = useState(
-    initialDraft ? "前回の入力を復元しました" : "",
-  );
+  const [selectedSetId, setSelectedSetId] = useState<number | null>(null);
+  const [setName, setSetName] = useState("");
+  // Always start fresh: no set selected, and one row carrying the
+  // manual tab's recipe so the common single-recipe case needs no
+  // re-entry (see the state-model note at the top of this file's
+  // draft section: unsaved rows / selection are never restored).
+  const [rows, setRows] = useState<RowDraft[]>(() => [
+    {
+      ...blankRow(currentRecipe.recipeLevel),
+      name: currentRecipe.name,
+      durabilityMax: currentRecipe.durabilityMax,
+      requiredProgress: currentRecipe.requiredProgress,
+      requiredQuality: currentRecipe.requiredQuality,
+      initialQuality: currentRecipe.initialQuality,
+    },
+  ]);
+  const [dirty, setDirty] = useState(false);
+  const [saveStatus, setSaveStatus] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   // 「新規セット」pressed while there are unsaved edits: ask before
   // discarding them (inline, like the delete confirmation).
@@ -456,15 +405,11 @@ export function AutoBuild({
   // the simpler 個別 is what a first-time user lands on. The mode is not
   // persisted, so this initial value is the only default. With a single
   // row both modes run the same single-recipe search.
-  const [mode, setMode] = useState<"shared" | "individual">(
-    initialDraft?.mode ?? "individual",
-  );
+  const [mode, setMode] = useState<"shared" | "individual">("individual");
   const [sortCriterion, setSortCriterion] = useState<
     "difficulty" | "name" | "durability" | "progress" | "quality"
-  >(initialDraft?.sortCriterion ?? "difficulty");
-  const [allowMeister, setAllowMeister] = useState(
-    initialDraft?.allowMeister ?? false,
-  );
+  >("difficulty");
+  const [allowMeister, setAllowMeister] = useState(false);
   // 末尾はみ出し許容 (shared search only): recipes may complete at
   // different points of the final progress-action run, wasting up to
   // this many lines after their own completion.
@@ -557,33 +502,6 @@ export function AutoBuild({
     strengthOpen: boolean;
   } | null>(null);
   const guideActive = guideStep !== null;
-  // Autosave the unsaved input on every edit (guide trial excluded).
-  useEffect(() => {
-    if (guideActive) return;
-    try {
-      const draft: AutoDraft = {
-        rows: rows.map(({ key: _key, ...rest }) => rest),
-        setName,
-        selectedSetId,
-        mode,
-        allowMeister,
-        dirty,
-        sortCriterion,
-      };
-      localStorage.setItem(AUTO_DRAFT_KEY, JSON.stringify(draft));
-    } catch {
-      // Draft autosave is best-effort; explicit set saving still works.
-    }
-  }, [
-    guideActive,
-    rows,
-    setName,
-    selectedSetId,
-    mode,
-    allowMeister,
-    dirty,
-    sortCriterion,
-  ]);
   const effectiveDeepSearchOn = guideActive ? false : deepSearchOn;
   const effectiveAggressiveEvalOn = guideActive ? false : aggressiveEvalOn;
   // The guide also forces 並列実行数引き上げ off (lightest search),
@@ -718,6 +636,28 @@ export function AutoBuild({
     selectedSetId !== null && !deletedSetIds.has(selectedSetId)
       ? visibleRecipeSets.find((s) => s.id === selectedSetId)
       : undefined;
+
+  // Quiet divergence marker (state model, 2026-12-22): while a set
+  // is loaded, the working stats (base CP / craftsmanship / control
+  // and the food / medicine toggles, edited in the common section)
+  // can drift from the values stored in the set — e.g. a set loaded
+  // its stats into the profile, then the profile was changed. The
+  // drift is shown as a small 「変更あり」 beside the set name (no
+  // popup, no warning color) and clears when the values match
+  // again. Same comparison as the markDirty effect below; sets
+  // saved before these fields existed (nulls) never mark. Hidden
+  // during the guide, whose stats are trial overrides.
+  const statsDifferFromSet =
+    !guideActive &&
+    loadedSet !== undefined &&
+    ((loadedSet.cp !== null && loadedSet.cp !== (baseStats.cp ?? 0)) ||
+      (loadedSet.craftsmanship !== null &&
+        loadedSet.craftsmanship !== (baseStats.craftsmanship ?? 0)) ||
+      (loadedSet.control !== null &&
+        loadedSet.control !== (baseStats.control ?? 0)) ||
+      (loadedSet.foodOn !== null && loadedSet.foodOn !== foodOn) ||
+      (loadedSet.medicineOn !== null &&
+        loadedSet.medicineOn !== medicineOn));
 
   const markDirty = () => {
     editRevisionRef.current += 1;
@@ -1709,6 +1649,14 @@ export function AutoBuild({
                 ? `読み込み中：「${loadedSet.name}」— 未保存の変更があります（「セットを上書き保存」で反映されます）`
                 : `読み込み中：「${loadedSet.name}」`
               : "未保存の新規セットです。"}
+            {statsDifferFromSet && (
+              <span
+                className="ml-1 rounded border border-[var(--border)] px-1 py-px"
+                title="作業ステータス（CP・作業精度・加工精度・食事／薬品）がセット保存時の値と異なります"
+              >
+                変更あり
+              </span>
+            )}
         </p>
 
         <div className="mt-3">
