@@ -157,6 +157,8 @@ import {
   runSearchTasks,
   type SearchTask,
 } from "./searchPool";
+import { WASM_BEAM_B64 } from "./wasmBeamData";
+import { WASM_SHARED_B64 } from "./wasmSharedData";
 
 export type SearchObjective = "quality" | "steps" | "time";
 
@@ -393,22 +395,8 @@ export interface SearchResult {
 registerSearchExecutor({
   run: (task, onProgress, cancelled) =>
     task.kind === "macroCore"
-      ? searchMacroCoreFlat(
-          task.params,
-          task.difficulty,
-          task.skills,
-          task.options,
-          onProgress,
-          cancelled,
-        )
-      : searchSharedSetCoreFlat(
-          task.recipes,
-          task.stats,
-          task.skills,
-          task.options,
-          onProgress,
-          cancelled,
-        ),
+      ? runMacroCoreWithWasm(task, onProgress, cancelled)
+      : runSharedCoreWithWasm(task, onProgress, cancelled),
   cancelledResult: (task) =>
     task.kind === "macroCore"
       ? {
@@ -3767,6 +3755,279 @@ async function searchMacroCoreFlat(
   };
 }
 
+// --- WASM beam core (Round 36 production integration) ------------------
+// searchMacroCoreWasm is a drop-in replacement for
+// searchMacroCoreFlat backed by a clang-compiled WebAssembly port of
+// the same code (experiments r36-wasm/r36-beam.c: a statement-level
+// transcription, verified to return bit-identical results to the TS
+// core on the 40-case benchmark in Node, including the per-depth
+// progress sequence and early-cancel results). The executor tries
+// it first for macroCore tasks and falls back to the TS flat core
+// on any failure (no WebAssembly, compile error, trap).
+//
+// The module is driven through its resumable begin/step/finish API
+// (one depth per step), so onProgress / cancelled are honored at
+// exactly the TS core's per-depth granularity and the event loop
+// gets the same per-depth yield. A fresh instance is created per
+// run from the cached compiled module: the C bump allocator leaks
+// arena growth by design, so an instance is single-run (keeping
+// one instance per context, as the Round 34/35 experimental build
+// did, could trap after many heavy runs in that context and fall
+// back permanently). Shared search has its own WASM port below.
+
+let wasmBeamModulePromise: Promise<WebAssembly.Module> | null = null;
+function loadWasmBeamModule(): Promise<WebAssembly.Module> {
+  if (!wasmBeamModulePromise) {
+    wasmBeamModulePromise = (async () => {
+      const bin = atob(WASM_BEAM_B64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const mod = await WebAssembly.compile(bytes);
+      (globalThis as any).__wasmBeam = { version: "r36", runs: 0, fallbacks: 0 };
+      return mod;
+    })();
+  }
+  return wasmBeamModulePromise;
+}
+
+function freshWasmBeamExports(mod: WebAssembly.Module): any {
+  return new WebAssembly.Instance(mod, {
+    env: { floor: Math.floor, round: Math.round },
+  }).exports as any;
+}
+
+const WASM_SKILL_ID_ORDER = [
+  "idKakou", "idChuukyuu", "idJoukyuu", "idKeika", "idHiketsu",
+  "idGroundwork", "idByregot", "idSenshin", "idMuscle", "idVen",
+  "idInnov", "idGS", "idManip", "idWaste", "idWaste2", "idTrained",
+  "idQuickInno", "idHeartSoul", "idFinalAppraisal", "idCosmic",
+  "idHasty", "idShinka", "idPerfectMend", "idMastersMend", "idSagyou",
+  "idMohan", "idSetsuyakuSagyou", "idSeimitsu", "idShuuchuuKakou",
+  "idShuuchuuSagyou", "idSetsuyakuKakou", "idGroundworkKakou",
+  "idKamiwaza", "idDaring", "idTokkan",
+] as const;
+const WASM_MAXSK = 128;
+
+async function searchMacroCoreWasm(
+  w: any,
+  params: MacroParams,
+  difficulty: DifficultyDef,
+  skills: SkillDef[],
+  options: SearchOptions,
+  onProgress?: (p: SearchProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SearchResult> {
+  const started = performance.now();
+  const durabilityMax = params.durabilityMax ?? 0;
+  const requiredProgress = params.requiredProgress ?? 0;
+  const requiredQuality = params.requiredQuality ?? 0;
+  const ctx: Context = {
+    params: {
+      cp: params.cp,
+      craftsmanship: params.craftsmanship,
+      control: params.control,
+      durabilityMax,
+      requiredProgress,
+      requiredQuality,
+      cosmicSteadyHandAllowed: options.allowCosmicSteadyHand,
+    },
+    progressUnit: Math.floor(
+      (params.craftsmanship / difficulty.progDiv + 2) * difficulty.progFactor,
+    ),
+    qualityUnit: Math.floor(
+      (35 + params.control / difficulty.qualDiv) * difficulty.qualFactor,
+    ),
+    neededQualityGain: Math.max(0, requiredQuality - options.initialQuality),
+    byName: new Map(skills.map((s) => [s.name, s])),
+    options,
+  };
+  const F = flatSkillsFor(ctx);
+  const mem = w.memory as WebAssembly.Memory;
+  {
+    const arr = new Float64Array(mem.buffer, w.get_cfgF(), 16);
+    const headroom = options.candidateCpHeadroom ?? 127;
+    arr[0] = params.cp;
+    arr[1] = params.cp + headroom;
+    arr[2] = durabilityMax;
+    arr[3] = requiredProgress;
+    arr[4] = ctx.neededQualityGain;
+    arr[5] = ctx.progressUnit;
+    arr[6] = ctx.qualityUnit;
+    arr[7] = options.boundWeight ?? 0;
+  }
+  {
+    const arr = new Int32Array(mem.buffer, w.get_cfgI(), 16);
+    arr[0] = F.names.length;
+    arr[1] = options.maxSteps;
+    arr[2] = options.beamWidth ?? 10000;
+    arr[3] = options.objective === "quality" ? 1 : options.objective === "time" ? 2 : 0;
+    arr[4] = options.deepSearch ? 1 : 0;
+    arr[5] = options.bucketCapOverride ?? NORMAL_BUCKET_CAP;
+    arr[6] = options.aggressiveSteps ? 1 : 0;
+    arr[7] = options.linearInner ? 1 : 0;
+    arr[8] = options.allowCosmicSteadyHand ? 1 : 0;
+    arr[9] = options.allowMeister ? 1 : 0;
+    arr[10] = options.candidateCpHeadroom ?? 127;
+    arr[11] = options.targetDepth ?? 0;
+  }
+  {
+    const arr = new Float64Array(mem.buffer, w.get_skF(), 6 * WASM_MAXSK);
+    const planes = [F.cp, F.progEff, F.qualEff, F.dur, F.inner, F.wait];
+    for (let p = 0; p < 6; p++) {
+      const plane = planes[p] as Float64Array;
+      for (let i = 0; i < F.names.length; i++) arr[p * WASM_MAXSK + i] = plane[i] as number;
+    }
+  }
+  {
+    const arr = new Uint8Array(mem.buffer, w.get_skU8(), 5 * WASM_MAXSK);
+    const planes = [F.fullRestore, F.noTurn, F.goodOnly, F.allowed, F.allowedRelax];
+    for (let p = 0; p < 5; p++) {
+      const plane = planes[p] as Uint8Array;
+      for (let i = 0; i < F.names.length; i++) arr[p * WASM_MAXSK + i] = plane[i] as number;
+    }
+  }
+  {
+    const arr = new Int32Array(mem.buffer, w.get_skIds(), 40);
+    WASM_SKILL_ID_ORDER.forEach((key, i) => {
+      arr[i] = (F as any)[key] as number;
+    });
+  }
+
+  // Resumable drive: one depth per step, mirroring the TS core's
+  // loop rhythm (cancel check -> depth -> progress -> yield).
+  w.beam_begin();
+  for (;;) {
+    if (cancelled?.()) break;
+    const stepResult = w.beam_step() as number;
+    if (stepResult === 2) break;
+    const prog = new Float64Array(w.memory.buffer, w.get_progF(), 5);
+    onProgress?.({
+      depth: prog[0] as number,
+      beamSize: prog[1] as number,
+      explored: prog[2] as number,
+      bestQualityRatio: prog[3] as number,
+      bestProgressRatio: prog[4] as number,
+    });
+    if (stepResult === 1) break;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  w.beam_finish();
+  const g = (globalThis as any).__wasmBeam;
+  if (g) g.runs = (g.runs ?? 0) + 1;
+
+  // Memory may have grown during the run: re-read the buffer.
+  const outF = new Float64Array(mem.buffer, w.get_outF(), 32);
+  const outI = new Int32Array(mem.buffer, w.get_outI(), 32);
+  const explored = outF[0] as number;
+  const elapsedMs = performance.now() - started;
+  if (outI[0] === 1) {
+    const len = outI[1] as number;
+    const ids = new Int32Array(mem.buffer, w.get_outBest(), len);
+    const names = [...ids].map((id) => F.names[id] as string);
+    const improved = improveSolution(
+      { ...params, cosmicSteadyHandAllowed: options.allowCosmicSteadyHand },
+      difficulty,
+      skills,
+      names,
+      options,
+    );
+    return {
+      objective: options.objective,
+      found: true,
+      steps: improved.steps,
+      totalCp: improved.totalCp,
+      totalProgress: improved.totalProgress,
+      totalQuality: improved.totalQuality,
+      timeSeconds: improved.timeSeconds,
+      explored,
+      elapsedMs,
+      closest: null,
+    };
+  }
+  if ((outI[2] as number) < 0) {
+    return {
+      objective: options.objective,
+      found: false,
+      steps: [],
+      totalCp: 0,
+      totalProgress: 0,
+      totalQuality: 0,
+      timeSeconds: 0,
+      explored,
+      elapsedMs,
+      closest: null,
+    };
+  }
+  const clen = outI[2] as number;
+  const cids = new Int32Array(mem.buffer, w.get_outClosest(), clen);
+  const sequence = [...cids].map((id) => F.names[id] as string);
+  const nmCount = outI[4] as number;
+  const offs = new Int32Array(mem.buffer, w.get_outNMOff(), nmCount + 1);
+  const nmIds = new Int32Array(mem.buffer, w.get_outNM(), offs[nmCount] as number);
+  const seqs: string[][] = [];
+  for (let m = 0; m < nmCount; m++) {
+    const s: string[] = [];
+    for (let j = offs[m] as number; j < (offs[m + 1] as number); j++) {
+      s.push(F.names[nmIds[j] as number] as string);
+    }
+    seqs.push(s);
+  }
+  return {
+    objective: options.objective,
+    found: false,
+    steps: [],
+    totalCp: 0,
+    totalProgress: 0,
+    totalQuality: 0,
+    timeSeconds: 0,
+    explored,
+    elapsedMs,
+    closest: {
+      progress: outF[1] as number,
+      quality: outF[2] as number,
+      steps: outI[3] as number,
+      sequence,
+      candidateSequences: [
+        ...new Map(seqs.map((s) => [s.join("\n"), s] as const)).values(),
+      ].slice(0, 30),
+    },
+  };
+}
+
+// Runs within one JS context are serialized (each run still gets
+// its own fresh module instance, so no state carries over); distinct
+// workers have distinct contexts and run in parallel.
+let wasmBeamChain: Promise<unknown> = Promise.resolve();
+async function runMacroCoreWithWasm(
+  task: Extract<SearchTask, { kind: "macroCore" }>,
+  onProgress?: (p: SearchProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SearchResult> {
+  try {
+    const mod = await loadWasmBeamModule();
+    const run = wasmBeamChain.then(() =>
+      searchMacroCoreWasm(
+        freshWasmBeamExports(mod),
+        task.params, task.difficulty, task.skills, task.options,
+        onProgress, cancelled,
+      ),
+    );
+    wasmBeamChain = run.catch(() => undefined);
+    return await run;
+  } catch {
+    const g = (globalThis as any).__wasmBeam;
+    if (g) g.fallbacks = (g.fallbacks ?? 0) + 1;
+    return searchMacroCoreFlat(
+      task.params,
+      task.difficulty,
+      task.skills,
+      task.options,
+      onProgress,
+      cancelled,
+    );
+  }
+}
+
 
 async function searchMacroCore(
   params: MacroParams,
@@ -6754,6 +7015,228 @@ async function searchSharedSetCoreFlat(
     explored,
     closest: null,
   };
+}
+
+// --- WASM shared beam core (Round 36 production integration) -----------
+// searchSharedSetCoreWasm is a drop-in replacement for
+// searchSharedSetCoreFlat backed by a clang-compiled WebAssembly
+// port of the same code (experiments r36-wasm/r36-shared.c: a
+// statement-level transcription, verified to return bit-identical
+// results to the TS core on the shared benchmark sets in Node,
+// including the per-depth progress sequence and early-cancel
+// results). The executor tries it first for sharedSetCore tasks
+// and falls back to the TS flat core on any failure. Like the
+// single-recipe core, it is driven through the resumable
+// begin/step/finish API (one depth per step) with a fresh module
+// instance per run; see the beam core above for why.
+
+let wasmSharedModulePromise: Promise<WebAssembly.Module> | null = null;
+function loadWasmSharedModule(): Promise<WebAssembly.Module> {
+  if (!wasmSharedModulePromise) {
+    wasmSharedModulePromise = (async () => {
+      const bin = atob(WASM_SHARED_B64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const mod = await WebAssembly.compile(bytes);
+      (globalThis as any).__wasmShared = { version: "r36", runs: 0, fallbacks: 0 };
+      return mod;
+    })();
+  }
+  return wasmSharedModulePromise;
+}
+
+function freshWasmSharedExports(mod: WebAssembly.Module): any {
+  return new WebAssembly.Instance(mod, {
+    env: { floor: Math.floor, round: Math.round },
+  }).exports as any;
+}
+
+const WASM_SHARED_MAXSK = 128;
+const WASM_SHARED_MAXR = 32;
+
+async function searchSharedSetCoreWasm(
+  w: any,
+  recipes: SharedRecipeInput[],
+  stats: SharedStats,
+  skills: SkillDef[],
+  options: SharedSearchOptions,
+  onProgress?: (p: SearchProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SharedSetResult> {
+  const ctx = sharedContext(recipes, stats, skills, options);
+  const S = sharedFlatCtxFor(ctx);
+  const F = S.F;
+  const mem = w.memory as WebAssembly.Memory;
+  const headroom = options.candidateCpHeadroom ?? 127;
+  {
+    const arr = new Float64Array(mem.buffer, w.get_cfgF(), 16);
+    arr[0] = stats.cp;
+    arr[1] = stats.cp + headroom;
+    arr[2] = ctx.minDurability;
+    arr[3] = ctx.tailOverrun;
+  }
+  {
+    const arr = new Int32Array(mem.buffer, w.get_cfgI(), 16);
+    arr[0] = S.R;
+    arr[1] = options.maxSteps;
+    arr[2] = options.beamWidth ?? 10000;
+    arr[3] = options.deepSearch ? 1 : 0;
+    arr[4] = options.aggressiveSteps ? 1 : 0;
+    arr[5] = options.linearInner ? 1 : 0;
+    arr[6] = headroom;
+    arr[7] = options.allowCosmicSteadyHand ? 1 : 0;
+    arr[8] = options.allowMeister ? 1 : 0;
+    arr[9] = 0;
+  }
+  {
+    const arr = new Float64Array(mem.buffer, w.get_skF(), 6 * WASM_SHARED_MAXSK);
+    const planes = [F.cp, F.progEff, F.qualEff, F.dur, F.inner, F.wait];
+    for (let p = 0; p < 6; p++) {
+      const plane = planes[p] as Float64Array;
+      for (let i = 0; i < F.names.length; i++) arr[p * WASM_SHARED_MAXSK + i] = plane[i] as number;
+    }
+  }
+  {
+    const arr = new Uint8Array(mem.buffer, w.get_skU8(), 4 * WASM_SHARED_MAXSK);
+    const planes = [F.fullRestore, F.noTurn, F.goodOnly, F.allowed];
+    for (let p = 0; p < 4; p++) {
+      const plane = planes[p] as Uint8Array;
+      for (let i = 0; i < F.names.length; i++) arr[p * WASM_SHARED_MAXSK + i] = plane[i] as number;
+    }
+  }
+  {
+    const arr = new Int32Array(mem.buffer, w.get_skIds(), 40);
+    WASM_SKILL_ID_ORDER.forEach((key, i) => {
+      arr[i] = (F as any)[key] as number;
+    });
+  }
+  {
+    const arr = new Float64Array(mem.buffer, w.get_recF(), 5 * WASM_SHARED_MAXR);
+    const planes = [S.reqProg, S.needQual, S.progUnit, S.qualUnit, S.durMax];
+    for (let p = 0; p < 5; p++) {
+      const plane = planes[p] as Float64Array;
+      for (let i = 0; i < S.R; i++) arr[p * WASM_SHARED_MAXR + i] = plane[i] as number;
+    }
+  }
+
+  // Resumable drive: one depth per step, mirroring the TS core's
+  // loop rhythm (cancel check -> depth -> progress -> yield).
+  w.shared_begin();
+  for (;;) {
+    if (cancelled?.()) break;
+    const stepResult = w.shared_step() as number;
+    if (stepResult === 2) break;
+    const prog = new Float64Array(w.memory.buffer, w.get_progF(), 5);
+    onProgress?.({
+      depth: prog[0] as number,
+      beamSize: prog[1] as number,
+      explored: prog[2] as number,
+      bestQualityRatio: prog[3] as number,
+      bestProgressRatio: prog[4] as number,
+    });
+    if (stepResult === 1) break;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  w.shared_finish();
+  const g = (globalThis as any).__wasmShared;
+  if (g) g.runs = (g.runs ?? 0) + 1;
+
+  // Memory may have grown during the run: re-read the buffer.
+  const outF = new Float64Array(mem.buffer, w.get_outF(), 32);
+  const outI = new Int32Array(mem.buffer, w.get_outI(), 32);
+  const explored = outF[0] as number;
+  if ((outI[0] as number) === 1) {
+    const len = outI[1] as number;
+    const ids = new Int32Array(mem.buffer, w.get_outBest(), len);
+    const names = [...ids].map((id) => F.names[id] as string);
+    const improved = improveSharedSolution(recipes, stats, skills, names, options);
+    return {
+      found: true,
+      steps: improved.steps,
+      totalCp: improved.totalCp,
+      timeSeconds: improved.timeSeconds,
+      explored,
+      closest: null,
+    };
+  }
+  if ((outI[2] as number) < 0) {
+    return {
+      found: false,
+      steps: [],
+      totalCp: 0,
+      timeSeconds: 0,
+      explored,
+      closest: null,
+    };
+  }
+  const clen = outI[2] as number;
+  const cids = new Int32Array(mem.buffer, w.get_outClosest(), clen);
+  const sequence = [...cids].map((id) => F.names[id] as string);
+  const recF = new Float64Array(mem.buffer, w.get_outRecF(), 2 * WASM_SHARED_MAXR);
+  const perRecipe = ctx.recipes.map((r, i) => ({
+    progress: recF[i] as number,
+    quality: (recF[WASM_SHARED_MAXR + i] as number) + r.input.initialQuality,
+  }));
+  const nmCount = outI[4] as number;
+  const offs = new Int32Array(mem.buffer, w.get_outNMOff(), nmCount + 1);
+  const nmIds = new Int32Array(mem.buffer, w.get_outNM(), offs[nmCount] as number);
+  const seqs: string[][] = [];
+  for (let m = 0; m < nmCount; m++) {
+    const s: string[] = [];
+    for (let j = offs[m] as number; j < (offs[m + 1] as number); j++) {
+      s.push(F.names[nmIds[j] as number] as string);
+    }
+    seqs.push(s);
+  }
+  return {
+    found: false,
+    steps: [],
+    totalCp: 0,
+    timeSeconds: 0,
+    explored,
+    closest: {
+      perRecipe,
+      steps: outI[3] as number,
+      sequence,
+      candidateSequences: [
+        ...new Map(seqs.map((s) => [s.join("\n"), s] as const)).values(),
+      ].slice(0, 30),
+    },
+  };
+}
+
+// Runs within one JS context are serialized (each run still gets
+// its own fresh module instance, so no state carries over); distinct
+// workers have distinct contexts and run in parallel.
+let wasmSharedChain: Promise<unknown> = Promise.resolve();
+async function runSharedCoreWithWasm(
+  task: Extract<SearchTask, { kind: "sharedSetCore" }>,
+  onProgress?: (p: SearchProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SharedSetResult> {
+  try {
+    const mod = await loadWasmSharedModule();
+    const run = wasmSharedChain.then(() =>
+      searchSharedSetCoreWasm(
+        freshWasmSharedExports(mod),
+        task.recipes, task.stats, task.skills, task.options,
+        onProgress, cancelled,
+      ),
+    );
+    wasmSharedChain = run.catch(() => undefined);
+    return await run;
+  } catch {
+    const g = (globalThis as any).__wasmShared;
+    if (g) g.fallbacks = (g.fallbacks ?? 0) + 1;
+    return searchSharedSetCoreFlat(
+      task.recipes,
+      task.stats,
+      task.skills,
+      task.options,
+      onProgress,
+      cancelled,
+    );
+  }
 }
 
 
