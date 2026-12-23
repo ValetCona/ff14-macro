@@ -3755,34 +3755,45 @@ async function searchMacroCoreFlat(
   };
 }
 
-// --- Round 34 (experimental build): WASM beam core ---------------------
+// --- WASM beam core (Round 36 production integration) ------------------
 // searchMacroCoreWasm is a drop-in replacement for
 // searchMacroCoreFlat backed by a clang-compiled WebAssembly port of
-// the same code (experiments r34-wasm/r34-beam.c: a statement-level
+// the same code (experiments r36-wasm/r36-beam.c: a statement-level
 // transcription, verified to return bit-identical results to the TS
-// core on the 40-case benchmark in Node). The executor tries it
-// first for macroCore tasks and falls back to the TS flat core on
-// any failure (no WebAssembly, instantiation error, trap). Known
-// differences on this experimental build: onProgress / cancelled
-// are not honored inside a pass (the WASM run is one synchronous
-// call), so progress updates arrive per pass rather than per depth.
-// Shared search has its own WASM port below (Round 35).
+// core on the 40-case benchmark in Node, including the per-depth
+// progress sequence and early-cancel results). The executor tries
+// it first for macroCore tasks and falls back to the TS flat core
+// on any failure (no WebAssembly, compile error, trap).
+//
+// The module is driven through its resumable begin/step/finish API
+// (one depth per step), so onProgress / cancelled are honored at
+// exactly the TS core's per-depth granularity and the event loop
+// gets the same per-depth yield. A fresh instance is created per
+// run from the cached compiled module: the C bump allocator leaks
+// arena growth by design, so an instance is single-run (keeping
+// one instance per context, as the Round 34/35 experimental build
+// did, could trap after many heavy runs in that context and fall
+// back permanently). Shared search has its own WASM port below.
 
-let wasmBeamPromise: Promise<any> | null = null;
-function loadWasmBeam(): Promise<any> {
-  if (!wasmBeamPromise) {
-    wasmBeamPromise = (async () => {
+let wasmBeamModulePromise: Promise<WebAssembly.Module> | null = null;
+function loadWasmBeamModule(): Promise<WebAssembly.Module> {
+  if (!wasmBeamModulePromise) {
+    wasmBeamModulePromise = (async () => {
       const bin = atob(WASM_BEAM_B64);
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const { instance } = await WebAssembly.instantiate(bytes, {
-        env: { floor: Math.floor, round: Math.round },
-      });
-      (globalThis as any).__wasmBeam = { version: "r34", runs: 0, fallbacks: 0 };
-      return instance.exports as any;
+      const mod = await WebAssembly.compile(bytes);
+      (globalThis as any).__wasmBeam = { version: "r36", runs: 0, fallbacks: 0 };
+      return mod;
     })();
   }
-  return wasmBeamPromise;
+  return wasmBeamModulePromise;
+}
+
+function freshWasmBeamExports(mod: WebAssembly.Module): any {
+  return new WebAssembly.Instance(mod, {
+    env: { floor: Math.floor, round: Math.round },
+  }).exports as any;
 }
 
 const WASM_SKILL_ID_ORDER = [
@@ -3797,13 +3808,15 @@ const WASM_SKILL_ID_ORDER = [
 ] as const;
 const WASM_MAXSK = 128;
 
-function searchMacroCoreWasm(
+async function searchMacroCoreWasm(
   w: any,
   params: MacroParams,
   difficulty: DifficultyDef,
   skills: SkillDef[],
   options: SearchOptions,
-): SearchResult {
+  onProgress?: (p: SearchProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SearchResult> {
   const started = performance.now();
   const durabilityMax = params.durabilityMax ?? 0;
   const requiredProgress = params.requiredProgress ?? 0;
@@ -3880,7 +3893,25 @@ function searchMacroCoreWasm(
     });
   }
 
-  w.run_beam();
+  // Resumable drive: one depth per step, mirroring the TS core's
+  // loop rhythm (cancel check -> depth -> progress -> yield).
+  w.beam_begin();
+  for (;;) {
+    if (cancelled?.()) break;
+    const stepResult = w.beam_step() as number;
+    if (stepResult === 2) break;
+    const prog = new Float64Array(w.memory.buffer, w.get_progF(), 5);
+    onProgress?.({
+      depth: prog[0] as number,
+      beamSize: prog[1] as number,
+      explored: prog[2] as number,
+      bestQualityRatio: prog[3] as number,
+      bestProgressRatio: prog[4] as number,
+    });
+    if (stepResult === 1) break;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  w.beam_finish();
   const g = (globalThis as any).__wasmBeam;
   if (g) g.runs = (g.runs ?? 0) + 1;
 
@@ -3963,9 +3994,9 @@ function searchMacroCoreWasm(
   };
 }
 
-// The WASM module keeps its arenas in module-global state, so runs
-// within one JS context are serialized; distinct workers have
-// distinct module instances and still run in parallel.
+// Runs within one JS context are serialized (each run still gets
+// its own fresh module instance, so no state carries over); distinct
+// workers have distinct contexts and run in parallel.
 let wasmBeamChain: Promise<unknown> = Promise.resolve();
 async function runMacroCoreWithWasm(
   task: Extract<SearchTask, { kind: "macroCore" }>,
@@ -3973,9 +4004,13 @@ async function runMacroCoreWithWasm(
   cancelled?: () => boolean,
 ): Promise<SearchResult> {
   try {
-    const w = await loadWasmBeam();
+    const mod = await loadWasmBeamModule();
     const run = wasmBeamChain.then(() =>
-      searchMacroCoreWasm(w, task.params, task.difficulty, task.skills, task.options),
+      searchMacroCoreWasm(
+        freshWasmBeamExports(mod),
+        task.params, task.difficulty, task.skills, task.options,
+        onProgress, cancelled,
+      ),
     );
     wasmBeamChain = run.catch(() => undefined);
     return await run;
@@ -6982,43 +7017,52 @@ async function searchSharedSetCoreFlat(
   };
 }
 
-// --- Round 35 (experimental build): WASM shared beam core ---------------
+// --- WASM shared beam core (Round 36 production integration) -----------
 // searchSharedSetCoreWasm is a drop-in replacement for
 // searchSharedSetCoreFlat backed by a clang-compiled WebAssembly
-// port of the same code (experiments r35-wasm/r35-shared.c: a
+// port of the same code (experiments r36-wasm/r36-shared.c: a
 // statement-level transcription, verified to return bit-identical
-// results to the TS core on the shared benchmark sets in Node).
-// The executor tries it first for sharedSetCore tasks and falls
-// back to the TS flat core on any failure. Like the single-recipe
-// WASM core, onProgress / cancelled are not honored inside a pass.
+// results to the TS core on the shared benchmark sets in Node,
+// including the per-depth progress sequence and early-cancel
+// results). The executor tries it first for sharedSetCore tasks
+// and falls back to the TS flat core on any failure. Like the
+// single-recipe core, it is driven through the resumable
+// begin/step/finish API (one depth per step) with a fresh module
+// instance per run; see the beam core above for why.
 
-let wasmSharedPromise: Promise<any> | null = null;
-function loadWasmShared(): Promise<any> {
-  if (!wasmSharedPromise) {
-    wasmSharedPromise = (async () => {
+let wasmSharedModulePromise: Promise<WebAssembly.Module> | null = null;
+function loadWasmSharedModule(): Promise<WebAssembly.Module> {
+  if (!wasmSharedModulePromise) {
+    wasmSharedModulePromise = (async () => {
       const bin = atob(WASM_SHARED_B64);
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const { instance } = await WebAssembly.instantiate(bytes, {
-        env: { floor: Math.floor, round: Math.round },
-      });
-      (globalThis as any).__wasmShared = { version: "r35", runs: 0, fallbacks: 0 };
-      return instance.exports as any;
+      const mod = await WebAssembly.compile(bytes);
+      (globalThis as any).__wasmShared = { version: "r36", runs: 0, fallbacks: 0 };
+      return mod;
     })();
   }
-  return wasmSharedPromise;
+  return wasmSharedModulePromise;
+}
+
+function freshWasmSharedExports(mod: WebAssembly.Module): any {
+  return new WebAssembly.Instance(mod, {
+    env: { floor: Math.floor, round: Math.round },
+  }).exports as any;
 }
 
 const WASM_SHARED_MAXSK = 128;
 const WASM_SHARED_MAXR = 32;
 
-function searchSharedSetCoreWasm(
+async function searchSharedSetCoreWasm(
   w: any,
   recipes: SharedRecipeInput[],
   stats: SharedStats,
   skills: SkillDef[],
   options: SharedSearchOptions,
-): SharedSetResult {
+  onProgress?: (p: SearchProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SharedSetResult> {
   const ctx = sharedContext(recipes, stats, skills, options);
   const S = sharedFlatCtxFor(ctx);
   const F = S.F;
@@ -7075,7 +7119,25 @@ function searchSharedSetCoreWasm(
     }
   }
 
-  w.run_shared();
+  // Resumable drive: one depth per step, mirroring the TS core's
+  // loop rhythm (cancel check -> depth -> progress -> yield).
+  w.shared_begin();
+  for (;;) {
+    if (cancelled?.()) break;
+    const stepResult = w.shared_step() as number;
+    if (stepResult === 2) break;
+    const prog = new Float64Array(w.memory.buffer, w.get_progF(), 5);
+    onProgress?.({
+      depth: prog[0] as number,
+      beamSize: prog[1] as number,
+      explored: prog[2] as number,
+      bestQualityRatio: prog[3] as number,
+      bestProgressRatio: prog[4] as number,
+    });
+    if (stepResult === 1) break;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  w.shared_finish();
   const g = (globalThis as any).__wasmShared;
   if (g) g.runs = (g.runs ?? 0) + 1;
 
@@ -7143,9 +7205,9 @@ function searchSharedSetCoreWasm(
   };
 }
 
-// The WASM module keeps its arenas in module-global state, so runs
-// within one JS context are serialized; distinct workers have
-// distinct module instances and still run in parallel.
+// Runs within one JS context are serialized (each run still gets
+// its own fresh module instance, so no state carries over); distinct
+// workers have distinct contexts and run in parallel.
 let wasmSharedChain: Promise<unknown> = Promise.resolve();
 async function runSharedCoreWithWasm(
   task: Extract<SearchTask, { kind: "sharedSetCore" }>,
@@ -7153,9 +7215,13 @@ async function runSharedCoreWithWasm(
   cancelled?: () => boolean,
 ): Promise<SharedSetResult> {
   try {
-    const w = await loadWasmShared();
+    const mod = await loadWasmSharedModule();
     const run = wasmSharedChain.then(() =>
-      searchSharedSetCoreWasm(w, task.recipes, task.stats, task.skills, task.options),
+      searchSharedSetCoreWasm(
+        freshWasmSharedExports(mod),
+        task.recipes, task.stats, task.skills, task.options,
+        onProgress, cancelled,
+      ),
     );
     wasmSharedChain = run.catch(() => undefined);
     return await run;
