@@ -158,6 +158,7 @@ import {
   type SearchTask,
 } from "./searchPool";
 import { WASM_BEAM_B64 } from "./wasmBeamData";
+import { WASM_SHARED_B64 } from "./wasmSharedData";
 
 export type SearchObjective = "quality" | "steps" | "time";
 
@@ -395,14 +396,7 @@ registerSearchExecutor({
   run: (task, onProgress, cancelled) =>
     task.kind === "macroCore"
       ? runMacroCoreWithWasm(task, onProgress, cancelled)
-      : searchSharedSetCoreFlat(
-          task.recipes,
-          task.stats,
-          task.skills,
-          task.options,
-          onProgress,
-          cancelled,
-        ),
+      : runSharedCoreWithWasm(task, onProgress, cancelled),
   cancelledResult: (task) =>
     task.kind === "macroCore"
       ? {
@@ -3772,7 +3766,7 @@ async function searchMacroCoreFlat(
 // differences on this experimental build: onProgress / cancelled
 // are not honored inside a pass (the WASM run is one synchronous
 // call), so progress updates arrive per pass rather than per depth.
-// Shared search is not ported and stays on the TS core.
+// Shared search has its own WASM port below (Round 35).
 
 let wasmBeamPromise: Promise<any> | null = null;
 function loadWasmBeam(): Promise<any> {
@@ -6986,6 +6980,197 @@ async function searchSharedSetCoreFlat(
     explored,
     closest: null,
   };
+}
+
+// --- Round 35 (experimental build): WASM shared beam core ---------------
+// searchSharedSetCoreWasm is a drop-in replacement for
+// searchSharedSetCoreFlat backed by a clang-compiled WebAssembly
+// port of the same code (experiments r35-wasm/r35-shared.c: a
+// statement-level transcription, verified to return bit-identical
+// results to the TS core on the shared benchmark sets in Node).
+// The executor tries it first for sharedSetCore tasks and falls
+// back to the TS flat core on any failure. Like the single-recipe
+// WASM core, onProgress / cancelled are not honored inside a pass.
+
+let wasmSharedPromise: Promise<any> | null = null;
+function loadWasmShared(): Promise<any> {
+  if (!wasmSharedPromise) {
+    wasmSharedPromise = (async () => {
+      const bin = atob(WASM_SHARED_B64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const { instance } = await WebAssembly.instantiate(bytes, {
+        env: { floor: Math.floor, round: Math.round },
+      });
+      (globalThis as any).__wasmShared = { version: "r35", runs: 0, fallbacks: 0 };
+      return instance.exports as any;
+    })();
+  }
+  return wasmSharedPromise;
+}
+
+const WASM_SHARED_MAXSK = 128;
+const WASM_SHARED_MAXR = 32;
+
+function searchSharedSetCoreWasm(
+  w: any,
+  recipes: SharedRecipeInput[],
+  stats: SharedStats,
+  skills: SkillDef[],
+  options: SharedSearchOptions,
+): SharedSetResult {
+  const ctx = sharedContext(recipes, stats, skills, options);
+  const S = sharedFlatCtxFor(ctx);
+  const F = S.F;
+  const mem = w.memory as WebAssembly.Memory;
+  const headroom = options.candidateCpHeadroom ?? 127;
+  {
+    const arr = new Float64Array(mem.buffer, w.get_cfgF(), 16);
+    arr[0] = stats.cp;
+    arr[1] = stats.cp + headroom;
+    arr[2] = ctx.minDurability;
+    arr[3] = ctx.tailOverrun;
+  }
+  {
+    const arr = new Int32Array(mem.buffer, w.get_cfgI(), 16);
+    arr[0] = S.R;
+    arr[1] = options.maxSteps;
+    arr[2] = options.beamWidth ?? 10000;
+    arr[3] = options.deepSearch ? 1 : 0;
+    arr[4] = options.aggressiveSteps ? 1 : 0;
+    arr[5] = options.linearInner ? 1 : 0;
+    arr[6] = headroom;
+    arr[7] = options.allowCosmicSteadyHand ? 1 : 0;
+    arr[8] = options.allowMeister ? 1 : 0;
+    arr[9] = 0;
+  }
+  {
+    const arr = new Float64Array(mem.buffer, w.get_skF(), 6 * WASM_SHARED_MAXSK);
+    const planes = [F.cp, F.progEff, F.qualEff, F.dur, F.inner, F.wait];
+    for (let p = 0; p < 6; p++) {
+      const plane = planes[p] as Float64Array;
+      for (let i = 0; i < F.names.length; i++) arr[p * WASM_SHARED_MAXSK + i] = plane[i] as number;
+    }
+  }
+  {
+    const arr = new Uint8Array(mem.buffer, w.get_skU8(), 4 * WASM_SHARED_MAXSK);
+    const planes = [F.fullRestore, F.noTurn, F.goodOnly, F.allowed];
+    for (let p = 0; p < 4; p++) {
+      const plane = planes[p] as Uint8Array;
+      for (let i = 0; i < F.names.length; i++) arr[p * WASM_SHARED_MAXSK + i] = plane[i] as number;
+    }
+  }
+  {
+    const arr = new Int32Array(mem.buffer, w.get_skIds(), 40);
+    WASM_SKILL_ID_ORDER.forEach((key, i) => {
+      arr[i] = (F as any)[key] as number;
+    });
+  }
+  {
+    const arr = new Float64Array(mem.buffer, w.get_recF(), 5 * WASM_SHARED_MAXR);
+    const planes = [S.reqProg, S.needQual, S.progUnit, S.qualUnit, S.durMax];
+    for (let p = 0; p < 5; p++) {
+      const plane = planes[p] as Float64Array;
+      for (let i = 0; i < S.R; i++) arr[p * WASM_SHARED_MAXR + i] = plane[i] as number;
+    }
+  }
+
+  w.run_shared();
+  const g = (globalThis as any).__wasmShared;
+  if (g) g.runs = (g.runs ?? 0) + 1;
+
+  // Memory may have grown during the run: re-read the buffer.
+  const outF = new Float64Array(mem.buffer, w.get_outF(), 32);
+  const outI = new Int32Array(mem.buffer, w.get_outI(), 32);
+  const explored = outF[0] as number;
+  if ((outI[0] as number) === 1) {
+    const len = outI[1] as number;
+    const ids = new Int32Array(mem.buffer, w.get_outBest(), len);
+    const names = [...ids].map((id) => F.names[id] as string);
+    const improved = improveSharedSolution(recipes, stats, skills, names, options);
+    return {
+      found: true,
+      steps: improved.steps,
+      totalCp: improved.totalCp,
+      timeSeconds: improved.timeSeconds,
+      explored,
+      closest: null,
+    };
+  }
+  if ((outI[2] as number) < 0) {
+    return {
+      found: false,
+      steps: [],
+      totalCp: 0,
+      timeSeconds: 0,
+      explored,
+      closest: null,
+    };
+  }
+  const clen = outI[2] as number;
+  const cids = new Int32Array(mem.buffer, w.get_outClosest(), clen);
+  const sequence = [...cids].map((id) => F.names[id] as string);
+  const recF = new Float64Array(mem.buffer, w.get_outRecF(), 2 * WASM_SHARED_MAXR);
+  const perRecipe = ctx.recipes.map((r, i) => ({
+    progress: recF[i] as number,
+    quality: (recF[WASM_SHARED_MAXR + i] as number) + r.input.initialQuality,
+  }));
+  const nmCount = outI[4] as number;
+  const offs = new Int32Array(mem.buffer, w.get_outNMOff(), nmCount + 1);
+  const nmIds = new Int32Array(mem.buffer, w.get_outNM(), offs[nmCount] as number);
+  const seqs: string[][] = [];
+  for (let m = 0; m < nmCount; m++) {
+    const s: string[] = [];
+    for (let j = offs[m] as number; j < (offs[m + 1] as number); j++) {
+      s.push(F.names[nmIds[j] as number] as string);
+    }
+    seqs.push(s);
+  }
+  return {
+    found: false,
+    steps: [],
+    totalCp: 0,
+    timeSeconds: 0,
+    explored,
+    closest: {
+      perRecipe,
+      steps: outI[3] as number,
+      sequence,
+      candidateSequences: [
+        ...new Map(seqs.map((s) => [s.join("\n"), s] as const)).values(),
+      ].slice(0, 30),
+    },
+  };
+}
+
+// The WASM module keeps its arenas in module-global state, so runs
+// within one JS context are serialized; distinct workers have
+// distinct module instances and still run in parallel.
+let wasmSharedChain: Promise<unknown> = Promise.resolve();
+async function runSharedCoreWithWasm(
+  task: Extract<SearchTask, { kind: "sharedSetCore" }>,
+  onProgress?: (p: SearchProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SharedSetResult> {
+  try {
+    const w = await loadWasmShared();
+    const run = wasmSharedChain.then(() =>
+      searchSharedSetCoreWasm(w, task.recipes, task.stats, task.skills, task.options),
+    );
+    wasmSharedChain = run.catch(() => undefined);
+    return await run;
+  } catch {
+    const g = (globalThis as any).__wasmShared;
+    if (g) g.fallbacks = (g.fallbacks ?? 0) + 1;
+    return searchSharedSetCoreFlat(
+      task.recipes,
+      task.stats,
+      task.skills,
+      task.options,
+      onProgress,
+      cancelled,
+    );
+  }
 }
 
 
