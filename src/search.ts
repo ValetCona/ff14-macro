@@ -157,6 +157,7 @@ import {
   runSearchTasks,
   type SearchTask,
 } from "./searchPool";
+import { WASM_BEAM_B64 } from "./wasmBeamData";
 
 export type SearchObjective = "quality" | "steps" | "time";
 
@@ -393,14 +394,7 @@ export interface SearchResult {
 registerSearchExecutor({
   run: (task, onProgress, cancelled) =>
     task.kind === "macroCore"
-      ? searchMacroCoreFlat(
-          task.params,
-          task.difficulty,
-          task.skills,
-          task.options,
-          onProgress,
-          cancelled,
-        )
+      ? runMacroCoreWithWasm(task, onProgress, cancelled)
       : searchSharedSetCoreFlat(
           task.recipes,
           task.stats,
@@ -3765,6 +3759,244 @@ async function searchMacroCoreFlat(
     elapsedMs,
     closest: null,
   };
+}
+
+// --- Round 34 (experimental build): WASM beam core ---------------------
+// searchMacroCoreWasm is a drop-in replacement for
+// searchMacroCoreFlat backed by a clang-compiled WebAssembly port of
+// the same code (experiments r34-wasm/r34-beam.c: a statement-level
+// transcription, verified to return bit-identical results to the TS
+// core on the 40-case benchmark in Node). The executor tries it
+// first for macroCore tasks and falls back to the TS flat core on
+// any failure (no WebAssembly, instantiation error, trap). Known
+// differences on this experimental build: onProgress / cancelled
+// are not honored inside a pass (the WASM run is one synchronous
+// call), so progress updates arrive per pass rather than per depth.
+// Shared search is not ported and stays on the TS core.
+
+let wasmBeamPromise: Promise<any> | null = null;
+function loadWasmBeam(): Promise<any> {
+  if (!wasmBeamPromise) {
+    wasmBeamPromise = (async () => {
+      const bin = atob(WASM_BEAM_B64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const { instance } = await WebAssembly.instantiate(bytes, {
+        env: { floor: Math.floor, round: Math.round },
+      });
+      (globalThis as any).__wasmBeam = { version: "r34", runs: 0, fallbacks: 0 };
+      return instance.exports as any;
+    })();
+  }
+  return wasmBeamPromise;
+}
+
+const WASM_SKILL_ID_ORDER = [
+  "idKakou", "idChuukyuu", "idJoukyuu", "idKeika", "idHiketsu",
+  "idGroundwork", "idByregot", "idSenshin", "idMuscle", "idVen",
+  "idInnov", "idGS", "idManip", "idWaste", "idWaste2", "idTrained",
+  "idQuickInno", "idHeartSoul", "idFinalAppraisal", "idCosmic",
+  "idHasty", "idShinka", "idPerfectMend", "idMastersMend", "idSagyou",
+  "idMohan", "idSetsuyakuSagyou", "idSeimitsu", "idShuuchuuKakou",
+  "idShuuchuuSagyou", "idSetsuyakuKakou", "idGroundworkKakou",
+  "idKamiwaza", "idDaring", "idTokkan",
+] as const;
+const WASM_MAXSK = 128;
+
+function searchMacroCoreWasm(
+  w: any,
+  params: MacroParams,
+  difficulty: DifficultyDef,
+  skills: SkillDef[],
+  options: SearchOptions,
+): SearchResult {
+  const started = performance.now();
+  const durabilityMax = params.durabilityMax ?? 0;
+  const requiredProgress = params.requiredProgress ?? 0;
+  const requiredQuality = params.requiredQuality ?? 0;
+  const ctx: Context = {
+    params: {
+      cp: params.cp,
+      craftsmanship: params.craftsmanship,
+      control: params.control,
+      durabilityMax,
+      requiredProgress,
+      requiredQuality,
+      cosmicSteadyHandAllowed: options.allowCosmicSteadyHand,
+    },
+    progressUnit: Math.floor(
+      (params.craftsmanship / difficulty.progDiv + 2) * difficulty.progFactor,
+    ),
+    qualityUnit: Math.floor(
+      (35 + params.control / difficulty.qualDiv) * difficulty.qualFactor,
+    ),
+    neededQualityGain: Math.max(0, requiredQuality - options.initialQuality),
+    byName: new Map(skills.map((s) => [s.name, s])),
+    options,
+  };
+  const F = flatSkillsFor(ctx);
+  const mem = w.memory as WebAssembly.Memory;
+  {
+    const arr = new Float64Array(mem.buffer, w.get_cfgF(), 16);
+    const headroom = options.candidateCpHeadroom ?? 127;
+    arr[0] = params.cp;
+    arr[1] = params.cp + headroom;
+    arr[2] = durabilityMax;
+    arr[3] = requiredProgress;
+    arr[4] = ctx.neededQualityGain;
+    arr[5] = ctx.progressUnit;
+    arr[6] = ctx.qualityUnit;
+    arr[7] = options.boundWeight ?? 0;
+  }
+  {
+    const arr = new Int32Array(mem.buffer, w.get_cfgI(), 16);
+    arr[0] = F.names.length;
+    arr[1] = options.maxSteps;
+    arr[2] = options.beamWidth ?? 10000;
+    arr[3] = options.objective === "quality" ? 1 : options.objective === "time" ? 2 : 0;
+    arr[4] = options.deepSearch ? 1 : 0;
+    arr[5] = options.bucketCapOverride ?? NORMAL_BUCKET_CAP;
+    arr[6] = options.aggressiveSteps ? 1 : 0;
+    arr[7] = options.linearInner ? 1 : 0;
+    arr[8] = options.allowCosmicSteadyHand ? 1 : 0;
+    arr[9] = options.allowMeister ? 1 : 0;
+    arr[10] = options.candidateCpHeadroom ?? 127;
+    arr[11] = options.targetDepth ?? 0;
+  }
+  {
+    const arr = new Float64Array(mem.buffer, w.get_skF(), 6 * WASM_MAXSK);
+    const planes = [F.cp, F.progEff, F.qualEff, F.dur, F.inner, F.wait];
+    for (let p = 0; p < 6; p++) {
+      const plane = planes[p] as Float64Array;
+      for (let i = 0; i < F.names.length; i++) arr[p * WASM_MAXSK + i] = plane[i] as number;
+    }
+  }
+  {
+    const arr = new Uint8Array(mem.buffer, w.get_skU8(), 5 * WASM_MAXSK);
+    const planes = [F.fullRestore, F.noTurn, F.goodOnly, F.allowed, F.allowedRelax];
+    for (let p = 0; p < 5; p++) {
+      const plane = planes[p] as Uint8Array;
+      for (let i = 0; i < F.names.length; i++) arr[p * WASM_MAXSK + i] = plane[i] as number;
+    }
+  }
+  {
+    const arr = new Int32Array(mem.buffer, w.get_skIds(), 40);
+    WASM_SKILL_ID_ORDER.forEach((key, i) => {
+      arr[i] = (F as any)[key] as number;
+    });
+  }
+
+  w.run_beam();
+  const g = (globalThis as any).__wasmBeam;
+  if (g) g.runs = (g.runs ?? 0) + 1;
+
+  // Memory may have grown during the run: re-read the buffer.
+  const outF = new Float64Array(mem.buffer, w.get_outF(), 32);
+  const outI = new Int32Array(mem.buffer, w.get_outI(), 32);
+  const explored = outF[0] as number;
+  const elapsedMs = performance.now() - started;
+  if (outI[0] === 1) {
+    const len = outI[1] as number;
+    const ids = new Int32Array(mem.buffer, w.get_outBest(), len);
+    const names = [...ids].map((id) => F.names[id] as string);
+    const improved = improveSolution(
+      { ...params, cosmicSteadyHandAllowed: options.allowCosmicSteadyHand },
+      difficulty,
+      skills,
+      names,
+      options,
+    );
+    return {
+      objective: options.objective,
+      found: true,
+      steps: improved.steps,
+      totalCp: improved.totalCp,
+      totalProgress: improved.totalProgress,
+      totalQuality: improved.totalQuality,
+      timeSeconds: improved.timeSeconds,
+      explored,
+      elapsedMs,
+      closest: null,
+    };
+  }
+  if ((outI[2] as number) < 0) {
+    return {
+      objective: options.objective,
+      found: false,
+      steps: [],
+      totalCp: 0,
+      totalProgress: 0,
+      totalQuality: 0,
+      timeSeconds: 0,
+      explored,
+      elapsedMs,
+      closest: null,
+    };
+  }
+  const clen = outI[2] as number;
+  const cids = new Int32Array(mem.buffer, w.get_outClosest(), clen);
+  const sequence = [...cids].map((id) => F.names[id] as string);
+  const nmCount = outI[4] as number;
+  const offs = new Int32Array(mem.buffer, w.get_outNMOff(), nmCount + 1);
+  const nmIds = new Int32Array(mem.buffer, w.get_outNM(), offs[nmCount] as number);
+  const seqs: string[][] = [];
+  for (let m = 0; m < nmCount; m++) {
+    const s: string[] = [];
+    for (let j = offs[m] as number; j < (offs[m + 1] as number); j++) {
+      s.push(F.names[nmIds[j] as number] as string);
+    }
+    seqs.push(s);
+  }
+  return {
+    objective: options.objective,
+    found: false,
+    steps: [],
+    totalCp: 0,
+    totalProgress: 0,
+    totalQuality: 0,
+    timeSeconds: 0,
+    explored,
+    elapsedMs,
+    closest: {
+      progress: outF[1] as number,
+      quality: outF[2] as number,
+      steps: outI[3] as number,
+      sequence,
+      candidateSequences: [
+        ...new Map(seqs.map((s) => [s.join("\n"), s] as const)).values(),
+      ].slice(0, 30),
+    },
+  };
+}
+
+// The WASM module keeps its arenas in module-global state, so runs
+// within one JS context are serialized; distinct workers have
+// distinct module instances and still run in parallel.
+let wasmBeamChain: Promise<unknown> = Promise.resolve();
+async function runMacroCoreWithWasm(
+  task: Extract<SearchTask, { kind: "macroCore" }>,
+  onProgress?: (p: SearchProgress) => void,
+  cancelled?: () => boolean,
+): Promise<SearchResult> {
+  try {
+    const w = await loadWasmBeam();
+    const run = wasmBeamChain.then(() =>
+      searchMacroCoreWasm(w, task.params, task.difficulty, task.skills, task.options),
+    );
+    wasmBeamChain = run.catch(() => undefined);
+    return await run;
+  } catch {
+    const g = (globalThis as any).__wasmBeam;
+    if (g) g.fallbacks = (g.fallbacks ?? 0) + 1;
+    return searchMacroCoreFlat(
+      task.params,
+      task.difficulty,
+      task.skills,
+      task.options,
+      onProgress,
+      cancelled,
+    );
+  }
 }
 
 
