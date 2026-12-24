@@ -1492,18 +1492,30 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      <main className="mx-auto max-w-5xl px-3 pb-16 sm:px-4">
-        <header className="pb-1 pt-4">
+      <main className="mx-auto max-w-5xl px-3 pb-16 sm:px-4 lg:max-w-[1240px]">
+        <header className="flex items-end justify-between gap-2 pb-1 pt-4">
           <h1 className="text-xl font-bold tracking-wide sm:text-2xl">
             FF14マクロ構築ツール
           </h1>
+          {/* The logic doc is demoted out of the tab row (DESIGN.md
+              §9.5): a tertiary link at the header's right end — visible
+              but not a peer of the two build tabs. */}
+          <button
+            type="button"
+            aria-pressed={tab === "logic"}
+            onClick={() => setTab("logic")}
+            className={`flex-none rounded-md px-2 py-1.5 text-sm text-[var(--accent)] hover:bg-[var(--surface-alt)] ${
+              tab === "logic" ? "bg-[var(--surface-alt)] font-bold" : ""
+            }`}
+          >
+            計算ロジック解説
+          </button>
         </header>
         <nav aria-label="画面切り替え" className="flex flex-wrap gap-1 pt-2">
           {(
             [
               ["manual", "手動構築"],
               ["auto", "自動構築"],
-              ["logic", "計算ロジック解説"],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -1526,10 +1538,22 @@ export function App() {
         </nav>
 
         <div className="rounded-b-lg rounded-tr-lg bg-[var(--surface)] p-3 shadow-sm sm:p-4">
-          {tab === "logic" && <LogicDoc />}
+          {tab === "logic" && (
+            <div className="mx-auto max-w-4xl">
+              <LogicDoc />
+            </div>
+          )}
 
           {draft && sim && (
             <div hidden={tab !== "manual"}>
+              {/* Supporting pane (DESIGN.md §9.1): at lg the inputs
+                  stay in the main (left) column and the macro text /
+                  share / production plan / reverse calculation move
+                  to a sticky side column. Below lg both wrappers are
+                  plain blocks, so the current reading order is kept
+                  exactly. */}
+              <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(320px,360px)] lg:items-start lg:gap-0">
+                <div className="min-w-0 lg:pr-6">
               <div className="flex flex-wrap items-center gap-2">
                 <label className="sr-only" htmlFor="macro-select">
                   保存済みマクロ
@@ -1786,7 +1810,7 @@ export function App() {
                   className="rounded-lg border border-[var(--border)] p-3"
                 >
                   <h2 className="mb-2 text-sm font-bold">レシピ</h2>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 min-[1400px]:grid-cols-5">
                     <div>
                       <label htmlFor="recipe-level" className="mb-1 block text-xs text-[var(--dim)]">
                         製作難易度
@@ -2218,6 +2242,8 @@ export function App() {
                   手順がありません。
                 </p>
               )}
+                </div>
+                <div className="min-w-0 lg:sticky lg:top-3 lg:max-h-[calc(100vh-1.5rem)] lg:overflow-y-auto lg:border-l lg:border-[var(--border)] lg:pl-6 lg:[&>*:first-child]:mt-0">
 
               <MacroTextSection
                 idPrefix="manual"
@@ -2413,6 +2439,8 @@ export function App() {
               <Note label="計算仕様の注釈" className="mt-6">
                 判定の順序は「工数・品質の上昇→完成判定→耐久の消費→失敗判定→バフ処理」です。完成する手は耐久が0を割り込んでも失敗になりません。詳しい仕様は「計算ロジック解説」タブにあります。スキル名・効果の確認には公式の<a className="text-[var(--accent)] underline" href="https://jp.finalfantasyxiv.com/crafting_gathering_guide/goldsmith/" target="_blank" rel="noreferrer">クラフター・ギャザラーガイド「彫金師」</a>が使えます（リンク先は例として彫金師のページです）。
               </Note>
+                </div>
+              </div>
             </div>
           )}
 

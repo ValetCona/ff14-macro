@@ -464,9 +464,19 @@ export function AutoBuild({
     null,
   );
   const [sharedRecipes, setSharedRecipes] = useState<SharedRecipeInput[]>([]);
-  // 探索の強さ starts folded; the guide force-opens it on its
-  // 探索の強さ step (see strengthOpenEffective below).
-  const [strengthOpen, setStrengthOpen] = useState(false);
+  // 詳細設定 (探索の強さ) lives in a non-modal drawer (DESIGN.md
+  // §9.2); the guide force-opens it on its 探索の強さ step (see
+  // guideOnStrengthStep below).
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  // Recipe rows: only the selected row expands its inputs (DESIGN.md
+  // §9.3); the rest are name + summary rows. Null falls back to the
+  // first row, so a replaced row list (set load, guide trial) always
+  // has a selection.
+  const [selectedRowKey, setSelectedRowKey] = useState<number | null>(null);
+  // Result list selection in the side pane, linked with the recipe
+  // row selection (DESIGN.md §9.3).
+  const [selectedEntryIndex, setSelectedEntryIndex] = useState(0);
+  const [selectedGroupIndex, setSelectedGroupIndex] = useState(0);
   const [error, setError] = useState("");
   // Copy-paste area at the bottom of the tab: the last found sequence
   // (or the one picked with 「コピペ欄に反映」).
@@ -501,7 +511,7 @@ export function AutoBuild({
     selectedSetId: number | null;
     setName: string;
     dirty: boolean;
-    strengthOpen: boolean;
+    drawerOpen: boolean;
   } | null>(null);
   const guideActive = guideStep !== null;
   const effectiveDeepSearchOn = guideActive ? false : deepSearchOn;
@@ -524,7 +534,7 @@ export function AutoBuild({
       selectedSetId,
       setName,
       dirty,
-      strengthOpen,
+      drawerOpen,
     };
     // The trial recipe is a practical one (IL770新式装備） rather than
     // a made-up easy case, so the guide's search behaves like a real
@@ -563,7 +573,7 @@ export function AutoBuild({
     setSelectedSetId(snapshot.selectedSetId);
     setSetName(snapshot.setName);
     setDirty(snapshot.dirty);
-    setStrengthOpen(snapshot.strengthOpen);
+    setDrawerOpen(snapshot.drawerOpen);
   };
 
   // Hand the guide starter to App's tab-top button. Re-registered on
@@ -837,6 +847,7 @@ export function AutoBuild({
     setSaveStatus("");
     setConfirmDelete(false);
     setConfirmNewSet(false);
+    setSelectedRowKey(null);
     setIndividualResults(null);
     setSharedResult(null);
     setError("");
@@ -851,6 +862,7 @@ export function AutoBuild({
     setSaveStatus("");
     setConfirmDelete(false);
     setConfirmNewSet(false);
+    setSelectedRowKey(null);
     setIndividualResults(null);
     setSharedResult(null);
     setError("");
@@ -1083,6 +1095,8 @@ export function AutoBuild({
     setError("");
     setIndividualResults(null);
     setSharedResult(null);
+    setSelectedEntryIndex(0);
+    setSelectedGroupIndex(0);
     setProgressInfo(null);
     setSearching(true);
     setSearchingRowKey(targetRowKey ?? null);
@@ -1518,14 +1532,19 @@ export function AutoBuild({
     },
   ];
 
-  // 探索の強さ is folded by default, but the guide's 探索の強さ step
-  // explains these very options, so force it open for that step
+  // 探索の強さ lives in the drawer, but the guide's 探索の強さ step
+  // explains these very options, so the drawer opens for that step
   // (the pre-guide open/closed state is restored when the guide
-  // ends, via the snapshot).
+  // ends, via the snapshot). The drawer's content carries
+  // data-guide="strength", and the guide overlay re-measures its
+  // target every frame, so the spotlight lands once the drawer has
+  // mounted.
   const guideOnStrengthStep =
     guideStep !== null &&
     guideSteps[guideStep]?.target === '[data-guide="strength"]';
-  const strengthOpenEffective = strengthOpen || guideOnStrengthStep;
+  useEffect(() => {
+    if (guideOnStrengthStep) setDrawerOpen(true);
+  }, [guideOnStrengthStep]);
   const strengthSummary = [
     `深掘り${effectiveDeepSearchOn ? "オン" : "オフ"}`,
     `積極評価${effectiveAggressiveEvalOn ? "オン" : "オフ"}`,
@@ -1580,8 +1599,119 @@ export function AutoBuild({
     </>
   );
 
+  // Selection linkage between the recipe rows (main pane) and the
+  // result list (side pane): selecting on one side selects the match
+  // on the other (DESIGN.md §9.3). Result entries carry no row key,
+  // so matching uses the snapshot values the search ran with.
+  const entryMatchesRow = (
+    snapshot: SingleSnapshot,
+    row: RowDraft,
+    rowIndex: number,
+  ): boolean =>
+    (snapshot.name === row.name.trim() ||
+      snapshot.name === `レシピ${rowIndex + 1}`) &&
+    snapshot.recipeLevel === row.recipeLevel &&
+    snapshot.durabilityMax === Math.trunc(row.durabilityMax ?? 0) &&
+    snapshot.requiredProgress === Math.trunc(row.requiredProgress ?? 0) &&
+    snapshot.requiredQuality === Math.trunc(row.requiredQuality ?? 0) &&
+    snapshot.initialQuality ===
+      Math.max(0, Math.trunc(row.initialQuality ?? 0));
+
+  const selectRow = (row: RowDraft) => {
+    setSelectedRowKey(row.key);
+    const rowIndex = rows.indexOf(row);
+    if (individualResults) {
+      const idx = individualResults.entries.findIndex((e) =>
+        entryMatchesRow(e.snapshot, row, rowIndex),
+      );
+      if (idx >= 0) setSelectedEntryIndex(idx);
+    }
+    if (sharedResult) {
+      const gi = sharedResult.groups.findIndex((g) =>
+        g.recipeIndices.includes(rowIndex),
+      );
+      if (gi >= 0) setSelectedGroupIndex(gi);
+    }
+  };
+
+  const selectEntry = (index: number) => {
+    setSelectedEntryIndex(index);
+    const entry = individualResults?.entries[index];
+    if (!entry) return;
+    const ri = rows.findIndex((r, i) => entryMatchesRow(entry.snapshot, r, i));
+    if (ri >= 0) setSelectedRowKey(rows[ri]?.key ?? null);
+  };
+
+  const selectGroup = (index: number) => {
+    setSelectedGroupIndex(index);
+    const first = sharedResult?.groups[index]?.recipeIndices[0];
+    if (first !== undefined && rows[first]) {
+      setSelectedRowKey(rows[first].key);
+    }
+  };
+
+  // The row whose inputs are expanded. Falls back to the first row
+  // when the remembered key is gone (set load, guide trial rows).
+  const effectiveSelectedRowKey = rows.some((r) => r.key === selectedRowKey)
+    ? selectedRowKey
+    : (rows[0]?.key ?? null);
+
+  // Result status for a recipe row's chip (and its summary line).
+  const rowStatus = (
+    row: RowDraft,
+    rowIndex: number,
+  ): { text: string; cls: string } | null => {
+    if (individualResults) {
+      const entry = individualResults.entries.find((e) =>
+        entryMatchesRow(e.snapshot, row, rowIndex),
+      );
+      if (entry) {
+        if (entry.verifyFailed)
+          return {
+            text: "表示できません",
+            cls: "border-[var(--warn)] text-[var(--warn)]",
+          };
+        if (!entry.result.found)
+          return {
+            text: "見つかりませんでした",
+            cls: "border-[var(--warn)] text-[var(--warn)]",
+          };
+        return {
+          text: entry.provisional
+            ? `暫定 ${entry.result.steps.length}手`
+            : `${entry.result.steps.length}手`,
+          cls: "border-[var(--good)] text-[var(--good)]",
+        };
+      }
+    }
+    if (sharedResult) {
+      const group = sharedResult.groups.find((g) =>
+        g.recipeIndices.includes(rowIndex),
+      );
+      if (group) {
+        return group.found
+          ? {
+              text: `共用 ${group.steps.length}手`,
+              cls: "border-[var(--good)] text-[var(--good)]",
+            }
+          : {
+              text: "見つかりませんでした",
+              cls: "border-[var(--warn)] text-[var(--warn)]",
+            };
+      }
+    }
+    return null;
+  };
+
   return (
     <>
+      {/* Supporting pane (DESIGN.md §9.1/§9.3): at lg the inputs
+          (set header, stats, recipes, build settings) stay in the
+          main column and the run / progress / results / copy area
+          move to a sticky side column. Below lg both wrappers are
+          plain blocks, keeping the current reading order. */}
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(320px,360px)] lg:items-start lg:gap-0">
+        <div className="min-w-0 lg:pr-6">
       <div className="mb-4">
         {/* Guide button pinned top-right (float); the set controls
             flow beside it when they fit and wrap below when narrow. */}
@@ -1783,16 +1913,59 @@ export function AutoBuild({
               条件を満たすスキル手順をビームサーチで探します。最適な手順が必ず見つかる保証はなく、見つからなくても存在しないことの証明にはなりません。条件によっては数十秒〜数分かかることがあります（途中で中止できます）。遅い場合は「探索の強さ」で深掘りモード・積極評価を切ってください。詳しい仕様は「計算ロジック解説」タブにあります。
             </Note>
         <ol className="mt-3 space-y-2">
-          {rows.map((row, i) => (
+          {rows.map((row, i) => {
+            const selected = row.key === effectiveSelectedRowKey;
+            const status = rowStatus(row, i);
+            return (
             <li
               key={row.key}
               data-guide={i === 0 ? "recipe" : undefined}
-              className="rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2"
+              className={`rounded-md border p-2 ${
+                selected
+                  ? "border-[var(--accent)] bg-[var(--surface)]"
+                  : "border-[var(--border)] bg-[var(--surface-alt)]"
+              }`}
             >
+              {/* Row header: always visible. Clicking selects the row
+                  (and the linked result); only the selected row
+                  expands its inputs (DESIGN.md §9.3). */}
               <div className="flex items-center gap-2">
                 <span className="num shrink-0 text-sm font-bold text-[var(--dim)]">
                   {i + 1}
                 </span>
+                <button
+                  type="button"
+                  aria-expanded={selected}
+                  onClick={() => selectRow(row)}
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                >
+                  <span className="min-w-0 flex-1 truncate text-sm font-bold">
+                    {row.name.trim() || `レシピ${i + 1}`}
+                  </span>
+                  {status && (
+                    <span
+                      className={`num flex-none rounded-full border px-1.5 py-px text-[11px] font-bold ${status.cls}`}
+                    >
+                      {status.text}
+                    </span>
+                  )}
+                  <span
+                    aria-hidden="true"
+                    className="flex-none text-xs text-[var(--dim)]"
+                  >
+                    {selected ? "▴" : "▾"}
+                  </span>
+                </button>
+              </div>
+              {!selected && (
+                <p className="num mt-1 truncate pl-6 text-xs text-[var(--dim)]">
+                  {row.recipeLevel || "製作難易度 未選択"}
+                  {`／耐久 ${row.durabilityMax ?? "—"}／必要工数 ${row.requiredProgress ?? "—"}／最大品質 ${row.requiredQuality ?? "—"}／初期品質 ${row.initialQuality ?? 0}`}
+                </p>
+              )}
+              {selected && (
+                <>
+              <div className="mt-2 flex items-center gap-2">
                 <label className="sr-only" htmlFor={`auto-name-${row.key}`}>
                   レシピ{i + 1}の名前
                 </label>
@@ -1833,7 +2006,7 @@ export function AutoBuild({
                   ✕
                 </button>
               </div>
-              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 min-[1400px]:grid-cols-5">
                 <div>
                   <label
                     htmlFor={`auto-diff-${row.key}`}
@@ -1911,8 +2084,11 @@ export function AutoBuild({
                     : "このレシピだけ自動構築"}
                 </button>
               </div>
+                </>
+              )}
             </li>
-          ))}
+            );
+          })}
         </ol>
         <Note label="製作難易度の選び方（Lv100）" className="mt-1">
           ゲーム内の製作レベルに合わせて選択します。「高難易度レシピ」は「100◆」、コスモEX+高難易度は「100★★★★◆」を選択してください。ただし、マスターシップミッションの係数は「100★〜★★★★」を使用します。
@@ -1925,7 +2101,9 @@ export function AutoBuild({
             disabled={rows.length >= MAX_RECIPE_SET_ITEMS}
             onClick={() => {
               markDirty();
-              setRows((prev) => [...prev, blankRow(currentRecipe.recipeLevel)]);
+              const added = blankRow(currentRecipe.recipeLevel);
+              setRows((prev) => [...prev, added]);
+              setSelectedRowKey(added.key);
             }}
           >
             レシピ行を追加
@@ -1937,17 +2115,16 @@ export function AutoBuild({
             onClick={() => {
               markDirty();
               onCosmicChange(currentRecipe.cosmicSteadyHandAllowed);
-              setRows((prev) => [
-                ...prev,
-                {
-                  ...blankRow(currentRecipe.recipeLevel),
-                  name: currentRecipe.name,
-                  durabilityMax: currentRecipe.durabilityMax,
-                  requiredProgress: currentRecipe.requiredProgress,
-                  requiredQuality: currentRecipe.requiredQuality,
-                  initialQuality: currentRecipe.initialQuality,
-                },
-              ]);
+              const added = {
+                ...blankRow(currentRecipe.recipeLevel),
+                name: currentRecipe.name,
+                durabilityMax: currentRecipe.durabilityMax,
+                requiredProgress: currentRecipe.requiredProgress,
+                requiredQuality: currentRecipe.requiredQuality,
+                initialQuality: currentRecipe.initialQuality,
+              };
+              setRows((prev) => [...prev, added]);
+              setSelectedRowKey(added.key);
             }}
           >
             手動構築レシピから追加
@@ -2039,6 +2216,8 @@ export function AutoBuild({
                   setMode(value);
                   setIndividualResults(null);
                   setSharedResult(null);
+                  setSelectedEntryIndex(0);
+                  setSelectedGroupIndex(0);
                   setError("");
                 }}
               >
@@ -2206,29 +2385,48 @@ export function AutoBuild({
 
         </div>
 
-        <div data-guide="strength" className="mt-4 border-t border-[var(--border)] pt-3">
-          <details
-            open={strengthOpenEffective}
-            onToggle={(e) => {
-              // The guide force-opens this section on its 探索の強さ
-              // step; do not let a toggle there overwrite the saved
-              // open/closed state restored after the guide.
-              if (!guideOnStrengthStep) {
-                setStrengthOpen(e.currentTarget.open);
-              }
-            }}
-          >
-            <summary
-              className="cursor-pointer py-0.5"
-              onClick={(e) => {
-                if (guideOnStrengthStep) e.preventDefault();
-              }}
+        {/* 詳細設定 (探索の強さ・最小手数保証) lives in a non-modal
+            drawer (DESIGN.md §9.2): these settings stay at their
+            defaults in normal use, so they leave the settings flow;
+            the trigger keeps an information scent (what is inside,
+            and the current values as a summary). */}
+        <div className="mt-4 border-t border-[var(--border)] pt-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-bold">
+              詳細設定（探索の強さ・最小手数保証）
+            </span>
+            <button
+              type="button"
+              className={btnCls}
+              aria-expanded={drawerOpen}
+              onClick={() => setDrawerOpen(true)}
             >
-              <span className="text-sm font-bold">探索の強さ</span>
-              <span className="ml-2 text-xs text-[var(--dim)]">
-                {strengthSummary}
-              </span>
-            </summary>
+              詳細設定を開く
+            </button>
+          </div>
+          <p className="num mt-1 text-xs text-[var(--dim)]">
+            現在の設定：{strengthSummary}
+          </p>
+        </div>
+        {drawerOpen && (
+          <div
+            role="complementary"
+            aria-label="詳細設定（探索の強さ・最小手数保証）"
+            className="drawer-panel fixed bottom-0 right-0 top-0 z-40 w-[min(360px,92vw)] overflow-y-auto rounded-l-[var(--radius-lg)] bg-[var(--surface)] p-4 shadow-2xl"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold">
+                詳細設定（探索の強さ・最小手数保証）
+              </h3>
+              <button
+                type="button"
+                className={smallBtnCls}
+                onClick={() => setDrawerOpen(false)}
+              >
+                閉じる
+              </button>
+            </div>
+            <div data-guide="strength">
             <p className="mt-1 text-xs text-[var(--dim)]">
               深掘りモードと積極評価は既定でオン、並列実行数引き上げ・失敗時の食事・薬品提案・最小手数保証は既定でオフです。遅い場合は、まず時間のかかる深掘りモードを切り、それでも遅ければ積極評価も切ってください。設定は保存されます。{guideActive && "（ガイド中はお試しのため最軽量設定です。ガイドを終えると元の設定に戻ります）"}
             </p>
@@ -2336,10 +2534,13 @@ export function AutoBuild({
               </span>
             </div>
           </div>
-          </details>
-        </div>
+            </div>
+          </div>
+        )}
 
       </section>
+        </div>
+        <div className="min-w-0 lg:sticky lg:top-3 lg:max-h-[calc(100vh-1.5rem)] lg:overflow-y-auto lg:border-l lg:border-[var(--border)] lg:pl-6 lg:[&>*:first-child]:mt-0">
 
       <section
         aria-label="構築実行"
@@ -2440,7 +2641,7 @@ export function AutoBuild({
             </p>
             {progressInfo && progressInfo.workers > 1 && (
               <ul
-                className="mt-2 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3"
+                className="mt-2 grid gap-1.5 sm:grid-cols-2"
                 aria-label="並列探索の状況"
               >
                 {Array.from(
@@ -2544,12 +2745,56 @@ export function AutoBuild({
                 </p>
               </>
             )}
-            {individualResults.entries.map((entry, i) =>
-              entry.verifyFailed ? (
-                <div
-                  key={i}
-                  className="mt-3 rounded-md bg-[var(--warn-bg)] px-3 py-2"
-                >
+            {/* With several results, the side pane shows a list
+                (name / steps / status) plus the selected entry's
+                detail (DESIGN.md §9.3); a single result shows its
+                detail directly. */}
+            {individualResults.entries.length > 1 && (
+              <ul className="mt-3 space-y-1.5" aria-label="自動構築の結果一覧">
+                {individualResults.entries.map((entry, i) => {
+                  const sel =
+                    i ===
+                    Math.min(
+                      selectedEntryIndex,
+                      individualResults.entries.length - 1,
+                    );
+                  return (
+                    <li key={i}>
+                      <button
+                        type="button"
+                        aria-pressed={sel}
+                        onClick={() => selectEntry(i)}
+                        className={`flex w-full items-center gap-2 border px-2.5 py-2 text-left text-sm ${
+                          sel
+                            ? "border-[var(--accent)] bg-[var(--surface-alt)]"
+                            : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)]"
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1 truncate font-bold">
+                          {entry.snapshot.name || entry.snapshot.recipeLevel}
+                        </span>
+                        <span className="num flex-none text-xs text-[var(--dim)]">
+                          {entry.verifyFailed
+                            ? "表示できません"
+                            : entry.result.found
+                              ? `${entry.result.steps.length}手${entry.provisional ? "（暫定）" : ""}`
+                              : "見つかりませんでした"}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {(() => {
+              const i = Math.min(
+                selectedEntryIndex,
+                individualResults.entries.length - 1,
+              );
+              const entry = individualResults.entries[i];
+              if (!entry) return null;
+              return entry.verifyFailed ? (
+                <div className="mt-3 rounded-md bg-[var(--warn-bg)] px-3 py-2">
                   <p className="text-sm font-bold text-[var(--warn)]">
                     {(individualResults.total > 1 || entry.snapshot.name) &&
                       `${entry.snapshot.name}：`}
@@ -2557,10 +2802,8 @@ export function AutoBuild({
                   </p>
                 </div>
               ) : (
-                <div key={i}>
-                  <SingleResult
-                    provisional={entry.provisional}
-                  key={i}
+                <SingleResult
+                  provisional={entry.provisional}
                   title={
                     individualResults.total > 1 || entry.snapshot.name
                       ? `${entry.snapshot.name}（${entry.snapshot.recipeLevel}）`
@@ -2621,10 +2864,9 @@ singleResultLabel(entry.snapshot),
                       },
                     })
                   }
-                  />
-                </div>
-              ),
-            )}
+                />
+              );
+            })()}
           </div>
         )}
 
@@ -2691,25 +2933,72 @@ singleResultLabel(entry.snapshot),
                 ))}
               </details>
             )}
-            {sharedResult.groups.map((group, gi) => (
-              <GroupResult
-                key={gi}
-                group={group}
-                groupNumber={gi + 1}
-                groupCount={sharedResult.groups.length}
-                recipes={sharedRecipes}
-                individualSteps={sharedResult.individualSteps}
-                setName={setName.trim()}
-                cpLimit={stats.cp}
-                stats={stats}
-                baseStats={baseStats}
-                foodProposalOn={effectiveFoodProposalOn}
-                skills={skills}
-                cosmic={cosmic}
-                onShowInCopyArea={(payload) => showInCopyArea(payload)}
-                onLoadToManual={onLoadToManual}
-              />
-            ))}
+            {/* Several groups: list + selected detail, as with the
+                individual results (DESIGN.md §9.3). */}
+            {sharedResult.groups.length > 1 && (
+              <ul className="mt-3 space-y-1.5" aria-label="共用マクロの結果一覧">
+                {sharedResult.groups.map((group, gi) => {
+                  const sel =
+                    gi ===
+                    Math.min(
+                      selectedGroupIndex,
+                      sharedResult.groups.length - 1,
+                    );
+                  const names = group.recipeIndices.map(
+                    (ri) => sharedRecipes[ri]?.name ?? `レシピ${ri + 1}`,
+                  );
+                  return (
+                    <li key={gi}>
+                      <button
+                        type="button"
+                        aria-pressed={sel}
+                        onClick={() => selectGroup(gi)}
+                        className={`flex w-full items-center gap-2 border px-2.5 py-2 text-left text-sm ${
+                          sel
+                            ? "border-[var(--accent)] bg-[var(--surface-alt)]"
+                            : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)]"
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1 truncate font-bold">
+                          マクロ{gi + 1}：{names.join("＋")}
+                        </span>
+                        <span className="num flex-none text-xs text-[var(--dim)]">
+                          {group.found
+                            ? `${group.steps.length}手`
+                            : "見つかりませんでした"}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {(() => {
+              const gi = Math.min(
+                selectedGroupIndex,
+                sharedResult.groups.length - 1,
+              );
+              const group = sharedResult.groups[gi];
+              if (!group) return null;
+              return (
+                <GroupResult
+                  group={group}
+                  groupNumber={gi + 1}
+                  groupCount={sharedResult.groups.length}
+                  recipes={sharedRecipes}
+                  individualSteps={sharedResult.individualSteps}
+                  setName={setName.trim()}
+                  cpLimit={stats.cp}
+                  stats={stats}
+                  baseStats={baseStats}
+                  foodProposalOn={effectiveFoodProposalOn}
+                  skills={skills}
+                  cosmic={cosmic}
+                  onShowInCopyArea={(payload) => showInCopyArea(payload)}
+                  onLoadToManual={onLoadToManual}
+                />
+              );
+            })()}
           </div>
         )}
       </section>
@@ -2762,6 +3051,8 @@ singleResultLabel(entry.snapshot),
           splitSeOn={splitSeOn}
         />
       )}
+        </div>
+      </div>
 
       {guideStep !== null && (
         <GuideOverlay

@@ -124,20 +124,36 @@ export function MacroTextSection({
           {title}
           {chunks.length > 1 && `（${chunks.length}個に分割／1マクロ15行まで）`}
         </h2>
-        <span className="flex items-center gap-2">
-          <input
-            id={`${idPrefix}-macro-split-se`}
-            type="checkbox"
-            checked={splitSeOn}
-            onChange={(e) => onSplitSeChange(e.target.checked)}
-          />
-          <label
-            htmlFor={`${idPrefix}-macro-split-se`}
-            className="text-sm font-bold"
+        {/* One switch for the whole macro text (DESIGN.md §11 #6):
+            the setting's unit is the copy-paste area as a whole, not
+            each 15-line frame. A switch is a legitimate --radius-full
+            use (the shape itself carries the meaning). */}
+        <button
+          type="button"
+          role="switch"
+          id={`${idPrefix}-macro-split-se`}
+          aria-checked={splitSeOn}
+          onClick={() => onSplitSeChange(!splitSeOn)}
+          className="flex items-center gap-2"
+        >
+          <span
+            aria-hidden="true"
+            className={`relative h-6 w-11 flex-none rounded-full transition-colors ${
+              splitSeOn
+                ? "bg-[var(--accent)]"
+                : "border border-[var(--border-strong)] bg-[var(--surface-alt)]"
+            }`}
           >
-            マクロ分割SE（効果音）
-          </label>
-        </span>
+            <span
+              className={`absolute top-1/2 h-5 w-5 -translate-y-1/2 rounded-full transition-all ${
+                splitSeOn
+                  ? "left-[22px] bg-[var(--on-accent)]"
+                  : "left-[2px] bg-[var(--dim)]"
+              }`}
+            />
+          </span>
+          <span className="text-sm font-bold">マクロ分割SE（効果音）</span>
+        </button>
       </div>
       {sourceLabel && chunks.length > 0 && (
         <p className="mb-1 text-sm text-[var(--dim)]">{sourceLabel}</p>
@@ -177,8 +193,9 @@ export function MacroTextSection({
               textareaRefs.current[ci] = el;
             }}
             aria-label={`マクロ${ci + 1}のテキスト`}
-            className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+            className="w-full overflow-x-auto whitespace-pre rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
             rows={chunkLines.length}
+            wrap="off"
             readOnly
             value={chunkLines.join("\n")}
             onFocus={(e) => e.currentTarget.select()}
