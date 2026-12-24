@@ -478,8 +478,10 @@ export function AutoBuild({
   const [selectedEntryIndex, setSelectedEntryIndex] = useState(0);
   const [selectedGroupIndex, setSelectedGroupIndex] = useState(0);
   const [error, setError] = useState("");
-  // Copy-paste area at the bottom of the tab: the last found sequence
-  // (or the one picked with 「コピペ欄に反映」).
+  // Copy-paste area in the side pane: the sequence of the currently
+  // selected result (row / result-list selection drives it; a run
+  // selects its first found result), or the one picked with
+  // 「コピペ欄に反映」.
   const [copyArea, setCopyArea] = useState<
     (CopyAreaPayload & { shareBase: AutoBuildProps["shareBase"] }) | null
   >(null);
@@ -1093,10 +1095,17 @@ export function AutoBuild({
       return;
     }
     setError("");
-    setIndividualResults(null);
-    setSharedResult(null);
-    setSelectedEntryIndex(0);
-    setSelectedGroupIndex(0);
+    if (singleTarget) {
+      // A per-row build merges into the individual results already
+      // on screen (other recipes keep theirs; see the seeding in the
+      // individual branch below). A full run starts fresh.
+      setSharedResult(null);
+    } else {
+      setIndividualResults(null);
+      setSharedResult(null);
+      setSelectedEntryIndex(0);
+      setSelectedGroupIndex(0);
+    }
     setProgressInfo(null);
     setSearching(true);
     setSearchingRowKey(targetRowKey ?? null);
@@ -1135,6 +1144,40 @@ export function AutoBuild({
           number,
           NonNullable<typeof individualResults>["entries"][number]
         >();
+        const orderedEntries = () =>
+          [...entriesByIndex.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([, e]) => e);
+        // Per-row builds （このレシピだけ自動構築） merge into the
+        // individual results already on screen instead of replacing
+        // them: seed the map with the previous entries that still
+        // match a current row, so other recipes keep their results
+        // (and the result list survives). The target row's own stale
+        // entry is dropped; the fresh one replaces it as the search
+        // publishes. Entries whose row was edited no longer match
+        // and fall away here, as they do in the row status chips.
+        const prevElapsedSec = singleTarget
+          ? (individualResults?.elapsedSec ?? 0)
+          : 0;
+        if (singleTarget && individualResults) {
+          const targetIndex = rows.indexOf(targetRows[0]!);
+          for (const prev of individualResults.entries) {
+            const ri = rows.findIndex((r, i) =>
+              entryMatchesRow(prev.snapshot, r, i),
+            );
+            if (ri >= 0 && ri !== targetIndex) entriesByIndex.set(ri, prev);
+          }
+          const seeded = orderedEntries();
+          setIndividualResults(
+            seeded.length > 0
+              ? {
+                  total: seeded.length,
+                  elapsedSec: prevElapsedSec,
+                  entries: seeded,
+                }
+              : null,
+          );
+        }
         let completedRows = 0;
         const rowProgress = new Map<number, SearchRunProgress>();
         const emitRowProgress = () => {
@@ -1204,19 +1247,16 @@ export function AutoBuild({
             );
           };
           const publishEntries = () => {
+            const ordered = orderedEntries();
             setIndividualResults({
-              total: targetRows.length,
-              elapsedSec: (performance.now() - runStartedAt) / 1000,
+              // A full run reports against every target row; a
+              // per-row build merges with the results already shown,
+              // so its total is the number of recipes holding one.
+              total: singleTarget ? ordered.length : targetRows.length,
+              elapsedSec:
+                prevElapsedSec + (performance.now() - runStartedAt) / 1000,
               parallelWorkers: workers,
-              entries: targetRows
-                .map((r) => entriesByIndex.get(rows.indexOf(r)))
-                .filter(
-                  (
-                    e,
-                  ): e is NonNullable<
-                    typeof individualResults
-                  >["entries"][number] => e !== undefined,
-                ),
+              entries: ordered,
             });
           };
           const result = await searchMacro(
@@ -1296,6 +1336,11 @@ export function AutoBuild({
         }
         const firstFound = entries.find((e) => e.result.found && !e.verifyFailed);
         if (firstFound) {
+          // Keep the side pane's selected detail on the same result
+          // the copy area shows (in a merged per-row state the first
+          // found entry is not necessarily at index 0).
+          const fi = orderedEntries().indexOf(firstFound);
+          if (fi >= 0) setSelectedEntryIndex(fi);
           const label = singleResultLabel(firstFound.snapshot);
           showInCopyArea(
             {
@@ -1367,6 +1412,9 @@ export function AutoBuild({
         setSharedResult(outcome);
         const firstFound = outcome.groups.find((g) => g.found);
         if (firstFound) {
+          // Keep the selected group detail on the same group the
+          // copy area shows.
+          setSelectedGroupIndex(outcome.groups.indexOf(firstFound));
           const label = groupLabel(firstFound, recipes, setName.trim());
           const firstRecipe = recipes[firstFound.recipeIndices[0] ?? -1];
           showInCopyArea(
@@ -1617,6 +1665,77 @@ export function AutoBuild({
     snapshot.initialQuality ===
       Math.max(0, Math.trunc(row.initialQuality ?? 0));
 
+  // The copy area follows the same selection: the side pane shows
+  // the selected result's detail *and* its macro text (the
+  // 「表示中」 label), so switching rows or list items switches the
+  // macro too. Results without a usable sequence (not found /
+  // verify failed) leave the copy area as it is.
+  const showEntryInCopyArea = (
+    entry: NonNullable<typeof individualResults>["entries"][number],
+  ) => {
+    if (!entry.result.found || entry.verifyFailed) return;
+    const label = singleResultLabel(entry.snapshot);
+    showInCopyArea(
+      {
+        label,
+        name: entry.snapshot.name || label,
+        recipes: [
+          {
+            name: entry.snapshot.name || label,
+            recipeLevel: entry.snapshot.recipeLevel,
+            durabilityMax: entry.snapshot.durabilityMax,
+            requiredProgress: entry.snapshot.requiredProgress,
+            requiredQuality: entry.snapshot.requiredQuality,
+            initialQuality: entry.snapshot.initialQuality || null,
+          },
+        ],
+        steps: entry.result.steps,
+        cosmicSteadyHandAllowed: cosmic,
+        recipe: {
+          recipeLevel: entry.snapshot.recipeLevel,
+          durabilityMax: entry.snapshot.durabilityMax,
+          requiredProgress: entry.snapshot.requiredProgress,
+          requiredQuality: entry.snapshot.requiredQuality,
+          initialQuality: entry.snapshot.initialQuality || null,
+        },
+      },
+      false,
+    );
+  };
+
+  const showGroupInCopyArea = (group: SharedGroupResult) => {
+    if (!group.found) return;
+    const label = groupLabel(group, sharedRecipes, setName.trim());
+    const firstRecipe = sharedRecipes[group.recipeIndices[0] ?? -1];
+    showInCopyArea(
+      {
+        label,
+        name: label,
+        recipes: group.recipeIndices.map((recipeIndex) => {
+          const r = sharedRecipes[recipeIndex];
+          return {
+            name: r?.name ?? `レシピ${recipeIndex + 1}`,
+            recipeLevel: r?.difficulty.label ?? "",
+            durabilityMax: r?.durabilityMax ?? null,
+            requiredProgress: r?.requiredProgress ?? null,
+            requiredQuality: r?.requiredQuality ?? null,
+            initialQuality: r?.initialQuality || null,
+          };
+        }),
+        steps: group.steps,
+        cosmicSteadyHandAllowed: cosmic,
+        recipe: {
+          recipeLevel: firstRecipe?.difficulty.label ?? "",
+          durabilityMax: firstRecipe?.durabilityMax ?? null,
+          requiredProgress: firstRecipe?.requiredProgress ?? null,
+          requiredQuality: firstRecipe?.requiredQuality ?? null,
+          initialQuality: firstRecipe?.initialQuality || null,
+        },
+      },
+      false,
+    );
+  };
+
   const selectRow = (row: RowDraft) => {
     setSelectedRowKey(row.key);
     const rowIndex = rows.indexOf(row);
@@ -1624,13 +1743,19 @@ export function AutoBuild({
       const idx = individualResults.entries.findIndex((e) =>
         entryMatchesRow(e.snapshot, row, rowIndex),
       );
-      if (idx >= 0) setSelectedEntryIndex(idx);
+      if (idx >= 0) {
+        setSelectedEntryIndex(idx);
+        showEntryInCopyArea(individualResults.entries[idx]!);
+      }
     }
     if (sharedResult) {
       const gi = sharedResult.groups.findIndex((g) =>
         g.recipeIndices.includes(rowIndex),
       );
-      if (gi >= 0) setSelectedGroupIndex(gi);
+      if (gi >= 0) {
+        setSelectedGroupIndex(gi);
+        showGroupInCopyArea(sharedResult.groups[gi]!);
+      }
     }
   };
 
@@ -1638,13 +1763,16 @@ export function AutoBuild({
     setSelectedEntryIndex(index);
     const entry = individualResults?.entries[index];
     if (!entry) return;
+    showEntryInCopyArea(entry);
     const ri = rows.findIndex((r, i) => entryMatchesRow(entry.snapshot, r, i));
     if (ri >= 0) setSelectedRowKey(rows[ri]?.key ?? null);
   };
 
   const selectGroup = (index: number) => {
     setSelectedGroupIndex(index);
-    const first = sharedResult?.groups[index]?.recipeIndices[0];
+    const group = sharedResult?.groups[index];
+    if (group) showGroupInCopyArea(group);
+    const first = group?.recipeIndices[0];
     if (first !== undefined && rows[first]) {
       setSelectedRowKey(rows[first].key);
     }
