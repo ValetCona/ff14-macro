@@ -227,7 +227,7 @@ export function GuideOverlay({
           role="dialog"
         aria-modal="false"
         aria-label={`ガイド：${step.title}`}
-        className="fixed z-[61] max-h-[70vh] overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 text-[var(--text)] shadow-xl"
+        className="fixed z-[61] max-h-[70vh] overflow-y-auto rounded-[var(--radius-lg)] bg-[var(--surface)] p-3 text-[var(--text)] shadow-xl"
         style={cardStyle}
       >
         <p className="num text-xs text-[var(--dim)]">
@@ -247,7 +247,7 @@ export function GuideOverlay({
         <div className="mt-3 flex items-center gap-2">
           <button
             type="button"
-            className="rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)]"
+            className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--bg)]"
             onClick={onClose}
           >
             ガイドをやめる
@@ -256,7 +256,7 @@ export function GuideOverlay({
           {stepIndex > 0 && (
             <button
               type="button"
-              className="rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)]"
+              className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--bg)]"
               onClick={() => onStepChange(stepIndex - 1)}
             >
               戻る
@@ -267,7 +267,7 @@ export function GuideOverlay({
             type="button"
             disabled={step.nextDisabled}
             aria-describedby={step.nextHint ? "guide-next-hint" : undefined}
-            className="rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] disabled:opacity-40"
+            className="rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] active:bg-[var(--accent-active)] disabled:opacity-40"
             onClick={() => (isLast ? onClose() : onStepChange(stepIndex + 1))}
           >
             {isLast ? "ガイドを終える" : "次へ"}

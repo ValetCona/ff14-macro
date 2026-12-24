@@ -67,13 +67,13 @@ type RecipeSet = State["recipeSets"][number];
 const MAX_RECIPE_SET_ITEMS = 30;
 
 const inputCls =
-  "w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)] num";
+  "w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)] num";
 const btnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] disabled:opacity-50";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-50";
 const smallBtnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] disabled:opacity-40";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-40";
 const accentBtnCls =
-  "rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] disabled:opacity-50";
+  "rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] active:bg-[var(--accent-active)] disabled:opacity-50";
 
 /** Numeric count input that can be emptied while editing (e.g. 8 -> ""
  *  -> 4). Empty/invalid text stays a local draft; a valid number is
@@ -1592,7 +1592,7 @@ export function AutoBuild({
           </label>
           <select
             id="recipe-set-select"
-            className="min-w-0 basis-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs sm:flex-1 sm:basis-auto"
+            className="min-w-0 basis-full rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs sm:flex-1 sm:basis-auto"
             disabled={setMutationPending}
             value={
               selectedSetId === null || deletedSetIds.has(selectedSetId)
@@ -1738,7 +1738,7 @@ export function AutoBuild({
             </label>
             <select
               id="auto-sort-criterion"
-              className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--text)]"
+              className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--text)]"
               value={sortCriterion}
               onChange={(e) =>
                 setSortCriterion(
@@ -2016,7 +2016,7 @@ export function AutoBuild({
           <div
             role="group"
             aria-labelledby="auto-mode-label"
-            className="flex overflow-hidden rounded-md border border-[var(--border)]"
+            className="flex overflow-hidden rounded-md border border-[var(--border-strong)]"
           >
             {(
               [
@@ -2031,8 +2031,8 @@ export function AutoBuild({
                 disabled={searching}
                 className={`px-4 py-1.5 text-sm disabled:opacity-50 ${
                   mode === value
-                    ? "bg-[var(--accent)] font-bold text-[var(--on-accent)]"
-                    : "bg-[var(--surface-alt)] text-[var(--text)]"
+                    ? "bg-[var(--accent)] font-bold text-[var(--on-accent)] hover:bg-[var(--accent-hover)]"
+                    : "bg-[var(--surface-alt)] text-[var(--text)] hover:bg-[var(--bg)]"
                 }`}
                 onClick={() => {
                   if (mode === value) return;
@@ -2104,7 +2104,7 @@ export function AutoBuild({
                     id="auto-tail-overrun-count"
                     min={1}
                     max={3}
-                    className="num w-16 shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)]"
+                    className="num w-16 shrink-0 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)]"
                     value={tailOverrunCount}
                     disabled={searching || !tailOverrunOn}
                     onCommit={onTailOverrunCountChange}
@@ -2141,7 +2141,7 @@ export function AutoBuild({
                     id="auto-max-step-diff"
                     min={0}
                     max={60}
-                    className="num w-16 shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)]"
+                    className="num w-16 shrink-0 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)]"
                     value={maxStepDiffCount}
                     disabled={searching || !maxStepDiffOn}
                     onCommit={onMaxStepDiffCountChange}
@@ -3160,7 +3160,7 @@ function CopyAreaReverse({
             <textarea
               aria-label={label}
               onFocus={(e) => e.currentTarget.select()}
-              className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
               rows={lines.join("\n").split("\n").length}
               readOnly
               value={lines.join("\n")}

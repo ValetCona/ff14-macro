@@ -15,6 +15,10 @@
   --text-2xl--line-height: 32px;
   --text-3xl: 30px;
   --text-3xl--line-height: 36px;
+  /* DESIGN.md §4: cards/panels (rounded-lg in markup) take the md
+     step, 10px. The sm step (6px) is Tailwind's rounded-md default,
+     already what inputs and buttons use. */
+  --radius-lg: 10px;
 }
 
 :root {
@@ -24,8 +28,12 @@
   --surface-alt: #f4f5f8;
   --text: #1c1e26;
   --dim: #5d6272;
-  --border: #d4d7e0;
-  --accent: #9a7b14;
+  --border-strong: #7d8299;
+  --border-subtle: #d4d7e0;
+  --border: var(--border-subtle);
+  --accent: #1b62b7;
+  --accent-hover: #175398;
+  --accent-active: #124578;
   --on-accent: #ffffff;
   --good: #3f7d33;
   --bad: #c93a17;
@@ -34,7 +42,11 @@
   --warn-bg: #fdf3d7;
   --buff: #1f7a72;
   --buff-bg: #e2f2f0;
-  --radius: 10px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-full: 9999px;
+  --radius: var(--radius-md);
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface-alt);
   --space-muted: var(--dim);
@@ -49,9 +61,13 @@
     --surface-alt: #232633;
     --text: #e8e6df;
     --dim: #9aa0b4;
-    --border: #333748;
-    --accent: #c9a227;
-    --on-accent: #1a1607;
+    --border-strong: #6e7692;
+    --border-subtle: #333748;
+    --border: var(--border-subtle);
+    --accent: #4493f8;
+    --accent-hover: #5ea9ff;
+    --accent-active: #79b8ff;
+    --on-accent: #101623;
     --good: #7fb069;
     --bad: #ff7a52;
     --bad-bg: #3a1f18;
@@ -73,6 +89,14 @@
     width: 1rem;
     height: 1rem;
     flex: none;
+    accent-color: var(--accent);
+  }
+  /* Keyboard focus is always visible: a 2px accent ring on every
+     interactive element (DESIGN.md §3). :focus-visible keeps mouse
+     interaction ring-free, and no component removes the outline. */
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
   /* Everything clickable gets the pointer cursor (Tailwind v4's
      preflight leaves buttons with the default cursor); disabled

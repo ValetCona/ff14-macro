@@ -11,10 +11,10 @@ import { copyText } from "./clipboard";
 import { Note } from "./Note";
 
 const inputCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]";
 
 const smallBtnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] disabled:opacity-40";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-40";
 
 // Wait values come from the skill master and may be fractional (e.g. 2.5);
 // trim floating-point noise for <wait.X> and time displays.
@@ -177,7 +177,7 @@ export function MacroTextSection({
               textareaRefs.current[ci] = el;
             }}
             aria-label={`マクロ${ci + 1}のテキスト`}
-            className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+            className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
             rows={chunkLines.length}
             readOnly
             value={chunkLines.join("\n")}

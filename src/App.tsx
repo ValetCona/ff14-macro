@@ -369,11 +369,11 @@ function snapshotFromDraft(
 }
 
 const inputCls =
-  "w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)] num";
+  "w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)] num";
 const btnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] disabled:opacity-50";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-50";
 const smallBtnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] disabled:opacity-40";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-40";
 
 /** Lodestone diary template: the same reverse-calculated requirements
  *  in diary markup, ready to paste into a Lodestone blog post, in the
@@ -1536,7 +1536,7 @@ export function App() {
                 </label>
                 <select
                   id="macro-select"
-                  className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs"
+                  className="min-w-0 flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs"
                   disabled={macroMutationPending}
                   value={loadedMacro ? loadedMacro.id : ""}
                   onChange={(e) => selectMacro(Number(e.target.value))}
@@ -1986,7 +1986,7 @@ export function App() {
                             key={s.id}
                             type="button"
                             aria-label={`${s.name}を末尾に追加`}
-                            className="rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm"
+                            className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm hover:bg-[var(--bg)]"
                             onClick={() => update({ steps: [...draft.steps, s.name] })}
                           >
                             {s.name}
@@ -2017,7 +2017,7 @@ export function App() {
                         </label>
                         <select
                           id={`step-${i}`}
-                          className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-56"
+                          className="min-w-0 flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-56"
                           value={stepName}
                           onChange={(e) => {
                             const steps = [...draft.steps];
@@ -2390,7 +2390,7 @@ export function App() {
                           ref={lodestoneTextareaRef}
                           aria-label="Lodestone日記用テキスト"
                           onFocus={(e) => e.currentTarget.select()}
-                          className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+                          className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
                           rows={lodestoneLines.join("\n").split("\n").length}
                           readOnly
                           value={lodestoneLines.join("\n")}
@@ -2427,7 +2427,7 @@ export function App() {
                 guideButton={(
 <button
                   type="button"
-                  className="rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] shadow-sm disabled:opacity-40"
+                  className="rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] shadow-sm hover:bg-[var(--accent-hover)] active:bg-[var(--accent-active)] disabled:opacity-40"
                   disabled={guideDisabled}
                   onClick={() => {
                     // Seed the trial stats before the guide starts so
