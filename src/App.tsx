@@ -371,9 +371,9 @@ function snapshotFromDraft(
 const inputCls =
   "w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)] num";
 const btnCls =
-  "rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-50";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-50";
 const smallBtnCls =
-  "rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-40";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-40";
 
 /** Lodestone diary template: the same reverse-calculated requirements
  *  in diary markup, ready to paste into a Lodestone blog post, in the
@@ -1493,7 +1493,13 @@ export function App() {
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <main className="mx-auto max-w-5xl px-3 pb-16 sm:px-4 lg:max-w-[1240px]">
-        <header className="flex items-end justify-between gap-2 pb-1 pt-4">
+        {/* App frame (step 2.5, following the design sample): the
+            whole tool — header, tab row, panes — sits inside one
+            bordered surface. `relative` makes this frame the anchor
+            for the detailed-settings drawer, which now opens at
+            the frame's right edge instead of the browser window's. */}
+        <div className="relative mt-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] sm:mt-4">
+        <header className="flex items-end justify-between gap-2 px-4 pb-1 pt-4 sm:px-6">
           <h1 className="text-xl font-bold tracking-wide sm:text-2xl">
             FF14マクロ構築ツール
           </h1>
@@ -1511,7 +1517,10 @@ export function App() {
             計算ロジック解説
           </button>
         </header>
-        <nav aria-label="画面切り替え" className="flex flex-wrap gap-1 pt-2">
+        <nav
+          aria-label="画面切り替え"
+          className="mt-1 flex gap-1 border-b border-[var(--border-subtle)] px-2 sm:px-4"
+        >
           {(
             [
               ["manual", "手動構築"],
@@ -1526,20 +1535,26 @@ export function App() {
                 if (key === "auto") setVisitedAuto(true);
                 setTab(key);
               }}
-              className={`rounded-t-lg px-2 py-2 text-xs font-bold sm:px-3 sm:text-sm ${
+              className={`relative px-3 py-3 text-sm font-semibold sm:text-[15px] ${
                 tab === key
-                  ? "bg-[var(--surface)] text-[var(--accent)]"
-                  : "text-[var(--dim)]"
+                  ? "text-[var(--text)]"
+                  : "text-[var(--dim)] hover:text-[var(--text)]"
               }`}
             >
               {label}
+              {tab === key && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-3 bottom-[-1px] h-[3px] bg-[var(--accent)]"
+                />
+              )}
             </button>
           ))}
         </nav>
 
-        <div className="rounded-b-lg rounded-tr-lg bg-[var(--surface)] p-3 shadow-sm sm:p-4">
+        <div>
           {tab === "logic" && (
-            <div className="mx-auto max-w-4xl">
+            <div className="mx-auto max-w-4xl p-4 sm:p-6">
               <LogicDoc />
             </div>
           )}
@@ -1553,7 +1568,7 @@ export function App() {
                   plain blocks, so the current reading order is kept
                   exactly. */}
               <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(320px,360px)] lg:items-start lg:gap-0">
-                <div className="min-w-0 lg:pr-6">
+                <div className="min-w-0 p-4 sm:p-6">
               <div className="flex flex-wrap items-center gap-2">
                 <label className="sr-only" htmlFor="macro-select">
                   保存済みマクロ
@@ -1784,7 +1799,7 @@ export function App() {
                 </span>
               </div>
 
-              <div className="mt-4 space-y-3">
+              <div className="mt-6 space-y-8">
                 <StatsSection
                   idPrefix="manual"
                   commonNote="（自動構築と共通）"
@@ -1807,9 +1822,9 @@ export function App() {
 
                 <section
                   aria-label="レシピ"
-                  className="rounded-lg border border-[var(--border)] p-3"
+                  className="border-t border-[var(--border-subtle)] pt-6"
                 >
-                  <h2 className="mb-2 text-sm font-bold">レシピ</h2>
+                  <h2 className="mb-2 text-base font-bold">レシピ</h2>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 min-[1400px]:grid-cols-5">
                     <div>
                       <label htmlFor="recipe-level" className="mb-1 block text-xs text-[var(--dim)]">
@@ -1877,7 +1892,7 @@ export function App() {
                         製作難易度「{draft.recipeLevel}」は現在の製作難易度一覧にありません（共有リンク等で受け取った値）。アクション効率は表示されず、工数・品質は0として計算します。
                       </p>
                     )}
-                  <div className="mt-4 border-t border-[var(--border)] pt-3">
+                  <div className="mt-4 border-t border-[var(--border-subtle)] pt-3">
                     <h3 className="text-sm font-bold">使用できるスキル</h3>
                     <div className="mt-2">
                   <div className="flex items-start gap-2">
@@ -1908,7 +1923,7 @@ export function App() {
 
                 <section
                   aria-label="実効ステータスとアクション効率"
-                  className="rounded-lg bg-[var(--surface-alt)] p-3"
+                  className="rounded-[var(--radius-md)] bg-[var(--surface-alt)] p-4"
                 >
                   <h2 className="mb-2 text-sm font-bold">実効ステータスとアクション効率</h2>
                   <div className="grid gap-2 text-sm sm:grid-cols-2">
@@ -1998,7 +2013,7 @@ export function App() {
               </div>
 
               {showPalette && (
-                <div className="mt-2 rounded-lg border border-[var(--border)] p-3">
+                <div className="mt-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] p-3">
                   {[...skillGroups.entries()].map(([category, skills]) => (
                     <div key={category} className="mb-2 last:mb-0">
                       <div className="mb-1 text-xs font-bold text-[var(--dim)]">
@@ -2010,7 +2025,7 @@ export function App() {
                             key={s.id}
                             type="button"
                             aria-label={`${s.name}を末尾に追加`}
-                            className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm hover:bg-[var(--bg)]"
+                            className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm hover:bg-[var(--surface-alt)]"
                             onClick={() => update({ steps: [...draft.steps, s.name] })}
                           >
                             {s.name}
@@ -2028,7 +2043,7 @@ export function App() {
                   return (
                     <li
                       key={i}
-                      className={`border-b border-[var(--border)] py-2 ${
+                      className={`border-b border-[var(--border-subtle)] py-2 ${
                         r?.failed ? "bg-[var(--bad-bg)]" : ""
                       } ${r?.afterEnd ? "opacity-45" : ""}`}
                     >
@@ -2243,7 +2258,7 @@ export function App() {
                 </p>
               )}
                 </div>
-                <div className="min-w-0 lg:sticky lg:top-3 lg:max-h-[calc(100vh-1.5rem)] lg:overflow-y-auto lg:border-l lg:border-[var(--border)] lg:pl-6 lg:[&>*:first-child]:mt-0">
+                <div className="min-w-0 border-t border-[var(--border-subtle)] bg-[var(--surface-alt)] p-4 sm:p-6 lg:sticky lg:top-0 lg:max-h-[100dvh] lg:overflow-y-auto lg:border-l lg:border-t-0 lg:px-4 lg:py-6 [&>*:first-child]:mt-0">
 
               <MacroTextSection
                 idPrefix="manual"
@@ -2287,12 +2302,10 @@ export function App() {
               <section
                 ref={reverseSectionRef}
                 aria-label="必要能力値（逆算）"
-                className={`mt-4 rounded-lg border border-[var(--border)] p-3${
-                  reverseHighlighted ? " jump-highlight" : ""
-                }`}
+                className={`mt-6${reverseHighlighted ? " jump-highlight" : ""}`}
               >
                 <details ref={reverseDetailsRef}>
-                  <summary className="cursor-pointer text-base font-bold">
+                  <summary className="cursor-pointer text-sm font-bold">
                     必要能力値（逆算）
                   </summary>
                   {reverse ? (
@@ -2416,7 +2429,7 @@ export function App() {
                           ref={lodestoneTextareaRef}
                           aria-label="Lodestone日記用テキスト"
                           onFocus={(e) => e.currentTarget.select()}
-                          className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+                          className="w-full rounded-[var(--radius-sm)] border-[1.5px] border-[var(--border-strong)] bg-[var(--surface)] p-3 font-mono text-[12.5px] leading-[1.7] text-[var(--text)]"
                           rows={lodestoneLines.join("\n").split("\n").length}
                           readOnly
                           value={lodestoneLines.join("\n")}
@@ -2621,6 +2634,7 @@ export function App() {
             </div>
           )}
         </div>
+        </div>
 
         <BackupSection
           data={data}
@@ -2696,12 +2710,8 @@ function StatsSection({
   onProfileChange: (patch: Partial<ProfileDraft>) => void;
 }) {
   return (
-    <section
-      aria-label="ステータス"
-      className="rounded-lg border border-[var(--border)] p-3"
-      onBlur={onStatsBlur}
-    >
-      <h2 className="mb-2 text-sm font-bold">
+    <section aria-label="ステータス" onBlur={onStatsBlur}>
+      <h2 className="mb-2 text-base font-bold">
         ステータス
         <span className="ml-1 text-xs font-normal text-[var(--dim)]">
           {commonNote}
@@ -2796,7 +2806,7 @@ function StatsSection({
             素ステータスと食事・薬品の設定はこのブラウザに保存され、新規マクロにも引き継がれます。
             食事・薬品の有無はマクロごとに保存されます。
           </Note>
-          <details className="mt-2 rounded-md border border-[var(--border)]">
+          <details className="mt-3 rounded-[var(--radius-md)] bg-[var(--surface-alt)]">
             <summary className="cursor-pointer px-3 py-2 text-sm font-bold">
               食事・薬品のアイテム選択・効果量編集
             </summary>
@@ -3203,7 +3213,7 @@ function ManualStatusBar({
     <section
       id="manual-status-bar"
       aria-label="現在の状態（合計・判定・最終手の後のバフ状態）"
-      className="sticky top-2 z-30 mt-3 rounded-lg border border-[var(--accent)] bg-[var(--surface)] p-2 shadow-md sm:mt-4 sm:p-2.5"
+      className="sticky top-2 z-30 mt-3 rounded-[var(--radius-md)] bg-[var(--surface)] p-2 shadow-md sm:mt-4 sm:p-2.5"
     >
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
         <span className="text-[13px] font-bold leading-tight sm:text-sm sm:leading-5">
@@ -3350,7 +3360,7 @@ function ManualStatusBar({
           ))}
         </div>
       )}
-      <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[var(--border)] pt-1.5 sm:mt-2 sm:gap-1.5 sm:pt-2">
+      <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)] pt-1.5 sm:mt-2 sm:gap-1.5 sm:pt-2">
         <span className="text-[11px] font-bold leading-tight text-[var(--dim)] sm:text-xs sm:leading-4">
           最終手の後
         </span>
@@ -3420,7 +3430,7 @@ function StatusMetric({
       </div>
       <div
         aria-hidden="true"
-        className="mt-px h-1 overflow-hidden rounded-full bg-[var(--surface-alt)] sm:mt-0.5 sm:h-1.5"
+        className="mt-px h-1 overflow-hidden rounded-full bg-[var(--surface-high)] sm:mt-0.5 sm:h-1.5"
       >
         <div
           className="h-full rounded-full"

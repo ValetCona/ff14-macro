@@ -69,9 +69,9 @@ const MAX_RECIPE_SET_ITEMS = 30;
 const inputCls =
   "w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)] num";
 const btnCls =
-  "rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-50";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-50";
 const smallBtnCls =
-  "rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-40";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-40";
 const accentBtnCls =
   "rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] active:bg-[var(--accent-active)] disabled:opacity-50";
 
@@ -1839,7 +1839,7 @@ export function AutoBuild({
           move to a sticky side column. Below lg both wrappers are
           plain blocks, keeping the current reading order. */}
       <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(320px,360px)] lg:items-start lg:gap-0">
-        <div className="min-w-0 lg:pr-6">
+        <div className="min-w-0 p-4 sm:p-6">
       <div className="mb-4">
         {/* Guide button pinned top-right (float); the set controls
             flow beside it when they fit and wrap below when narrow. */}
@@ -2031,16 +2031,18 @@ export function AutoBuild({
           )}
         </div>
       </div>
-      {statsSection}
+      <div className="mt-8 border-t border-[var(--border-subtle)] pt-6">
+        {statsSection}
+      </div>
       <section
         aria-label="レシピ"
-        className="mt-4 rounded-lg border border-[var(--border)] p-3"
+        className="mt-8 border-t border-[var(--border-subtle)] pt-6"
       >
         <h2 className="mb-1 text-base font-bold">レシピ</h2>
         <Note label="自動構築の仕様・注意" className="mb-2">
               条件を満たすスキル手順をビームサーチで探します。最適な手順が必ず見つかる保証はなく、見つからなくても存在しないことの証明にはなりません。条件によっては数十秒〜数分かかることがあります（途中で中止できます）。遅い場合は「探索の強さ」で深掘りモード・積極評価を切ってください。詳しい仕様は「計算ロジック解説」タブにあります。
             </Note>
-        <ol className="mt-3 space-y-2">
+        <ol className="mt-3 space-y-3">
           {rows.map((row, i) => {
             const selected = row.key === effectiveSelectedRowKey;
             const status = rowStatus(row, i);
@@ -2048,10 +2050,10 @@ export function AutoBuild({
             <li
               key={row.key}
               data-guide={i === 0 ? "recipe" : undefined}
-              className={`rounded-md border p-2 ${
+              className={`rounded-[var(--radius-md)] border-[1.5px] p-3 sm:px-4 ${
                 selected
-                  ? "border-[var(--accent)] bg-[var(--surface)]"
-                  : "border-[var(--border)] bg-[var(--surface-alt)]"
+                  ? "border-[var(--accent)] bg-[var(--surface-alt)]"
+                  : "border-[var(--border-subtle)] bg-[var(--surface)]"
               }`}
             >
               {/* Row header: always visible. Clicking selects the row
@@ -2086,7 +2088,7 @@ export function AutoBuild({
                 </button>
               </div>
               {!selected && (
-                <p className="num mt-1 truncate pl-6 text-xs text-[var(--dim)]">
+                <p className="num mt-1 truncate pl-6 text-[13px] text-[var(--dim)]">
                   {row.recipeLevel || "製作難易度 未選択"}
                   {`／耐久 ${row.durabilityMax ?? "—"}／必要工数 ${row.requiredProgress ?? "—"}／最大品質 ${row.requiredQuality ?? "—"}／初期品質 ${row.initialQuality ?? 0}`}
                 </p>
@@ -2225,7 +2227,7 @@ export function AutoBuild({
         <div className="mt-2 flex flex-wrap gap-2">
           <button
             type="button"
-            className={btnCls}
+            className={`${btnCls} border-dashed`}
             disabled={rows.length >= MAX_RECIPE_SET_ITEMS}
             onClick={() => {
               markDirty();
@@ -2260,7 +2262,7 @@ export function AutoBuild({
           {renderSaveButtons()}
         </div>
 
-        <div data-guide="skills" className="mt-4 border-t border-[var(--border)] pt-3">
+        <div data-guide="skills" className="mt-4 border-t border-[var(--border-subtle)] pt-3">
           <h3 className="text-sm font-bold">使用できるスキル</h3>
           <div className="mt-2 flex items-start gap-2">
             <input
@@ -2311,7 +2313,7 @@ export function AutoBuild({
       <section
         id="auto-build-settings"
         aria-label="構築設定"
-        className="mt-4 rounded-lg border border-[var(--border)] p-3"
+        className="mt-8 border-t border-[var(--border-subtle)] pt-6"
       >
         <h2 className="mb-1 text-base font-bold">構築設定</h2>
         <div data-guide="mode" className="mb-3 flex flex-wrap items-center gap-2">
@@ -2518,7 +2520,7 @@ export function AutoBuild({
             defaults in normal use, so they leave the settings flow;
             the trigger keeps an information scent (what is inside,
             and the current values as a summary). */}
-        <div className="mt-4 border-t border-[var(--border)] pt-3">
+        <div className="mt-4 border-t border-[var(--border-subtle)] pt-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-bold">
               詳細設定（探索の強さ・最小手数保証）
@@ -2537,10 +2539,22 @@ export function AutoBuild({
           </p>
         </div>
         {drawerOpen && (
+          // Step 2.5: the drawer opens inside the app frame instead
+          // of at the browser window's edge (the design sample's
+          // grammar). The wrapper spans the frame — it positions
+          // against App's relative frame container, since no
+          // ancestor between here and there is positioned — and is
+          // click-through; the panel sticks to the viewport top
+          // while the page scrolls, so it reads as a panel docked
+          // to the frame's right edge at full viewport height.
+          // Still non-modal (DESIGN.md §9.2): the tool stays
+          // usable, and the guide's per-frame re-measured
+          // spotlight keeps tracking the panel.
+          <div className="pointer-events-none absolute inset-0 z-40">
           <div
             role="complementary"
             aria-label="詳細設定（探索の強さ・最小手数保証）"
-            className="drawer-panel fixed bottom-0 right-0 top-0 z-40 w-[min(360px,92vw)] overflow-y-auto rounded-l-[var(--radius-lg)] bg-[var(--surface)] p-4 shadow-2xl"
+            className="drawer-panel pointer-events-auto sticky top-0 ml-auto h-[100dvh] w-[min(360px,92%)] overflow-y-auto rounded-l-[var(--radius-lg)] bg-[var(--surface)] p-5 shadow-2xl"
           >
             <div className="mb-2 flex items-center justify-between gap-2">
               <h3 className="text-base font-bold">
@@ -2664,22 +2678,20 @@ export function AutoBuild({
           </div>
             </div>
           </div>
+          </div>
         )}
 
       </section>
         </div>
-        <div className="min-w-0 lg:sticky lg:top-3 lg:max-h-[calc(100vh-1.5rem)] lg:overflow-y-auto lg:border-l lg:border-[var(--border)] lg:pl-6 lg:[&>*:first-child]:mt-0">
+        <div className="min-w-0 border-t border-[var(--border-subtle)] bg-[var(--surface-alt)] p-4 sm:p-6 lg:sticky lg:top-0 lg:max-h-[100dvh] lg:overflow-y-auto lg:border-l lg:border-t-0 lg:px-4 lg:py-6 [&>*:first-child]:mt-0">
 
-      <section
-        aria-label="構築実行"
-        className="mt-4 rounded-lg border border-[var(--border)] p-3"
-      >
-        <h2 className="mb-2 text-base font-bold">構築実行</h2>
-        <div data-guide="run" className="flex flex-wrap items-center gap-3">
+      <section aria-label="構築実行" className="mt-6">
+        <h2 className="mb-2 text-[13px] font-bold text-[var(--dim)]">構築実行</h2>
+        <div data-guide="run">
           {searching ? (
             <button
               type="button"
-              className={btnCls}
+              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-4 py-2.5 text-sm font-bold hover:bg-[var(--surface-alt)]"
               onClick={() => {
                 cancelRef.current = true;
                 cancelSearchPool();
@@ -2690,7 +2702,7 @@ export function AutoBuild({
           ) : (
             <button
               type="button"
-              className={accentBtnCls}
+              className="w-full rounded-md bg-[var(--accent)] px-4 py-3 text-base font-bold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] active:bg-[var(--accent-active)] disabled:opacity-50"
               disabled={statsMissing}
               onClick={() => void runSearch()}
             >
@@ -2702,9 +2714,9 @@ export function AutoBuild({
             </button>
           )}
           {statsMissing && (
-            <span role="status" className="text-sm text-[var(--warn)]">
+            <p role="status" className="mt-2 text-sm text-[var(--warn)]">
               まず上の「ステータス」に最大CP・作業精度・加工精度（素）を入力してください。入力した値はこのブラウザに保存されます。
-            </span>
+            </p>
           )}
         </div>
 
@@ -2712,7 +2724,7 @@ export function AutoBuild({
           <div
             role="status"
             aria-live="polite"
-            className="num mt-3 rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2 text-sm"
+            className="num mt-4 text-sm"
           >
             <div className="flex flex-wrap items-baseline justify-between gap-x-3">
               <span className="font-bold">
@@ -2721,13 +2733,13 @@ export function AutoBuild({
                   ? "（深掘りモード）"
                   : ""}
               </span>
-              <span className="text-[var(--dim)]">
+              <span className="text-xs text-[var(--dim)]">
                 経過 {Math.floor(searchElapsedSec / 60)}:
                 {String(searchElapsedSec % 60).padStart(2, "0")}
               </span>
             </div>
             <div
-              className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--border)]"
+              className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--surface-high)]"
               role="progressbar"
               aria-label="自動構築の進捗"
               aria-valuemin={0}
@@ -2749,27 +2761,100 @@ export function AutoBuild({
                 <div className="h-full w-1/3 animate-pulse rounded-full bg-[var(--accent)]" />
               )}
             </div>
-            <p className="mt-1.5 min-h-[2rem] text-xs text-[var(--dim)]">
-              {progressInfo && progressInfo.total > 0
-                ? `${progressInfo.completed}/${progressInfo.total}件完了`
-                : progressInfo
-                  ? `試行${progressInfo.completed}件完了`
-                  : "探索を開始しています"}
-              {progressInfo
-                ? `／${progressInfo.explored.toLocaleString()}通りを評価／${
-                    progressInfo.workers > 1
-                      ? `並列${progressInfo.workers}件で実行中`
-                      : "並列探索なし"
-                  }`
-                : ""}
-              {progressInfo?.detail ? `／${progressInfo.detail}` : ""}
-              {progressInfo && searchMemoryLimited()
-                ? "／メモリ使用量を抑えるため一部の探索は順番待ち中"
-                : ""}
+            <p className="mt-2 min-h-[2rem] text-[13px] leading-snug">
+              <span className="font-bold">
+                {progressInfo && progressInfo.total > 0
+                  ? `${progressInfo.completed}/${progressInfo.total}件完了`
+                  : progressInfo
+                    ? `試行${progressInfo.completed}件完了`
+                    : "探索を開始しています"}
+              </span>
+              <span className="text-[var(--dim)]">
+                {progressInfo
+                  ? `／${progressInfo.explored.toLocaleString()}通りを評価／${
+                      progressInfo.workers > 1
+                        ? `並列${progressInfo.workers}件で実行中`
+                        : "並列探索なし"
+                    }`
+                  : ""}
+                {progressInfo?.detail ? `／${progressInfo.detail}` : ""}
+                {progressInfo && searchMemoryLimited()
+                  ? "／メモリ使用量を抑えるため一部の探索は順番待ち中"
+                  : ""}
+              </span>
             </p>
-            {progressInfo && progressInfo.workers > 1 && (
+            {/* Per-recipe progress (step 2.5, the design sample's
+                form): one row per target recipe — status dot, name,
+                and elapsed time / provisional steps on the right.
+                Shown for multi-target individual runs; in parallel
+                runs the worker rows below would only repeat these
+                names, so they yield to this list. The row set is
+                fixed for the whole run, so the list never changes
+                height while it updates. */}
+            {!sharedSearch &&
+              progressInfo &&
+              searchingRowKey === null &&
+              rows.length > 1 && (
+                <ul className="mt-3 space-y-1.5" aria-label="レシピごとの進捗">
+                  {rows.map((row) => {
+                    const name =
+                      row.name.trim() || `レシピ${rows.indexOf(row) + 1}`;
+                    const entry = individualResults?.entries.find((e) =>
+                      entryMatchesRow(e.snapshot, row, rows.indexOf(row)),
+                    );
+                    const active = progressInfo.activeTasks.some(
+                      (t) => t.label === name,
+                    );
+                    const done = entry !== undefined && !entry.provisional;
+                    const running = !done && (entry !== undefined || active);
+                    const dotCls = done
+                      ? entry.result.found && !entry.verifyFailed
+                        ? "border-[var(--good)] bg-[var(--good)]"
+                        : "border-[var(--bad)] bg-[var(--bad)]"
+                      : running
+                        ? "border-[var(--accent)] bg-[var(--accent)]"
+                        : "border-[var(--border-strong)]";
+                    return (
+                      <li
+                        key={row.key}
+                        className="flex items-center gap-2 text-[13.5px]"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`h-[9px] w-[9px] flex-none rounded-full border-2 ${dotCls}`}
+                        />
+                        <span
+                          className={`min-w-0 flex-1 truncate ${
+                            running
+                              ? "font-bold"
+                              : done
+                                ? ""
+                                : "text-[var(--dim)]"
+                          }`}
+                        >
+                          {name}
+                        </span>
+                        <span className="flex-none text-xs text-[var(--dim)]">
+                          {done
+                            ? `${(entry.result.elapsedMs / 1000).toFixed(1)}秒`
+                            : entry
+                              ? entry.result.found
+                                ? `暫定 ${entry.result.steps.length}手`
+                                : "暫定結果なし"
+                              : active
+                                ? "実行中"
+                                : "―"}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            {progressInfo &&
+              progressInfo.workers > 1 &&
+              (sharedSearch || searchingRowKey !== null || rows.length <= 1) && (
               <ul
-                className="mt-2 grid gap-1.5 sm:grid-cols-2"
+                className="mt-3 space-y-1.5"
                 aria-label="並列探索の状況"
               >
                 {Array.from(
@@ -2787,16 +2872,20 @@ export function AutoBuild({
                   task ? (
                     <li
                       key={i}
-                      className="min-w-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5"
+                      className="flex min-w-0 items-center gap-2 text-[13px]"
                     >
-                      <p
-                        className="truncate text-xs font-bold"
+                      <span
+                        aria-hidden="true"
+                        className="h-[9px] w-[9px] flex-none rounded-full border-2 border-[var(--accent)] bg-[var(--accent)]"
+                      />
+                      <span
+                        className="min-w-0 truncate font-bold"
                         title={task.label}
                       >
                         {task.label}
-                      </p>
-                      <p
-                        className="mt-0.5 truncate text-xs text-[var(--dim)]"
+                      </span>
+                      <span
+                        className="min-w-0 flex-1 truncate text-right text-xs text-[var(--dim)]"
                         title={
                           task.detail ??
                           (task.depth > 0
@@ -2808,15 +2897,19 @@ export function AutoBuild({
                           (task.depth > 0
                             ? `${task.depth}手目まで／候補${task.beamSize.toLocaleString()}件／${task.explored.toLocaleString()}通りを評価`
                             : "探索を開始しています")}
-                      </p>
+                      </span>
                     </li>
                   ) : (
                     <li
                       key={i}
-                      className="min-w-0 rounded-md border border-dashed border-[var(--border)] px-2 py-1.5 text-[var(--dim)]"
+                      className="flex min-w-0 items-center gap-2 text-[13px] text-[var(--dim)]"
                     >
-                      <p className="truncate text-xs font-bold">待機中</p>
-                      <p className="mt-0.5 truncate text-xs">未使用</p>
+                      <span
+                        aria-hidden="true"
+                        className="h-[9px] w-[9px] flex-none rounded-full border-2 border-[var(--border-strong)]"
+                      />
+                      <span className="font-bold">待機中</span>
+                      <span className="text-xs">未使用</span>
                     </li>
                   ),
                 )}
@@ -2838,14 +2931,14 @@ export function AutoBuild({
             {individualResults.total > 1 && (
               <>
                 <p
-                  className={`mt-3 rounded-md px-3 py-2 text-sm font-bold ${
+                  className={`mt-4 text-sm font-bold ${
                     individualResults.entries.every(
                       (e) => e.result.found && !e.verifyFailed,
                     ) &&
                     individualResults.entries.length ===
                       individualResults.total
-                      ? "bg-[var(--buff-bg)] text-[var(--good)]"
-                      : "bg-[var(--warn-bg)] text-[var(--warn)]"
+                      ? "text-[var(--good)]"
+                      : "text-[var(--warn)]"
                   }`}
                 >
                   個別マクロの自動構築（手数最小）：
@@ -2878,7 +2971,7 @@ export function AutoBuild({
                 detail (DESIGN.md §9.3); a single result shows its
                 detail directly. */}
             {individualResults.entries.length > 1 && (
-              <ul className="mt-3 space-y-1.5" aria-label="自動構築の結果一覧">
+              <ul className="mt-3 space-y-2" aria-label="自動構築の結果一覧">
                 {individualResults.entries.map((entry, i) => {
                   const sel =
                     i ===
@@ -2892,20 +2985,27 @@ export function AutoBuild({
                         type="button"
                         aria-pressed={sel}
                         onClick={() => selectEntry(i)}
-                        className={`flex w-full items-center gap-2 border px-2.5 py-2 text-left text-sm ${
+                        className={`flex w-full items-baseline gap-2 border-[1.5px] px-3 py-2.5 text-left ${
                           sel
-                            ? "border-[var(--accent)] bg-[var(--surface-alt)]"
-                            : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)]"
+                            ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                            : "border-[var(--border-subtle)] bg-[var(--surface)] hover:border-[var(--border-strong)]"
                         }`}
                       >
-                        <span className="min-w-0 flex-1 truncate font-bold">
+                        <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">
                           {entry.snapshot.name || entry.snapshot.recipeLevel}
                         </span>
-                        <span className="num flex-none text-xs text-[var(--dim)]">
+                        {entry.result.found && !entry.verifyFailed && (
+                          <span className="num flex-none text-sm font-bold">
+                            {entry.result.steps.length}手
+                          </span>
+                        )}
+                        <span className="flex-none text-xs text-[var(--dim)]">
                           {entry.verifyFailed
                             ? "表示できません"
                             : entry.result.found
-                              ? `${entry.result.steps.length}手${entry.provisional ? "（暫定）" : ""}`
+                              ? entry.provisional
+                                ? "暫定"
+                                : "完了"
                               : "見つかりませんでした"}
                         </span>
                       </button>
@@ -3001,10 +3101,10 @@ singleResultLabel(entry.snapshot),
         {sharedResult && (
           <div className="mt-3">
             <p
-              className={`rounded-md px-3 py-2 text-sm font-bold ${
+              className={`text-sm font-bold ${
                 sharedResult.fullSetCovered
-                  ? "bg-[var(--buff-bg)] text-[var(--good)]"
-                  : "bg-[var(--warn-bg)] text-[var(--warn)]"
+                  ? "text-[var(--good)]"
+                  : "text-[var(--warn)]"
               }`}
             >
               {sharedResult.fullSetCovered
@@ -3064,7 +3164,7 @@ singleResultLabel(entry.snapshot),
             {/* Several groups: list + selected detail, as with the
                 individual results (DESIGN.md §9.3). */}
             {sharedResult.groups.length > 1 && (
-              <ul className="mt-3 space-y-1.5" aria-label="共用マクロの結果一覧">
+              <ul className="mt-3 space-y-2" aria-label="共用マクロの結果一覧">
                 {sharedResult.groups.map((group, gi) => {
                   const sel =
                     gi ===
@@ -3081,19 +3181,22 @@ singleResultLabel(entry.snapshot),
                         type="button"
                         aria-pressed={sel}
                         onClick={() => selectGroup(gi)}
-                        className={`flex w-full items-center gap-2 border px-2.5 py-2 text-left text-sm ${
+                        className={`flex w-full items-baseline gap-2 border-[1.5px] px-3 py-2.5 text-left ${
                           sel
-                            ? "border-[var(--accent)] bg-[var(--surface-alt)]"
-                            : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--border-strong)]"
+                            ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                            : "border-[var(--border-subtle)] bg-[var(--surface)] hover:border-[var(--border-strong)]"
                         }`}
                       >
-                        <span className="min-w-0 flex-1 truncate font-bold">
+                        <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">
                           マクロ{gi + 1}：{names.join("＋")}
                         </span>
-                        <span className="num flex-none text-xs text-[var(--dim)]">
-                          {group.found
-                            ? `${group.steps.length}手`
-                            : "見つかりませんでした"}
+                        {group.found && (
+                          <span className="num flex-none text-sm font-bold">
+                            {group.steps.length}手
+                          </span>
+                        )}
+                        <span className="flex-none text-xs text-[var(--dim)]">
+                          {group.found ? "完了" : "見つかりませんでした"}
                         </span>
                       </button>
                     </li>
@@ -3320,7 +3423,7 @@ function FoodMedicineCombos({
     controlMin,
   );
   return (
-    <div className="mt-3 border-t border-[var(--border)] pt-2">
+    <div className="mt-3 border-t border-[var(--border-subtle)] pt-2">
       <label className="flex items-center gap-1 text-sm font-bold">
         <input
           type="checkbox"
@@ -3445,12 +3548,9 @@ function CopyAreaReverse({
     }
   };
   return (
-    <section
-      aria-label="必要能力値（逆算）"
-      className="mt-4 rounded-lg border border-[var(--border)] p-3"
-    >
+    <section aria-label="必要能力値（逆算）" className="mt-6">
       <details>
-        <summary className="cursor-pointer text-base font-bold">
+        <summary className="cursor-pointer text-sm font-bold">
           必要能力値（逆算）
         </summary>
         <dl className="num mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
@@ -3579,7 +3679,7 @@ function CopyAreaReverse({
             <textarea
               aria-label={label}
               onFocus={(e) => e.currentTarget.select()}
-              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+              className="w-full rounded-[var(--radius-sm)] border-[1.5px] border-[var(--border-strong)] bg-[var(--surface)] p-3 font-mono text-[12.5px] leading-[1.7] text-[var(--text)]"
               rows={lines.join("\n").split("\n").length}
               readOnly
               value={lines.join("\n")}
@@ -3815,35 +3915,74 @@ function SingleResult({
 
   return (
     <div
-      className={`mt-3 rounded-md px-3 py-2 ${
+      className={`mt-4 ${
         provisional
-          ? "border border-dashed border-[var(--border)] bg-[var(--surface-alt)]"
-          : qualityShort
-            ? "bg-[var(--warn-bg)]"
-            : "bg-[var(--buff-bg)]"
+          ? "rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] p-3"
+          : ""
       }`}
     >
       {title && <p className="text-sm font-bold">{title}</p>}
-      <p
-        className={`num text-sm font-bold ${
-          provisional
-            ? "text-[var(--text)]"
-            : qualityShort
-              ? "text-[var(--warn)]"
-              : "text-[var(--good)]"
-        }`}
+      {/* Result detail in the design sample's form (step 2.5): the
+          step count in extra-large type, the remaining figures in
+          a tidy two-column grid. The header block is keyed by the
+          step sequence and carries the flash class, so a replaced
+          result — a provisional update, the final landing, or a
+          selection change — visibly pulses without moving layout.
+          A provisional result keeps its dashed frame so the two
+          states stay distinguishable. */}
+      <div
+        key={`${provisional ? "provisional" : "final"}:${result.steps.join("|")}`}
+        className="result-flash mt-1 flex items-baseline gap-3"
       >
-        {provisional ? "暫定結果（探索中）：" : "見つかりました："}
-        {result.steps.length}手／CP {result.totalCp}
-        （上限 {cpLimit}）／工数 {result.totalProgress}
-        （必要 {snapshot.requiredProgress}）／
-        品質 {reachedQuality}
-        （必要 {snapshot.requiredQuality}
-        {snapshot.initialQuality > 0 &&
-          `、初期品質 ${snapshot.initialQuality} 込み`}
-        ）
-        ／実行時間 約{formatSeconds(result.timeSeconds)}秒
-      </p>
+        <span className="num text-[40px] font-bold leading-[1.1]">
+          {result.steps.length}
+          <span className="text-[17px] font-semibold">手</span>
+        </span>
+        <span
+          className={`text-[13px] ${
+            provisional ? "text-[var(--dim)]" : "text-[var(--good)]"
+          }`}
+        >
+          {provisional ? "暫定結果（探索中）" : "見つかりました"}
+          {result.certified && !provisional && (
+            <>
+              <br />
+              最小手数を認証済み
+            </>
+          )}
+        </span>
+      </div>
+      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5">
+        <div>
+          <dt className="text-xs text-[var(--dim)]">使用CP</dt>
+          <dd className="num text-base font-bold">
+            {result.totalCp} / {cpLimit}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[var(--dim)]">実行時間</dt>
+          <dd className="num text-base font-bold">
+            約{formatSeconds(result.timeSeconds)}秒
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[var(--dim)]">工数</dt>
+          <dd className="num text-base font-bold">
+            {result.totalProgress} / {snapshot.requiredProgress}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[var(--dim)]">品質</dt>
+          <dd className="num text-base font-bold">
+            {reachedQuality} / {snapshot.requiredQuality}
+          </dd>
+        </div>
+      </dl>
+      {snapshot.initialQuality > 0 && (
+        <p className="mt-1.5 text-xs text-[var(--dim)]">
+          品質は初期品質 {snapshot.initialQuality} 込み
+        </p>
+      )}
       {result.certified !== undefined && !provisional && (
         <p className="mt-1 text-xs text-[var(--dim)]">
           {result.certified
@@ -4129,12 +4268,49 @@ function GroupResult({
   const firstRecipe = recipes[group.recipeIndices[0] ?? -1];
 
   return (
-    <div className="mt-3 rounded-md bg-[var(--buff-bg)] px-3 py-2">
-      <p className="num text-sm font-bold text-[var(--good)]">
-        {title}：{group.steps.length}手／CP {group.totalCp}（上限 {cpLimit}）
-        ／実行時間 約{formatSeconds(group.timeSeconds)}秒
-      </p>
-      <p className="mt-1 text-sm leading-relaxed">{group.steps.join(" → ")}</p>
+    <div className="mt-4">
+      <p className="text-sm font-bold">{title}</p>
+      {/* Result detail in the design sample's form (step 2.5),
+          same as SingleResult: extra-large step count plus a
+          two-column figure grid; the header flashes when the
+          displayed group changes. The per-recipe analysis blocks
+          below stay as white panels on the supporting pane's
+          washed surface. */}
+      <div
+        key={group.steps.join("|")}
+        className="result-flash mt-1 flex items-baseline gap-3"
+      >
+        <span className="num text-[40px] font-bold leading-[1.1]">
+          {group.steps.length}
+          <span className="text-[17px] font-semibold">手</span>
+        </span>
+        <span className="text-[13px] text-[var(--good)]">見つかりました</span>
+      </div>
+      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5">
+        <div>
+          <dt className="text-xs text-[var(--dim)]">使用CP</dt>
+          <dd className="num text-base font-bold">
+            {group.totalCp} / {cpLimit}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[var(--dim)]">実行時間</dt>
+          <dd className="num text-base font-bold">
+            約{formatSeconds(group.timeSeconds)}秒
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[var(--dim)]">対象レシピ</dt>
+          <dd className="num text-base font-bold">
+            {group.recipeIndices.length}件
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[var(--dim)]">状態</dt>
+          <dd className="text-base font-bold">完了</dd>
+        </div>
+      </dl>
+      <p className="mt-2 text-sm leading-relaxed">{group.steps.join(" → ")}</p>
 
       <div className="mt-2 space-y-1.5">
         {analysis.map((a, k) => {

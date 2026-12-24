@@ -247,7 +247,7 @@ export function GuideOverlay({
         <div className="mt-3 flex items-center gap-2">
           <button
             type="button"
-            className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--bg)]"
+            className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-alt)]"
             onClick={onClose}
           >
             ガイドをやめる
@@ -256,7 +256,7 @@ export function GuideOverlay({
           {stepIndex > 0 && (
             <button
               type="button"
-              className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--bg)]"
+              className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-alt)]"
               onClick={() => onStepChange(stepIndex - 1)}
             >
               戻る

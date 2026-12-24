@@ -20,7 +20,7 @@ const BACKUP_FORMAT = "ff14-macro-tool-backup";
 const BACKUP_SCHEMA_VERSION = 2;
 
 const btnCls =
-  "rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-50";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-50";
 
 function buildExport(data: State): ImportPayload & {
   format: string;
