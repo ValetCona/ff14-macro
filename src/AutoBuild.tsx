@@ -2694,7 +2694,15 @@ export function AutoBuild({
 
       </section>
         </div>
-        <div className="min-w-0 border-t border-[var(--border-subtle)] bg-[var(--surface-alt)] p-4 sm:p-6 lg:sticky lg:top-0 lg:max-h-[100dvh] lg:overflow-y-auto lg:border-l lg:border-t-0 lg:px-4 lg:py-6 [&>*:first-child]:mt-0">
+        {/* Side column: the wash background and the divider live
+            on this full-height outer column (stretched to the grid
+            row), while the sticky / internal-scroll behaviour
+            lives on the inner box. When the sticky box alone
+            carried the background, the wash ended where its content
+            ended and the frame's white surface showed below it
+            whenever the main column was the taller one. */}
+        <div className="min-w-0 border-t border-[var(--border-subtle)] bg-[var(--surface-alt)] lg:self-stretch lg:border-l lg:border-t-0">
+        <div className="min-w-0 p-4 sm:p-6 lg:sticky lg:top-0 lg:max-h-[100dvh] lg:overflow-y-auto lg:px-4 lg:py-6 [&>*:first-child]:mt-0">
 
       <section aria-label="構築実行" className="mt-6">
         <h2 className="mb-2 text-[13px] font-bold text-[var(--dim)]">構築実行</h2>
@@ -3293,6 +3301,7 @@ singleResultLabel(entry.snapshot),
           splitSeOn={splitSeOn}
         />
       )}
+          </div>
         </div>
       </div>
 

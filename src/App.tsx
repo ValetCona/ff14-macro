@@ -1491,14 +1491,19 @@ export function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+    <div className="min-h-screen bg-[var(--bg)] pt-3 text-[var(--text)] sm:pt-4">
       <main className="mx-auto max-w-5xl px-3 pb-16 sm:px-4 lg:max-w-[1240px]">
         {/* App frame (step 2.5, following the design sample): the
             whole tool — header, tab row, panes — sits inside one
             bordered surface. `relative` makes this frame the anchor
             for the detailed-settings drawer, which now opens at
-            the frame's right edge instead of the browser window's. */}
-        <div className="relative mt-3 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] sm:mt-4">
+            the frame's right edge instead of the browser window's.
+            The gap above the frame is this root's padding, NOT a
+            margin on the frame: a top margin here collapses
+            through main / this div / #root (none has padding or a
+            border to stop it) and the strip it leaves shows the
+            body's white canvas instead of --bg. */}
+        <div className="relative rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)]">
         <header className="flex items-end justify-between gap-2 px-4 pb-1 pt-4 sm:px-6">
           <h1 className="text-xl font-bold tracking-wide sm:text-2xl">
             FF14マクロ構築ツール
@@ -2258,7 +2263,16 @@ export function App() {
                 </p>
               )}
                 </div>
-                <div className="min-w-0 border-t border-[var(--border-subtle)] bg-[var(--surface-alt)] p-4 sm:p-6 lg:sticky lg:top-0 lg:max-h-[100dvh] lg:overflow-y-auto lg:border-l lg:border-t-0 lg:px-4 lg:py-6 [&>*:first-child]:mt-0">
+                {/* Side column: the wash background and the divider
+                    live on this full-height outer column (stretched
+                    to the grid row), while the sticky / internal-
+                    scroll behaviour lives on the inner box. When the
+                    sticky box alone carried the background, the wash
+                    ended where its content ended and the frame's
+                    white surface showed below it whenever the main
+                    column was the taller one. */}
+                <div className="min-w-0 border-t border-[var(--border-subtle)] bg-[var(--surface-alt)] lg:self-stretch lg:border-l lg:border-t-0">
+                <div className="min-w-0 p-4 sm:p-6 lg:sticky lg:top-0 lg:max-h-[100dvh] lg:overflow-y-auto lg:px-4 lg:py-6 [&>*:first-child]:mt-0">
 
               <MacroTextSection
                 idPrefix="manual"
@@ -2452,6 +2466,7 @@ export function App() {
               <Note label="計算仕様の注釈" className="mt-6">
                 判定の順序は「工数・品質の上昇→完成判定→耐久の消費→失敗判定→バフ処理」です。完成する手は耐久が0を割り込んでも失敗になりません。詳しい仕様は「計算ロジック解説」タブにあります。スキル名・効果の確認には公式の<a className="text-[var(--accent)] underline" href="https://jp.finalfantasyxiv.com/crafting_gathering_guide/goldsmith/" target="_blank" rel="noreferrer">クラフター・ギャザラーガイド「彫金師」</a>が使えます（リンク先は例として彫金師のページです）。
               </Note>
+                </div>
                 </div>
               </div>
             </div>

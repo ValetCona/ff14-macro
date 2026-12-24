@@ -145,6 +145,20 @@
     outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
+  /* <select> keeps the same 2px accent ring but flush (offset 0).
+     Blink matches :focus-visible for selects even on tap/click —
+     opening a picker counts as keyboard-like focus — so with the
+     global 1px offset the ring appeared as a detached blue frame
+     floating behind the control while its picker was open, on
+     phones and desktops alike. Flush against the border it reads
+     as the control's own focus frame, and keyboard focus stays
+     exactly as visible (DESIGN.md §3 keeps the ring itself).
+     Text inputs/areas keep the offset ring: there the caret and
+     the on-screen keyboard make the focus state explicit, and
+     the ring is the conventional indicator. */
+  select:focus-visible {
+    outline-offset: 0;
+  }
   /* Everything clickable gets the pointer cursor (Tailwind v4's
      preflight leaves buttons with the default cursor); disabled
      controls keep not-allowed. */
@@ -172,6 +186,13 @@
   body {
     font-family: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP",
       system-ui, sans-serif;
+    /* The canvas behind the app (overscroll, the moment before
+       hydration) should read as the page background in both
+       schemes, never as the browser's default white. The frame's
+       top spacing lives in the root container's padding (App.tsx)
+       precisely so no collapsed-margin strip can expose this
+       canvas in normal flow either. */
+    background-color: var(--bg);
     /* The detailed-settings drawer now slides in from the app
        frame's right edge (step 2.5); during its entrance animation
        it overshoots past the frame. Clip the page horizontally so
