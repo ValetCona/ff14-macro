@@ -1587,12 +1587,23 @@ export function AutoBuild({
   // data-guide="strength", and the guide overlay re-measures its
   // target every frame, so the spotlight lands once the drawer has
   // mounted.
+  //
+  // While the guide runs, the drawer is open on the strength step
+  // only: it closes again as soon as the guide moves off that step.
+  // Since step 2.5 the drawer docks inside the app frame, over the
+  // side pane — left open, it would sit on top of the next step's
+  // target (the 自動構築する button heads the side pane, right
+  // where the drawer opens) and block its clicks, stalling the
+  // run step. The guide-end restore is not affected: once
+  // guideStep is null this effect stays out of the way and
+  // endGuide's snapshot value stands.
   const guideOnStrengthStep =
     guideStep !== null &&
     guideSteps[guideStep]?.target === '[data-guide="strength"]';
   useEffect(() => {
-    if (guideOnStrengthStep) setDrawerOpen(true);
-  }, [guideOnStrengthStep]);
+    if (guideStep === null) return;
+    setDrawerOpen(guideOnStrengthStep);
+  }, [guideStep, guideOnStrengthStep]);
   const strengthSummary = [
     `深掘り${effectiveDeepSearchOn ? "オン" : "オフ"}`,
     `積極評価${effectiveAggressiveEvalOn ? "オン" : "オフ"}`,
