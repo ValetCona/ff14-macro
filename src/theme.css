@@ -15,10 +15,10 @@
   --text-2xl--line-height: 32px;
   --text-3xl: 30px;
   --text-3xl--line-height: 36px;
-  /* DESIGN.md §4: cards/panels (rounded-lg in markup) take the md
-     step, 10px. The sm step (6px) is Tailwind's rounded-md default,
-     already what inputs and buttons use. */
-  --radius-lg: 10px;
+  /* The radius scale itself lives in the :root variables below
+     (DESIGN.md §4): Tailwind's rounded-* utilities resolve through
+     the same --radius-* names, and the unlayered :root values win
+     over the @theme defaults, so the scale is set in one place. */
 }
 
 :root {
@@ -50,9 +50,9 @@
   --track: #e9ebf1;
   --accent-soft: #e2edfa;
   --flash: #e8f1fc;
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
   --radius-full: 9999px;
   --radius: var(--radius-md);
   --space-surface: var(--surface);
@@ -89,19 +89,21 @@
   }
 }
 
-/* DESIGN.md §4 (decision added 2026-12-24): at PC widths the whole
-   radius scale steps down one notch — the user's hands-on impression
-   was that the current scale reads right on a phone but too round on
-   a desktop. Same 1024px boundary as the two-pane layout.
-   --radius-full is shape-bearing (switches, badges, progress) and
-   stays. Every radius in the app resolves through these variables
-   (Tailwind's rounded-* utilities included), so this one block moves
-   the whole scale. */
+/* DESIGN.md §4: the whole radius scale steps down at PC widths —
+   same 1024px boundary as the two-pane layout. TRIAL values
+   (2026-12-25): after the first step-down the corners still read
+   too round on the real device, so the scale now aims at the AWS
+   console's feel — a 1px-order radius that never looks angular.
+   The user re-tunes from the deployed build; until then these
+   numbers are provisional. --radius-full is shape-bearing
+   (switches, badges, progress) and stays. Every radius in the app
+   resolves through these variables (Tailwind's rounded-*
+   utilities included), so this one block moves the whole scale. */
 @media (min-width: 1024px) {
   :root {
-    --radius-sm: 4px;
-    --radius-md: 8px;
-    --radius-lg: 12px;
+    --radius-sm: 2px;
+    --radius-md: 4px;
+    --radius-lg: 8px;
   }
 }
 
@@ -140,24 +142,15 @@
   }
   /* Keyboard focus is always visible: a 2px accent ring on every
      interactive element (DESIGN.md §3). :focus-visible keeps mouse
-     interaction ring-free, and no component removes the outline. */
+     interaction ring-free, and no component removes the outline.
+     <select> is the one exception — it takes a border-color
+     change instead of the ring; see the unlayered rule after this
+     block for why. Text inputs/areas keep the offset ring: there
+     the caret and the on-screen keyboard make the focus state
+     explicit, and the ring is the conventional indicator. */
   :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
-  }
-  /* <select> keeps the same 2px accent ring but flush (offset 0).
-     Blink matches :focus-visible for selects even on tap/click —
-     opening a picker counts as keyboard-like focus — so with the
-     global 1px offset the ring appeared as a detached blue frame
-     floating behind the control while its picker was open, on
-     phones and desktops alike. Flush against the border it reads
-     as the control's own focus frame, and keyboard focus stays
-     exactly as visible (DESIGN.md §3 keeps the ring itself).
-     Text inputs/areas keep the offset ring: there the caret and
-     the on-screen keyboard make the focus state explicit, and
-     the ring is the conventional indicator. */
-  select:focus-visible {
-    outline-offset: 0;
   }
   /* Everything clickable gets the pointer cursor (Tailwind v4's
      preflight leaves buttons with the default cursor); disabled
@@ -204,6 +197,30 @@
   .num {
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* <select> focus is a border-color change, not the ring — and the
+   rule must live OUTSIDE the layers: the selects' border color is
+   set by a Tailwind utility (border-[var(--border-strong)]), which
+   sits in @layer utilities, so a layered rule here could never
+   override it, while unlayered author CSS wins over every layer.
+   Why not the ring: pixel measurement of the user's screenshots
+   (2026-12-25) showed the ring could not read as one frame on a
+   select. Even flush (outline-offset: 0, the earlier fix) the
+   focused select carried TWO concentric strokes — the element's
+   own 1px --border-strong border inside the 2px accent outline —
+   whose corner arcs anti-alias into white jaggies; and where the
+   select touches an overflow:hidden ancestor's edge (the auto
+   tab's set-select row) the outline is clipped on those sides, so
+   the ring showed only in fragments and read as a detached second
+   frame floating outside the control. A border is painted as part
+   of the element itself: one stroke, never clipped, no second
+   arc. Keyboard visibility is kept — the border goes full accent
+   (#1b62b7 on white, 6.04:1) — and DESIGN.md §3 records selects
+   as the exception to the ring. */
+select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
 }
 
 /* Result-update flash (step 2.5, from the design sample): when the

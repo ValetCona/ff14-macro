@@ -1842,6 +1842,158 @@ export function AutoBuild({
     return null;
   };
 
+  // Unified per-recipe status list (2026-12-25): the run's
+  // per-recipe progress (status dot + name + provisional steps)
+  // and the post-run result list (name / steps / status) used to
+  // show the same recipes twice, stacked, while a multi-recipe
+  // individual run was publishing provisional entries. There is
+  // now ONE list, in the design sample's dot form: during a full
+  // individual run it is driven by the target rows (so waiting /
+  // running recipes have a row from the start and the list never
+  // changes height), afterwards by the result entries (rows stay
+  // in registration order either way, so the switch is seamless).
+  // Clicking a row selects it — the detail below and the macro in
+  // the copy area follow, through the same selectRow / selectEntry
+  // linkage the recipe rows and the old result list used. A single
+  // result shows no list; its detail stands alone, as before.
+  type StatusItem = {
+    key: string | number;
+    name: string;
+    state:
+      | "found"
+      | "notFound"
+      | "verifyFailed"
+      | "provisional"
+      | "provisionalNone"
+      | "running"
+      | "waiting";
+    steps?: number;
+    selected: boolean;
+    onSelect: () => void;
+  };
+  const clampedEntryIndex =
+    individualResults && individualResults.entries.length > 0
+      ? Math.min(
+          selectedEntryIndex,
+          individualResults.entries.length - 1,
+        )
+      : -1;
+  const runningFullIndividual =
+    searching &&
+    !sharedSearch &&
+    searchingRowKey === null &&
+    rows.length > 1;
+  let statusItems: StatusItem[] | null = null;
+  if (runningFullIndividual) {
+    statusItems = rows.map((row, rowIndex) => {
+      const name = row.name.trim() || `レシピ${rowIndex + 1}`;
+      const entry = individualResults?.entries.find((e) =>
+        entryMatchesRow(e.snapshot, row, rowIndex),
+      );
+      const entryIndex = entry
+        ? (individualResults?.entries.indexOf(entry) ?? -1)
+        : -1;
+      const active =
+        progressInfo?.activeTasks.some((t) => t.label === name) ??
+        false;
+      const done = entry !== undefined && !entry.provisional;
+      return {
+        key: row.key,
+        name,
+        state: done
+          ? entry.verifyFailed
+            ? "verifyFailed"
+            : entry.result.found
+              ? "found"
+              : "notFound"
+          : entry
+            ? entry.result.found
+              ? "provisional"
+              : "provisionalNone"
+            : active
+              ? "running"
+              : "waiting",
+        steps: entry?.result.steps.length,
+        selected: entryIndex >= 0 && entryIndex === clampedEntryIndex,
+        onSelect: () => selectRow(row),
+      };
+    });
+  } else if (individualResults && individualResults.entries.length > 1) {
+    statusItems = individualResults.entries.map((entry, i) => {
+      const rowIndex = rows.findIndex((r, ri) =>
+        entryMatchesRow(entry.snapshot, r, ri),
+      );
+      return {
+        key: rowIndex >= 0 ? rows[rowIndex]!.key : `entry-${i}`,
+        name: entry.snapshot.name || entry.snapshot.recipeLevel,
+        state: entry.verifyFailed
+          ? "verifyFailed"
+          : entry.provisional
+            ? entry.result.found
+              ? "provisional"
+              : "provisionalNone"
+            : entry.result.found
+              ? "found"
+              : "notFound",
+        steps: entry.result.steps.length,
+        selected: i === clampedEntryIndex,
+        onSelect: () => selectEntry(i),
+      };
+    });
+  }
+  const statusDotCls = (state: StatusItem["state"]): string =>
+    state === "found"
+      ? "border-[var(--good)] bg-[var(--good)]"
+      : state === "notFound" || state === "verifyFailed"
+        ? "border-[var(--bad)] bg-[var(--bad)]"
+        : state === "waiting"
+          ? "border-[var(--border-strong)]"
+          : "border-[var(--accent)] bg-[var(--accent)]";
+  const statusMeta = (item: StatusItem): ReactNode => {
+    switch (item.state) {
+      case "found":
+        return (
+          <span className="num flex-none text-sm font-bold">
+            {item.steps}手
+          </span>
+        );
+      case "provisional":
+        return (
+          <span className="flex-none text-xs text-[var(--dim)]">
+            暫定 {item.steps}手
+          </span>
+        );
+      case "provisionalNone":
+        return (
+          <span className="flex-none text-xs text-[var(--dim)]">
+            暫定結果なし
+          </span>
+        );
+      case "notFound":
+        return (
+          <span className="flex-none text-xs text-[var(--dim)]">
+            見つかりませんでした
+          </span>
+        );
+      case "verifyFailed":
+        return (
+          <span className="flex-none text-xs text-[var(--dim)]">
+            表示できません
+          </span>
+        );
+      case "running":
+        return (
+          <span className="flex-none text-xs text-[var(--dim)]">
+            実行中
+          </span>
+        );
+      case "waiting":
+        return (
+          <span className="flex-none text-xs text-[var(--dim)]">―</span>
+        );
+    }
+  };
+
   return (
     <>
       {/* Supporting pane (DESIGN.md §9.1/§9.3): at lg the inputs
@@ -2802,73 +2954,6 @@ export function AutoBuild({
                   : ""}
               </span>
             </p>
-            {/* Per-recipe progress (step 2.5, the design sample's
-                form): one row per target recipe — status dot, name,
-                and elapsed time / provisional steps on the right.
-                Shown for multi-target individual runs; in parallel
-                runs the worker rows below would only repeat these
-                names, so they yield to this list. The row set is
-                fixed for the whole run, so the list never changes
-                height while it updates. */}
-            {!sharedSearch &&
-              progressInfo &&
-              searchingRowKey === null &&
-              rows.length > 1 && (
-                <ul className="mt-3 space-y-1.5" aria-label="レシピごとの進捗">
-                  {rows.map((row) => {
-                    const name =
-                      row.name.trim() || `レシピ${rows.indexOf(row) + 1}`;
-                    const entry = individualResults?.entries.find((e) =>
-                      entryMatchesRow(e.snapshot, row, rows.indexOf(row)),
-                    );
-                    const active = progressInfo.activeTasks.some(
-                      (t) => t.label === name,
-                    );
-                    const done = entry !== undefined && !entry.provisional;
-                    const running = !done && (entry !== undefined || active);
-                    const dotCls = done
-                      ? entry.result.found && !entry.verifyFailed
-                        ? "border-[var(--good)] bg-[var(--good)]"
-                        : "border-[var(--bad)] bg-[var(--bad)]"
-                      : running
-                        ? "border-[var(--accent)] bg-[var(--accent)]"
-                        : "border-[var(--border-strong)]";
-                    return (
-                      <li
-                        key={row.key}
-                        className="flex items-center gap-2 text-[13.5px]"
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={`h-[9px] w-[9px] flex-none rounded-full border-2 ${dotCls}`}
-                        />
-                        <span
-                          className={`min-w-0 flex-1 truncate ${
-                            running
-                              ? "font-bold"
-                              : done
-                                ? ""
-                                : "text-[var(--dim)]"
-                          }`}
-                        >
-                          {name}
-                        </span>
-                        <span className="flex-none text-xs text-[var(--dim)]">
-                          {done
-                            ? `${(entry.result.elapsedMs / 1000).toFixed(1)}秒`
-                            : entry
-                              ? entry.result.found
-                                ? `暫定 ${entry.result.steps.length}手`
-                                : "暫定結果なし"
-                              : active
-                                ? "実行中"
-                                : "―"}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
             {progressInfo &&
               progressInfo.workers > 1 &&
               (sharedSearch || searchingRowKey !== null || rows.length <= 1) && (
@@ -2945,6 +3030,39 @@ export function AutoBuild({
           </p>
         )}
 
+        {/* The one per-recipe list (see statusItems above): live
+            progress during a run, the result index after it. It
+            sits between the progress block and the result detail,
+            so a row click switches the detail and the copy area
+            below without anything moving. */}
+        {statusItems && (
+          <ul
+            className="mt-3 space-y-0.5"
+            aria-label="レシピごとの進捗と結果"
+          >
+            {statusItems.map((item) => (
+              <StatusListRow
+                key={item.key}
+                name={item.name}
+                dotCls={statusDotCls(item.state)}
+                nameCls={
+                  item.state === "running"
+                    ? "font-bold"
+                    : item.selected
+                      ? "font-semibold"
+                      : item.state === "waiting"
+                        ? "text-[var(--dim)]"
+                        : ""
+                }
+                meta={statusMeta(item)}
+                selected={item.selected}
+                sig={`${item.state}:${item.steps ?? ""}`}
+                onSelect={item.onSelect}
+              />
+            ))}
+          </ul>
+        )}
+
         {individualResults && individualResults.entries.length > 0 && (
           <div>
             {individualResults.total > 1 && (
@@ -2985,54 +3103,10 @@ export function AutoBuild({
                 </p>
               </>
             )}
-            {/* With several results, the side pane shows a list
-                (name / steps / status) plus the selected entry's
-                detail (DESIGN.md §9.3); a single result shows its
-                detail directly. */}
-            {individualResults.entries.length > 1 && (
-              <ul className="mt-3 space-y-2" aria-label="自動構築の結果一覧">
-                {individualResults.entries.map((entry, i) => {
-                  const sel =
-                    i ===
-                    Math.min(
-                      selectedEntryIndex,
-                      individualResults.entries.length - 1,
-                    );
-                  return (
-                    <li key={i}>
-                      <button
-                        type="button"
-                        aria-pressed={sel}
-                        onClick={() => selectEntry(i)}
-                        className={`flex w-full items-baseline gap-2 border-[1.5px] px-3 py-2.5 text-left ${
-                          sel
-                            ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                            : "border-[var(--border-subtle)] bg-[var(--surface)] hover:border-[var(--border-strong)]"
-                        }`}
-                      >
-                        <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">
-                          {entry.snapshot.name || entry.snapshot.recipeLevel}
-                        </span>
-                        {entry.result.found && !entry.verifyFailed && (
-                          <span className="num flex-none text-sm font-bold">
-                            {entry.result.steps.length}手
-                          </span>
-                        )}
-                        <span className="flex-none text-xs text-[var(--dim)]">
-                          {entry.verifyFailed
-                            ? "表示できません"
-                            : entry.result.found
-                              ? entry.provisional
-                                ? "暫定"
-                                : "完了"
-                              : "見つかりませんでした"}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
+            {/* The selected entry's detail (DESIGN.md §9.3); the
+                per-recipe list that selects it is the unified
+                status list above. A single result shows its detail
+                directly, with no list. */}
             {(() => {
               const i = Math.min(
                 selectedEntryIndex,
@@ -3826,6 +3900,75 @@ function ClosestComboProposal({
         再探索はせず、探索中に保持した候補手順の必要能力値を逆算して判定しています。候補外の手順なら通る組み合わせは表示されません。
       </p>
     </div>
+  );
+}
+
+/** One row of the unified per-recipe status list (progress during
+ *  a run, results after it). The flash is a trial (2026-12-25):
+ *  when the row's progress signature changes — a state transition
+ *  or a better provisional step count — the row briefly tints with
+ *  --flash so an update is felt without watching the numbers. It
+ *  is deliberately restrained: at most one flash per row per
+ *  800ms, none on first appearance, none under reduced-motion,
+ *  and driven through the Web Animations API so a re-render (or
+ *  the row holding keyboard focus) is never disturbed. If it
+ *  reads as noise on the real device it comes back out. */
+function StatusListRow(props: {
+  name: string;
+  dotCls: string;
+  nameCls: string;
+  meta: ReactNode;
+  selected: boolean;
+  sig: string;
+  onSelect: () => void;
+}) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const prevSigRef = useRef<string | null>(null);
+  const lastFlashRef = useRef(0);
+  const sig = props.sig;
+  useEffect(() => {
+    const prev = prevSigRef.current;
+    prevSigRef.current = sig;
+    if (prev === null || prev === sig) return;
+    const now = performance.now();
+    if (now - lastFlashRef.current < 800) return;
+    const el = ref.current;
+    if (!el) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+      return;
+    const flash = getComputedStyle(el)
+      .getPropertyValue("--flash")
+      .trim();
+    if (!flash) return;
+    lastFlashRef.current = now;
+    el.animate(
+      [{ backgroundColor: flash }, { backgroundColor: "rgba(0, 0, 0, 0)" }],
+      { duration: 1000, easing: "ease" },
+    );
+  }, [sig]);
+  return (
+    <li>
+      <button
+        ref={ref}
+        type="button"
+        aria-pressed={props.selected}
+        onClick={props.onSelect}
+        className={`flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-[7px] text-left text-[13.5px] ${
+          props.selected
+            ? "bg-[var(--accent-soft)]"
+            : "hover:bg-[var(--surface)]"
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`h-[9px] w-[9px] flex-none rounded-full border-2 ${props.dotCls}`}
+        />
+        <span className={`min-w-0 flex-1 truncate ${props.nameCls}`}>
+          {props.name}
+        </span>
+        {props.meta}
+      </button>
+    </li>
   );
 }
 
