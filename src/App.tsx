@@ -1698,14 +1698,6 @@ export function App() {
                   </div>
                 )}
 
-              <p className="mt-2 text-xs text-[var(--dim)]">
-                {loadedMacro
-                  ? dirty
-                    ? `読み込み中：「${loadedMacro.name}」— 未保存の変更があります`
-                    : `読み込み中：「${loadedMacro.name}」`
-                  : "未保存の新規マクロです。"}
-              </p>
-
               {shareNotice && (
                 <div
                   role="status"

@@ -2118,21 +2118,16 @@ export function AutoBuild({
               </button>
             ))}
         </div>
-        <p className="mt-2 clear-both text-xs text-[var(--dim)]">
-            {loadedSet
-              ? dirty
-                ? `読み込み中：「${loadedSet.name}」— 未保存の変更があります（「セットを上書き保存」で反映されます）`
-                : `読み込み中：「${loadedSet.name}」`
-              : "未保存の新規セットです。"}
-            {statsDifferFromSet && (
-              <span
-                className="ml-1 rounded border border-[var(--border)] px-1 py-px"
-                title="作業ステータス（CP・作業精度・加工精度・食事／薬品）がセット保存時の値と異なります"
-              >
-                変更あり
-              </span>
-            )}
-        </p>
+        {statsDifferFromSet && (
+          <p className="mt-2 clear-both text-xs text-[var(--dim)]">
+            <span
+              className="rounded border border-[var(--border)] px-1 py-px"
+              title="作業ステータス（CP・作業精度・加工精度・食事／薬品）がセット保存時の値と異なります"
+            >
+              変更あり
+            </span>
+          </p>
+        )}
 
         <div className="mt-3">
           <label
