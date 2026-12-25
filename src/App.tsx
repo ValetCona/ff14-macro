@@ -1180,18 +1180,30 @@ export function App() {
 
   // ---- Manual-tab guide (see manualGuideStep above) ----
   // The trial case is スーパーエーテル (Lv70): a real, short recipe
-  // that the trial stats (CP 600 / 作業精度 5500 / 加工精度 5000, no
-  // food or medicine) complete in 4 steps. The sequence the guide
-  // walks the user through — イノベーション → 下地加工 →
-  // ビエルゴの祝福 → 模範作業 — is verified against calc.ts:
-  // 工数 1103 / 1080, 品質 4134 / 3600, CP 89 / 600, 残り耐久
-  // 40 / 80, completing on step 4 with no warnings.
-  const MANUAL_GUIDE_SKILLS = [
-    "イノベーション",
+  // that the trial stats (CP 400 / 作業精度 4500 / 加工精度 4000, no
+  // food or medicine) complete in 4 steps. The user adds only the
+  // first skill （真価） by hand and watches the status bar react;
+  // the guide then fills in the rest to show the finished state.
+  // Verified against calc.ts (difficulty "70"):
+  //   真価 alone: 品質 1818 / 3600, 使用CP 6 （残り 394), 残り耐久
+  //     70 / 80, インナークワイエット 2 — CP・品質・耐久・バフの
+  //     変化が全部見える。
+  //   Full sequence: 工数 1656 / 1080, 品質 4120 / 3600, 使用CP
+  //     85 / 400, 残り耐久 30 / 80, completing on step 4 with no
+  //     warnings.
+  // （確信 was the other first-step candidate, but at these stats
+  // its 300% progress （工数 1506) completes the craft on the spot,
+  // so it cannot open the guide.)
+  const MANUAL_GUIDE_FIRST_SKILL = "真価";
+  const MANUAL_GUIDE_SEQUENCE = [
+    "真価",
     "下地加工",
-    "ビエルゴの祝福",
+    "精密作業",
     "模範作業",
   ];
+  /** Step indices within manualGuideSteps below. */
+  const MANUAL_GUIDE_ADD_STEP = 4;
+  const MANUAL_GUIDE_AUTO_ADD_STEP = 5;
   const manualGuideActive = manualGuideStep !== null;
   const startManualGuide = () => {
     if (!draft) return;
@@ -1209,10 +1221,10 @@ export function App() {
     setDraft({
       id: null,
       name: "お試しレシピ（スーパーエーテル）",
-      recipeLevel: "70★〜★★★★",
-      cp: 600,
-      craftsmanship: 5500,
-      control: 5000,
+      recipeLevel: "70",
+      cp: 400,
+      craftsmanship: 4500,
+      control: 4000,
       durabilityMax: 80,
       requiredProgress: 1080,
       requiredQuality: 3600,
@@ -1249,17 +1261,16 @@ export function App() {
     // restored values.
     if (snapshot.profile) updateProfile(snapshot.profile);
   };
-  // The skill step is an action step: 次へ stays disabled until the
-  // sequence on screen actually completes the trial recipe (the
-  // specified 4 skills do; the gate is the outcome, not the exact
-  // keystrokes, so fixing a mistake with the row buttons is fine).
-  const manualGuideComplete =
+  // The add-a-skill step is an action step: 次へ stays disabled
+  // until the specified first skill （真価） heads the steps and the
+  // totals have actually moved. The gate is the outcome, not the
+  // exact keystrokes, so fixing a mistake with the row buttons is
+  // fine.
+  const manualGuideFirstAdded =
+    manualGuideActive &&
+    draft?.steps.find((s) => s !== "") === MANUAL_GUIDE_FIRST_SKILL &&
     sim !== null &&
-    sim.completeStep !== null &&
-    sim.failStep === null &&
-    sim.cpShortStep === null &&
-    (draft?.initialQuality ?? 0) + sim.totalQuality >=
-      (draft?.requiredQuality ?? 0);
+    (sim.totalCp > 0 || sim.totalProgress > 0 || sim.totalQuality > 0);
   const manualGuideSteps: GuideStep[] = [
     {
       target: '[data-guide="manual-top"]',
@@ -1270,7 +1281,7 @@ export function App() {
             手動構築は、スキルを1手ずつ自分で並べてマクロを作る画面です。上の欄で保存済みマクロの読み込みや新規作成ができます。
           </p>
           <p className="mt-1">
-            このガイドでは短いレシピ（スーパーエーテル）を例に、実際に4手の手順を組んで完成させます。ガイド中は今の下書きの代わりにお試しの値が入りますが、ガイドが終わると元の下書きに戻ります。
+            このガイドでは短いレシピ（スーパーエーテル）を例に進めます。まずスキルを1手だけ自分で追加して状態の変化を確認し、残りの手順はガイドが自動で追加して完成形を示します。ガイド中は今の下書きの代わりにお試しの値が入りますが、ガイドが終わると元の下書きに戻ります。
           </p>
         </>
       ),
@@ -1282,7 +1293,7 @@ export function App() {
         <>
           <p>ゲーム内のステータス画面の値を入れる欄です（自動構築と共通）。</p>
           <p className="mt-1">
-            ガイド中はお試しの値（600／5500／5000）が入っています。ガイドが終わると元の値に戻ります。
+            ガイド中はお試しの値（400／4500／4000）が入っています。ガイドが終わると元の値に戻ります。
           </p>
         </>
       ),
@@ -1306,44 +1317,42 @@ export function App() {
         <>
           <p>ゲーム内のレシピ画面の値を入れる欄です。</p>
           <p className="mt-1">
-            ガイド中はお試しレシピ（スーパーエーテル：製作難易度「70★〜★★★★」、耐久80・必要工数1080・最大品質3600・初期品質0）が入っています。初期品質はHQ素材で付く分です（使わない場合は0）。
+            ガイド中はお試しレシピ（スーパーエーテル：製作難易度「70」、耐久80・必要工数1080・最大品質3600・初期品質0）が入っています。初期品質はHQ素材で付く分です（使わない場合は0）。
           </p>
         </>
       ),
     },
     {
-      target: '[data-guide="manual-steps"]',
+      target: '[data-guide="manual-steps-status"]',
       title: "スキルを追加する",
-      nextDisabled: !manualGuideComplete,
-      nextHint: manualGuideComplete
-        ? "完成しました。「次へ」で結果の見方へ進みます。"
-        : "4つのスキルを順番に追加してください。完成すると「次へ」が押せます。",
+      nextDisabled: !manualGuideFirstAdded,
+      nextHint: manualGuideFirstAdded
+        ? "真価が追加され、状態が変わりました。「次へ」で残りのスキルを自動で追加します。"
+        : "「真価」を追加してください。追加すると「次へ」が押せます。",
       body: (
         <>
           <p>
-            「スキル一覧から追加」で開く一覧から、次の4つを順番にクリックして追加してください。
+            「スキル一覧から追加」で開く一覧から、「加工」の「真価」をクリックして、1手だけ追加してください。
           </p>
-          <ol className="mt-1 list-decimal pl-5">
-            {MANUAL_GUIDE_SKILLS.map((name) => (
-              <li key={name}>{name}</li>
-            ))}
-          </ol>
           <p className="mt-1">
-            追加したスキルは下の手順に並び、1手ごとに計算結果が更新されます。各行のボタンで並べ替えや削除もできます。
+            追加すると、手順の上にある「現在の状態」がその場で変わります。残りCPが394（使用6）になり、品質が1818に増え、残り耐久が70に減って、「最終手の後」にインナークワイエット2が付きます。
+          </p>
+          <p className="mt-1">
+            残りのスキルは次のステップでガイドが自動で追加します。続く下地加工では品質がさらに1454増えて3272になり、インナークワイエットも4に増えます。スキルを1手入れるごとに状態がどう変わるかを確認するのが、手動構築の基本です。
           </p>
         </>
       ),
     },
     {
-      target: "#manual-status-bar",
-      title: "現在の状態",
+      target: '[data-guide="manual-steps-status"]',
+      title: "残りのスキルを自動で追加",
       body: (
         <>
           <p>
-            手順の合計と判定を表示するバーです。残りCP・工数・品質・残り耐久と、「4手目で必要工数に到達」のような判定が一目で分かります。スクロールしても上に残るので、手順を編集しながら確認できます。
+            残りの3つのスキル（下地加工 → 精密作業 → 模範作業）をガイドが自動で追加しました。
           </p>
           <p className="mt-1">
-            指定の手順では工数1103／1080、品質4134／3600、使用CP89、残り耐久40で完成します。
+            成功するマクロでは、「現在の状態」はこのような表示になります。工数1656／1080、品質4120／3600でどちらも必要値に届き、「4手目で必要工数に到達」のバッジが付いています。使用CPは85、残り耐久は30です。バーはスクロールしても上に残るので、手順を編集しながらいつでも確認できます。
           </p>
         </>
       ),
@@ -1363,18 +1372,31 @@ export function App() {
       ),
     },
   ];
-  // The skill step works in the palette, so the palette is open on
-  // that step only (same pattern as the auto guide's drawer): it
-  // closes again as soon as the guide moves off the step, and the
-  // pre-guide state is restored when the guide ends (snapshot).
-  const manualGuideOnStepsStep =
-    manualGuideStep !== null &&
-    manualGuideSteps[manualGuideStep]?.target ===
-      '[data-guide="manual-steps"]';
+  // The add-a-skill step works in the palette, so the palette is
+  // open on that step only (same pattern as the auto guide's
+  // drawer): it closes again as soon as the guide moves off the
+  // step, and the pre-guide state is restored when the guide ends
+  // (snapshot).
+  const manualGuideOnAddStep = manualGuideStep === MANUAL_GUIDE_ADD_STEP;
   useEffect(() => {
     if (manualGuideStep === null) return;
-    setShowPalette(manualGuideOnStepsStep);
-  }, [manualGuideStep, manualGuideOnStepsStep]);
+    setShowPalette(manualGuideOnAddStep);
+  }, [manualGuideStep, manualGuideOnAddStep]);
+
+  // On the auto-add step the guide itself completes the sequence:
+  // whatever the steps look like when the step is entered (the one
+  // hand-added skill, possibly with stray edits), they are set to
+  // the verified sequence so the finished state on screen always
+  // matches the values the step text cites. Re-entering the step
+  // re-applies it, and the end-of-guide snapshot restore wipes the
+  // added skills anyway.
+  useEffect(() => {
+    if (manualGuideStep !== MANUAL_GUIDE_AUTO_ADD_STEP) return;
+    if (!draft) return;
+    const current = draft.steps.filter((s) => s !== "");
+    if (current.join("\n") === MANUAL_GUIDE_SEQUENCE.join("\n")) return;
+    setDraft({ ...draft, steps: [...MANUAL_GUIDE_SEQUENCE] });
+  }, [manualGuideStep, draft]);
 
   const reverse = useMemo(() => {
     if (!data || !draft || !params) return null;
@@ -2225,6 +2247,14 @@ export function App() {
                   hand-adding skills from the palette or editing
                   steps updates the numbers in view; the reverse
                   calculation is folded at the very bottom. */}
+              {/* Guide target wrapping the status bar and the steps
+                  area together: the manual guide's skill steps
+                  spotlight both at once, since adding a skill is
+                  only meaningful together with the totals it moves.
+                  The bar is the main column's last-but-one child and
+                  the steps area is the last, so wrapping the two
+                  does not change the bar's sticky range. */}
+              <div data-guide="manual-steps-status">
               <ManualStatusBar
                 sim={sim}
                 stepCount={draft.steps.filter((s) => s !== "").length}
@@ -2514,6 +2544,7 @@ export function App() {
                   手順がありません。
                 </p>
               )}
+              </div>
               </div>
                 </div>
                 {/* Side column: the wash background and the divider
