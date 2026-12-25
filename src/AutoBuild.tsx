@@ -2351,6 +2351,7 @@ export function AutoBuild({
                   label="耐久"
                   ariaLabel={`レシピ${i + 1} 耐久`}
                   value={row.durabilityMax}
+                  widthCls="w-20"
                   field={FIELDS.saveRecipeSet.items.durabilityMax}
                   onChange={(v) => updateRow(row.key, { durabilityMax: v })}
                 />
@@ -2359,6 +2360,7 @@ export function AutoBuild({
                   label="必要工数"
                   ariaLabel={`レシピ${i + 1} 必要工数`}
                   value={row.requiredProgress}
+                  widthCls="w-28"
                   field={FIELDS.saveRecipeSet.items.requiredProgress}
                   onChange={(v) => updateRow(row.key, { requiredProgress: v })}
                 />
@@ -2367,6 +2369,7 @@ export function AutoBuild({
                   label="最大品質"
                   ariaLabel={`レシピ${i + 1} 最大品質`}
                   value={row.requiredQuality}
+                  widthCls="w-28"
                   field={FIELDS.saveRecipeSet.items.requiredQuality}
                   onChange={(v) => updateRow(row.key, { requiredQuality: v })}
                 />
@@ -2376,6 +2379,7 @@ export function AutoBuild({
                   ariaLabel={`レシピ${i + 1} 初期品質`}
                   value={row.initialQuality}
                   placeholder="0"
+                  widthCls="w-28"
                   field={FIELDS.saveRecipeSet.items.initialQuality}
                   onChange={(v) => updateRow(row.key, { initialQuality: v })}
                 />
@@ -4208,6 +4212,7 @@ function RowNum({
   value,
   placeholder,
   field,
+  widthCls,
   onChange,
 }: {
   id: string;
@@ -4216,6 +4221,9 @@ function RowNum({
   value: number | null;
   placeholder?: string;
   field?: Record<string, string | number | boolean | undefined>;
+  /** Replaces inputCls's w-full; recipe figures are sized to their
+   *  digit count instead of the grid cell (2026-12-25). */
+  widthCls?: string;
   onChange: (v: number | null) => void;
 }) {
   return (
@@ -4229,7 +4237,7 @@ function RowNum({
         type="number"
         inputMode="numeric"
         {...field}
-        className={inputCls}
+        className={widthCls ? inputCls.replace("w-full", widthCls) : inputCls}
         value={value === null || Number.isNaN(value) ? "" : value}
         placeholder={placeholder}
         onChange={(e) => {

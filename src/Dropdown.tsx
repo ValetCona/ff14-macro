@@ -327,7 +327,7 @@ export function Dropdown({
             : active
               ? "bg-[var(--surface-alt)]"
               : ""
-        } ${active && selected ? "font-bold" : ""}`}
+        } ${active ? "font-bold" : ""}`}
         onMouseEnter={() => setActiveIndex(i)}
         onClick={() => commit(i)}
       >

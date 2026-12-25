@@ -2121,6 +2121,7 @@ export function App() {
                       id="durability-max"
                       label="初期耐久（最大値）"
                       value={draft.durabilityMax}
+                      widthCls="w-20"
                       onChange={(v) => update({ durabilityMax: v })}
                     />
                     <NumField
@@ -2128,6 +2129,7 @@ export function App() {
                       label="必要工数（任意）"
                       value={draft.requiredProgress}
                       placeholder="未入力"
+                      widthCls="w-28"
                       onChange={(v) => update({ requiredProgress: v })}
                     />
                     <NumField
@@ -2135,6 +2137,7 @@ export function App() {
                       label="最大品質（任意）"
                       value={draft.requiredQuality}
                       placeholder="未入力"
+                      widthCls="w-28"
                       onChange={(v) => update({ requiredQuality: v })}
                     />
                     <NumField
@@ -2142,6 +2145,7 @@ export function App() {
                       label="想定初期品質（任意）"
                       value={draft.initialQuality}
                       placeholder="0"
+                      widthCls="w-28"
                       onChange={(v) => update({ initialQuality: v })}
                     />
                   </div>
@@ -2195,7 +2199,6 @@ export function App() {
                   <h2 className="mb-2 text-sm font-bold">実効ステータスとアクション効率</h2>
                   <div className="grid gap-2 text-sm sm:grid-cols-2">
                     <div className="num">
-                      <span className="text-[var(--dim)]">実効ステータス：</span>
                       <strong>CP {effStats.cp}</strong>
                       {effStats.cp > baseStats.cp && (
                         <span className="text-[var(--dim)]">
@@ -3178,6 +3181,7 @@ function NumField({
   value,
   placeholder,
   field,
+  widthCls,
   onChange,
 }: {
   id: string;
@@ -3185,6 +3189,9 @@ function NumField({
   value: number | null;
   placeholder?: string;
   field?: Record<string, string | number | boolean | undefined>;
+  /** Replaces inputCls's w-full when the field's digit count wants a
+   *  narrower box than its grid cell (recipe figures, 2026-12-25). */
+  widthCls?: string;
   onChange: (v: number | null) => void;
 }) {
   return (
@@ -3197,7 +3204,7 @@ function NumField({
         type="number"
         inputMode="numeric"
         {...field}
-        className={inputCls}
+        className={widthCls ? inputCls.replace("w-full", widthCls) : inputCls}
         value={value === null || Number.isNaN(value) ? "" : value}
         placeholder={placeholder}
         onChange={(e) => {
@@ -3541,6 +3548,13 @@ function ManualStatusBar({
           }
           percent={cpMax > 0 ? (sim.cpRemaining / cpMax) * 100 : null}
           tone={sim.cpRemaining < 0 ? "bad" : "accent"}
+          barBackground={
+            sim.cpRemaining >= 21
+              ? CP_BAR_HIGH
+              : sim.cpRemaining > 10
+                ? CP_BAR_MID
+                : CP_BAR_LOW
+          }
         />
         <StatusMetric
           label="工数"
@@ -3566,6 +3580,7 @@ function ManualStatusBar({
               ? "good"
               : "accent"
           }
+          barBackground={PROGRESS_BAR_GRADIENT}
         />
         <StatusMetric
           label="品質"
@@ -3593,6 +3608,7 @@ function ManualStatusBar({
           tone={
             qualityGoal !== null && qualityNow >= qualityGoal ? "good" : "buff"
           }
+          barBackground={QUALITY_BAR_GRADIENT}
         />
         <StatusMetric
           label="残り耐久"
@@ -3641,11 +3657,7 @@ function ManualStatusBar({
                   : "")
               : "手順を入れると計算"
           }
-          percent={
-            durabilityGoal !== null && requiredDurability !== null
-              ? (requiredDurability / durabilityGoal) * 100
-              : null
-          }
+          hideBar
           tone={
             durabilityGoal !== null &&
             requiredDurability !== null &&
@@ -3694,20 +3706,41 @@ function ManualStatusBar({
   );
 }
 
+/* In-game gauge colors for the status bar (DESIGN.md §5 exception,
+   decided 2026-12-25 from the user's screenshots): CP switches by
+   absolute remaining amount, and progress/quality wear a gradient
+   painted on the fill element itself, so the full start→end sweep
+   always completes inside the current fill length, however short —
+   exactly how the game draws them. Fixed game-referential values,
+   deliberately not theme tokens. */
+const CP_BAR_HIGH = "#38bdf8";
+const CP_BAR_MID = "#eab308";
+const CP_BAR_LOW = "#ef4444";
+const PROGRESS_BAR_GRADIENT = "linear-gradient(90deg, #a3d635, #22c55e)";
+const QUALITY_BAR_GRADIENT = "linear-gradient(90deg, #1e88e5, #4dd0e1)";
+
 function StatusMetric({
   label,
   value,
   sub,
   percent,
   tone,
+  barBackground,
+  hideBar,
   className,
 }: {
   label: string;
   value: string;
   sub: string;
-  /** Bar fill; null = goal not entered, bar stays empty. */
-  percent: number | null;
+  /** Bar fill; null = goal not entered, bar stays empty.
+   *  Omitted when hideBar is set. */
+  percent?: number | null;
   tone: "accent" | "good" | "warn" | "bad" | "buff";
+  /** CSS background for the fill, overriding the tone color (the
+   *  in-game gauges above). */
+  barBackground?: string;
+  /** Render no gauge at all, value and sub only （必要耐久値）. */
+  hideBar?: boolean;
   /** Grid placement for the odd fifth metric on phone widths. */
   className?: string;
 }) {
@@ -3722,7 +3755,7 @@ function StatusMetric({
             ? "var(--buff)"
             : "var(--accent)";
   const width =
-    percent === null ? 0 : Math.min(100, Math.max(0, percent));
+    percent == null ? 0 : Math.min(100, Math.max(0, percent));
   return (
     <div className={`min-w-0 ${className ?? ""}`}>
       <div className="flex items-baseline justify-between gap-2">
@@ -3735,15 +3768,21 @@ function StatusMetric({
           {value}
         </span>
       </div>
-      <div
-        aria-hidden="true"
-        className="mt-px h-1 overflow-hidden rounded-full bg-[var(--track)] sm:mt-0.5 sm:h-1.5"
-      >
+      {!hideBar && (
         <div
-          className="h-full rounded-full"
-          style={{ width: `${width}%`, backgroundColor: barColor }}
-        />
-      </div>
+          aria-hidden="true"
+          className="mt-px h-1 overflow-hidden rounded-full bg-[var(--track)] sm:mt-0.5 sm:h-1.5"
+        >
+          <div
+            className="h-full rounded-full"
+            style={
+              barBackground
+                ? { width: `${width}%`, background: barBackground }
+                : { width: `${width}%`, backgroundColor: barColor }
+            }
+          />
+        </div>
+      )}
       <div className="num mt-px text-[11px] leading-tight text-[var(--dim)] sm:mt-0.5 sm:text-xs sm:leading-snug">
         {sub}
       </div>
