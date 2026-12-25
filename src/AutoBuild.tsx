@@ -1848,15 +1848,20 @@ export function AutoBuild({
   // and the post-run result list (name / steps / status) used to
   // show the same recipes twice, stacked, while a multi-recipe
   // individual run was publishing provisional entries. There is
-  // now ONE list, in the design sample's dot form: during a full
-  // individual run it is driven by the target rows (so waiting /
-  // running recipes have a row from the start and the list never
-  // changes height), afterwards by the result entries (rows stay
-  // in registration order either way, so the switch is seamless).
-  // Clicking a row selects it — the detail below and the macro in
-  // the copy area follow, through the same selectRow / selectEntry
-  // linkage the recipe rows and the old result list used. A single
-  // result shows no list; its detail stands alone, as before.
+  // now ONE list, in the design sample's dot form: during an
+  // individual run it is driven by the run's target rows (so
+  // waiting / running recipes have a row from the start and the
+  // list never changes height), afterwards by the result entries
+  // (rows stay in registration order either way, so the switch is
+  // seamless). Clicking a row selects it — the detail below and
+  // the macro in the copy area follow, through the same selectRow
+  // / selectEntry linkage the recipe rows and the old result list
+  // used. A single-recipe run shows the same list with exactly one
+  // row — a full run over one row, or a per-row build （このレシピ
+  // だけ）, whose list holds only its target row — instead of the
+  // old per-worker rows, so single and multi runs read the same
+  // way; the one row stays as the result index after the run, just
+  // like a multi-recipe list does.
   type StatusItem = {
     key: string | number;
     name: string;
@@ -1879,14 +1884,16 @@ export function AutoBuild({
           individualResults.entries.length - 1,
         )
       : -1;
-  const runningFullIndividual =
-    searching &&
-    !sharedSearch &&
-    searchingRowKey === null &&
-    rows.length > 1;
+  const runningIndividual = searching && !sharedSearch;
   let statusItems: StatusItem[] | null = null;
-  if (runningFullIndividual) {
-    statusItems = rows.map((row, rowIndex) => {
+  if (runningIndividual) {
+    const targetCount =
+      searchingRowKey === null
+        ? rows.length
+        : rows.filter((r) => r.key === searchingRowKey).length;
+    statusItems = rows.flatMap((row, rowIndex): StatusItem[] => {
+      if (searchingRowKey !== null && row.key !== searchingRowKey)
+        return [];
       const name = row.name.trim() || `レシピ${rowIndex + 1}`;
       const entry = individualResults?.entries.find((e) =>
         entryMatchesRow(e.snapshot, row, rowIndex),
@@ -1894,32 +1901,40 @@ export function AutoBuild({
       const entryIndex = entry
         ? (individualResults?.entries.indexOf(entry) ?? -1)
         : -1;
+      // Pool task labels are 「<name>：<pass>」, so match on the
+      // prefix; a lone target row needs no label match at all —
+      // while this list is up, that row IS the run.
       const active =
-        progressInfo?.activeTasks.some((t) => t.label === name) ??
-        false;
+        targetCount <= 1 ||
+        (progressInfo?.activeTasks.some(
+          (t) => t.label === name || t.label.startsWith(`${name}：`),
+        ) ??
+          false);
       const done = entry !== undefined && !entry.provisional;
-      return {
-        key: row.key,
-        name,
-        state: done
-          ? entry.verifyFailed
-            ? "verifyFailed"
-            : entry.result.found
-              ? "found"
-              : "notFound"
-          : entry
-            ? entry.result.found
-              ? "provisional"
-              : "provisionalNone"
-            : active
-              ? "running"
-              : "waiting",
-        steps: entry?.result.steps.length,
-        selected: entryIndex >= 0 && entryIndex === clampedEntryIndex,
-        onSelect: () => selectRow(row),
-      };
+      return [
+        {
+          key: row.key,
+          name,
+          state: done
+            ? entry.verifyFailed
+              ? "verifyFailed"
+              : entry.result.found
+                ? "found"
+                : "notFound"
+            : entry
+              ? entry.result.found
+                ? "provisional"
+                : "provisionalNone"
+              : active
+                ? "running"
+                : "waiting",
+          steps: entry?.result.steps.length,
+          selected: entryIndex >= 0 && entryIndex === clampedEntryIndex,
+          onSelect: () => selectRow(row),
+        },
+      ];
     });
-  } else if (individualResults && individualResults.entries.length > 1) {
+  } else if (individualResults && individualResults.entries.length >= 1) {
     statusItems = individualResults.entries.map((entry, i) => {
       const rowIndex = rows.findIndex((r, ri) =>
         entryMatchesRow(entry.snapshot, r, ri),
@@ -2957,7 +2972,7 @@ export function AutoBuild({
             </p>
             {progressInfo &&
               progressInfo.workers > 1 &&
-              (sharedSearch || searchingRowKey !== null || rows.length <= 1) && (
+              sharedSearch && (
               <ul
                 className="mt-3 space-y-1.5"
                 aria-label="並列探索の状況"
@@ -3106,8 +3121,8 @@ export function AutoBuild({
             )}
             {/* The selected entry's detail (DESIGN.md §9.3); the
                 per-recipe list that selects it is the unified
-                status list above. A single result shows its detail
-                directly, with no list. */}
+                status list above; a single result keeps its one
+                list row above the detail. */}
             {(() => {
               const i = Math.min(
                 selectedEntryIndex,

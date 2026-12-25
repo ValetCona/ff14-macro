@@ -17,6 +17,15 @@
 // without relying on scroll/resize events firing. The explanation
 // card stays position:fixed; only its above/below placement uses the
 // viewport-relative rect.
+//
+// Frame fit: the frame hugs the target's border box exactly (no
+// outset) and copies the target's corner radii, with the geometry
+// rounded to whole CSS pixels. An earlier version floated the frame
+// 6px outside the target; the undimmed strip of page background
+// between the target's own border and the frame's border then read
+// as a bright jagged outline (worst at the corners, where the
+// frame's fixed radius was not concentric with the target's), and
+// fractional coordinates made the 2px border anti-alias unevenly.
 
 import {
   useEffect,
@@ -48,6 +57,9 @@ interface Rect {
   viewLeft: number;
   width: number;
   height: number;
+  /** The target's own corner radii (computed longhands, TL/TR/BR/BL),
+   *  so the frame's corners are concentric with the target's. */
+  radius: [string, string, string, string];
 }
 
 const CARD_WIDTH = 360;
@@ -61,7 +73,11 @@ function sameRect(a: Rect, b: Rect): boolean {
     Math.abs(a.viewTop - b.viewTop) < 0.5 &&
     Math.abs(a.viewLeft - b.viewLeft) < 0.5 &&
     Math.abs(a.width - b.width) < 0.5 &&
-    Math.abs(a.height - b.height) < 0.5
+    Math.abs(a.height - b.height) < 0.5 &&
+    a.radius[0] === b.radius[0] &&
+    a.radius[1] === b.radius[1] &&
+    a.radius[2] === b.radius[2] &&
+    a.radius[3] === b.radius[3]
   );
 }
 
@@ -112,24 +128,46 @@ export function GuideOverlay({
         setRect((prev) => (prev === null ? prev : null));
       } else {
         const r = node.getBoundingClientRect();
+        const style = getComputedStyle(node);
         // Sections separated by a top border carry padding above
         // their content; including that strip makes the spotlight
         // look like it has a large blank area at the top (most
-        // noticeable on the 自動構築する step). Exclude the border
-        // and top padding so the frame hugs the content.
-        const style = getComputedStyle(node);
+        // noticeable on the 自動構築する step). For such a target —
+        // a divider line is its ONLY border — exclude the border
+        // and top padding so the frame hugs the content. A fully
+        // bordered box (e.g. the recipe row) is hugged as-is:
+        // insetting only its top edge left the frame asymmetric,
+        // slicing through the box's own top border while the other
+        // three sides floated outside it.
         const borderTop = parseFloat(style.borderTopWidth) || 0;
-        const topInset =
-          borderTop > 0
-            ? borderTop + (parseFloat(style.paddingTop) || 0)
-            : 0;
+        const dividerOnly =
+          borderTop > 0 &&
+          (parseFloat(style.borderLeftWidth) || 0) === 0 &&
+          (parseFloat(style.borderRightWidth) || 0) === 0 &&
+          (parseFloat(style.borderBottomWidth) || 0) === 0;
+        const topInset = dividerOnly
+          ? borderTop + (parseFloat(style.paddingTop) || 0)
+          : 0;
+        // Round the frame geometry to whole CSS pixels: at
+        // fractional offsets the 2px border anti-aliases unevenly
+        // (1px here, 3px there) and looks jagged. Width/height are
+        // derived from the rounded far edge so opposite sides stay
+        // consistent.
+        const docLeft = Math.round(r.left + window.scrollX);
+        const docTop = Math.round(r.top + topInset + window.scrollY);
         const next: Rect = {
-          docTop: r.top + topInset + window.scrollY,
-          docLeft: r.left + window.scrollX,
+          docTop,
+          docLeft,
           viewTop: r.top + topInset,
           viewLeft: r.left,
-          width: r.width,
-          height: r.height - topInset,
+          width: Math.round(r.right + window.scrollX) - docLeft,
+          height: Math.round(r.bottom + window.scrollY) - docTop,
+          radius: [
+            style.borderTopLeftRadius,
+            style.borderTopRightRadius,
+            style.borderBottomRightRadius,
+            style.borderBottomLeftRadius,
+          ],
         };
         setRect((prev) => (prev && sameRect(prev, next) ? prev : next));
       }
@@ -199,12 +237,16 @@ export function GuideOverlay({
         createPortal(
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute z-[60] rounded-lg border-2 border-[var(--accent)]"
+            className="pointer-events-none absolute z-[60] border-2 border-[var(--accent)]"
             style={{
-              top: rect.docTop - 6,
-              left: rect.docLeft - 6,
-              width: rect.width + 12,
-              height: rect.height + 12,
+              top: rect.docTop,
+              left: rect.docLeft,
+              width: rect.width,
+              height: rect.height,
+              borderTopLeftRadius: rect.radius[0],
+              borderTopRightRadius: rect.radius[1],
+              borderBottomRightRadius: rect.radius[2],
+              borderBottomLeftRadius: rect.radius[3],
               boxShadow: "0 0 0 9999px rgba(10, 10, 16, 0.66)",
             }}
           />,
