@@ -140,14 +140,15 @@
     flex: none;
     accent-color: var(--accent);
   }
-  /* Keyboard focus is always visible: a 2px accent ring on every
-     interactive element (DESIGN.md §3). :focus-visible keeps mouse
-     interaction ring-free, and no component removes the outline.
-     <select> is the one exception — it takes a border-color
-     change instead of the ring; see the unlayered rule after this
-     block for why. Text inputs/areas keep the offset ring: there
-     the caret and the on-screen keyboard make the focus state
-     explicit, and the ring is the conventional indicator. */
+  /* Keyboard focus is always visible (DESIGN.md §3).
+     :focus-visible keeps mouse interaction ring-free, and no
+     component removes the outline without a replacement. Buttons
+     and other non-form controls take the 2px accent ring below.
+     Form elements — <select>, text/number <input>, <textarea> —
+     instead take a border-color change (--border-strong →
+     --accent); see the unlayered rule after this block for why.
+     The ring read as too strong around a bordered field, and on
+     a <select> it could not read as one frame at all. */
   :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
@@ -199,26 +200,34 @@
   }
 }
 
-/* <select> focus is a border-color change, not the ring — and the
-   rule must live OUTSIDE the layers: the selects' border color is
-   set by a Tailwind utility (border-[var(--border-strong)]), which
-   sits in @layer utilities, so a layered rule here could never
-   override it, while unlayered author CSS wins over every layer.
-   Why not the ring: pixel measurement of the user's screenshots
-   (2026-12-25) showed the ring could not read as one frame on a
-   select. Even flush (outline-offset: 0, the earlier fix) the
-   focused select carried TWO concentric strokes — the element's
-   own 1px --border-strong border inside the 2px accent outline —
-   whose corner arcs anti-alias into white jaggies; and where the
+/* Form-element focus is a border-color change, not the ring —
+   and the rule must live OUTSIDE the layers: the fields' border
+   color is set by a Tailwind utility (border-[var(--border-strong)]),
+   which sits in @layer utilities, so a layered rule here could
+   never override it, while unlayered author CSS wins over every
+   layer. Why not the ring: first established for <select> by
+   pixel measurement of the user's screenshots (2026-12-25) —
+   even flush (outline-offset: 0, the earlier fix) the focused
+   select carried TWO concentric strokes — the element's own 1px
+   --border-strong border inside the 2px accent outline — whose
+   corner arcs anti-alias into white jaggies; and where the
    select touches an overflow:hidden ancestor's edge (the auto
-   tab's set-select row) the outline is clipped on those sides, so
-   the ring showed only in fragments and read as a detached second
-   frame floating outside the control. A border is painted as part
-   of the element itself: one stroke, never clipped, no second
-   arc. Keyboard visibility is kept — the border goes full accent
-   (#1b62b7 on white, 6.04:1) — and DESIGN.md §3 records selects
-   as the exception to the ring. */
-select:focus-visible {
+   tab's set-select row) the outline is clipped on those sides,
+   so the ring showed only in fragments and read as a detached
+   second frame floating outside the control. A border is painted
+   as part of the element itself: one stroke, never clipped, no
+   second arc. The user then found the border-color change calm
+   and the remaining offset ring on text/number inputs and
+   textareas comparatively loud, so the same treatment was
+   generalized to every form element (2026-12-25). Keyboard
+   visibility is kept — the border goes full accent (#1b62b7 on
+   white, 6.04:1) — and DESIGN.md §3 records the split: form
+   elements by border color, everything else by the ring.
+   Checkboxes/radios keep the ring (their affordance is the
+   accent-colored check, not a border), as does the file input. */
+select:focus-visible,
+input:not([type="checkbox"], [type="radio"], [type="file"]):focus-visible,
+textarea:focus-visible {
   outline: none;
   border-color: var(--accent);
 }

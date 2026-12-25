@@ -3904,15 +3904,22 @@ function ClosestComboProposal({
 }
 
 /** One row of the unified per-recipe status list (progress during
- *  a run, results after it). The flash is a trial (2026-12-25):
- *  when the row's progress signature changes — a state transition
- *  or a better provisional step count — the row briefly tints with
- *  --flash so an update is felt without watching the numbers. It
- *  is deliberately restrained: at most one flash per row per
- *  800ms, none on first appearance, none under reduced-motion,
- *  and driven through the Web Animations API so a re-render (or
- *  the row holding keyboard focus) is never disturbed. If it
- *  reads as noise on the real device it comes back out. */
+ *  a run, results after it). Selection is shown by the accent
+ *  frame alone (plus the semibold name), never by a fill: --flash
+ *  and --accent-soft are near-identical tints, so when the first
+ *  finished row was auto-selected its sustained fill read as a
+ *  flash that never ended. With the fill gone, a tinted row
+ *  unambiguously means "this row just updated". The flash is a
+ *  trial (2026-12-25): when the row's progress signature changes
+ *  — a state transition or a better provisional step count — the
+ *  row briefly tints with --flash so an update is felt without
+ *  watching the numbers. Selection is NOT part of the signature,
+ *  so selecting a row never flashes it. It is deliberately
+ *  restrained: at most one flash per row per 800ms, none on
+ *  first appearance, none under reduced-motion, and driven
+ *  through the Web Animations API so a re-render (or the row
+ *  holding keyboard focus) is never disturbed. If it reads as
+ *  noise on the real device it comes back out. */
 function StatusListRow(props: {
   name: string;
   dotCls: string;
@@ -3953,10 +3960,10 @@ function StatusListRow(props: {
         type="button"
         aria-pressed={props.selected}
         onClick={props.onSelect}
-        className={`flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-[7px] text-left text-[13.5px] ${
+        className={`flex w-full items-center gap-2 rounded-[var(--radius-sm)] border px-2 py-[6px] text-left text-[13.5px] ${
           props.selected
-            ? "bg-[var(--accent-soft)]"
-            : "hover:bg-[var(--surface)]"
+            ? "border-[var(--accent)]"
+            : "border-transparent hover:bg-[var(--surface)]"
         }`}
       >
         <span
