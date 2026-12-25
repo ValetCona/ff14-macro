@@ -3718,12 +3718,14 @@ function ManualStatusBar({
    itself, so the full start→end sweep always completes inside the
    current fill length, however short — exactly how the game draws
    them. Fixed game-referential values, deliberately not theme
-   tokens. */
-const CP_BAR_GRADIENT = "linear-gradient(90deg, #d8b4fe, #9333ea)";
+   tokens. The sweep direction of the CP and progress gradients was
+   reversed later the same day on the user's real-device check
+   (deep color at the left edge, light color at the right). */
+const CP_BAR_GRADIENT = "linear-gradient(90deg, #9333ea, #d8b4fe)";
 const DURABILITY_BAR_HIGH = "#38bdf8";
 const DURABILITY_BAR_MID = "#eab308";
 const DURABILITY_BAR_LOW = "#ef4444";
-const PROGRESS_BAR_GRADIENT = "linear-gradient(90deg, #a3d635, #22c55e)";
+const PROGRESS_BAR_GRADIENT = "linear-gradient(90deg, #22c55e, #a3d635)";
 const QUALITY_BAR_GRADIENT = "linear-gradient(90deg, #1e88e5, #4dd0e1)";
 
 function StatusMetric({
