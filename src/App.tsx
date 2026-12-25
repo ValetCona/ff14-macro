@@ -3548,13 +3548,7 @@ function ManualStatusBar({
           }
           percent={cpMax > 0 ? (sim.cpRemaining / cpMax) * 100 : null}
           tone={sim.cpRemaining < 0 ? "bad" : "accent"}
-          barBackground={
-            sim.cpRemaining >= 21
-              ? CP_BAR_HIGH
-              : sim.cpRemaining > 10
-                ? CP_BAR_MID
-                : CP_BAR_LOW
-          }
+          barBackground={CP_BAR_GRADIENT}
         />
         <StatusMetric
           label="工数"
@@ -3635,6 +3629,15 @@ function ManualStatusBar({
               ? (sim.finalDurability / durabilityGoal) * 100
               : null
           }
+          barBackground={
+            sim.finalDurability === null
+              ? undefined
+              : sim.finalDurability >= 21
+                ? DURABILITY_BAR_HIGH
+                : sim.finalDurability > 10
+                  ? DURABILITY_BAR_MID
+                  : DURABILITY_BAR_LOW
+          }
           tone={
             sim.failStep !== null
               ? "bad"
@@ -3707,15 +3710,19 @@ function ManualStatusBar({
 }
 
 /* In-game gauge colors for the status bar (DESIGN.md §5 exception,
-   decided 2026-12-25 from the user's screenshots): CP switches by
-   absolute remaining amount, and progress/quality wear a gradient
-   painted on the fill element itself, so the full start→end sweep
-   always completes inside the current fill length, however short —
-   exactly how the game draws them. Fixed game-referential values,
-   deliberately not theme tokens. */
-const CP_BAR_HIGH = "#38bdf8";
-const CP_BAR_MID = "#eab308";
-const CP_BAR_LOW = "#ef4444";
+   decided 2026-12-25 from the user's screenshots; assignment
+   corrected the same day — the threshold colors belong to remaining
+   durability, not CP): CP wears the game's purple gradient, remaining
+   durability switches by absolute amount, and progress/quality wear
+   a gradient too. Every gradient is painted on the fill element
+   itself, so the full start→end sweep always completes inside the
+   current fill length, however short — exactly how the game draws
+   them. Fixed game-referential values, deliberately not theme
+   tokens. */
+const CP_BAR_GRADIENT = "linear-gradient(90deg, #d8b4fe, #9333ea)";
+const DURABILITY_BAR_HIGH = "#38bdf8";
+const DURABILITY_BAR_MID = "#eab308";
+const DURABILITY_BAR_LOW = "#ef4444";
 const PROGRESS_BAR_GRADIENT = "linear-gradient(90deg, #a3d635, #22c55e)";
 const QUALITY_BAR_GRADIENT = "linear-gradient(90deg, #1e88e5, #4dd0e1)";
 
