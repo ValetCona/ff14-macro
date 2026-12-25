@@ -18,14 +18,19 @@
 // card stays position:fixed; only its above/below placement uses the
 // viewport-relative rect.
 //
-// Frame fit: the frame hugs the target's border box exactly (no
-// outset) and copies the target's corner radii, with the geometry
-// rounded to whole CSS pixels. An earlier version floated the frame
-// 6px outside the target; the undimmed strip of page background
-// between the target's own border and the frame's border then read
-// as a bright jagged outline (worst at the corners, where the
-// frame's fixed radius was not concentric with the target's), and
-// fractional coordinates made the 2px border anti-alias unevenly.
+// Frame fit: the dim's cutout floats OUTSET px outside the target's
+// border box, with the geometry rounded to whole CSS pixels and
+// each corner radius grown by exactly OUTSET, so the cutout's
+// corners are concentric with the target's and the undimmed strip
+// between the target's border and the cutout's edge is a uniform
+// OUTSET wide on every side. The frame draws no border of its own:
+// on targets that carry their own accent border (the selected
+// recipe row) two outlines overlapped and competed, so the target
+// is marked by the cutout's edge alone. History: a 6px outset with
+// a fixed (non-concentric) radius and fractional coordinates left
+// that strip uneven — worst at the corners — where it read as a
+// bright jagged outline; hugging the border box exactly (no outset)
+// fixed the jaggies but felt cramped.
 
 import {
   useEffect,
@@ -57,10 +62,16 @@ interface Rect {
   viewLeft: number;
   width: number;
   height: number;
-  /** The target's own corner radii (computed longhands, TL/TR/BR/BL),
-   *  so the frame's corners are concentric with the target's. */
+  /** The cutout's corner radii (TL/TR/BR/BL): the target's computed
+   *  radii grown by OUTSET per corner, so the corners are concentric
+   *  with the target's. */
   radius: [string, string, string, string];
 }
+
+/** Gap between the target's border box and the spotlight frame, on
+ *  every side. The frame's corner radii grow by the same amount so
+ *  the strip stays uniform around the corners too. */
+const OUTSET = 4;
 
 const CARD_WIDTH = 360;
 // Rough card height used only to decide above/below placement.
@@ -79,6 +90,35 @@ function sameRect(a: Rect, b: Rect): boolean {
     a.radius[2] === b.radius[2] &&
     a.radius[3] === b.radius[3]
   );
+}
+
+/** Parse one corner's computed border-radius ("8px", "8px 4px", or
+ *  a percentage resolved against the box) into [horizontal,
+ *  vertical] pixel radii. */
+function parseRadiusCorner(
+  value: string,
+  width: number,
+  height: number,
+): [number, number] {
+  const parts = value.trim().split(/\s+/);
+  const toPx = (token: string, basis: number): number => {
+    if (token.endsWith("%")) return ((parseFloat(token) || 0) / 100) * basis;
+    return parseFloat(token) || 0;
+  };
+  const h = toPx(parts[0] ?? "0px", width);
+  const v = toPx(parts[1] ?? parts[0] ?? "0px", height);
+  return [h, v];
+}
+
+/** Format a corner radius grown by OUTSET. The concentric formula
+ *  grows the horizontal and vertical radii by the gap on their own
+ *  axes; both grow by OUTSET here because the gap is uniform. */
+function grownRadius(value: string, width: number, height: number): string {
+  const [h, v] = parseRadiusCorner(value, width, height);
+  const clean = (n: number) => Math.round(n * 100) / 100;
+  const gh = clean(h + OUTSET);
+  const gv = clean(v + OUTSET);
+  return gh === gv ? `${gh}px` : `${gh}px ${gv}px`;
 }
 
 export function GuideOverlay({
@@ -134,11 +174,12 @@ export function GuideOverlay({
         // look like it has a large blank area at the top (most
         // noticeable on the 自動構築する step). For such a target —
         // a divider line is its ONLY border — exclude the border
-        // and top padding so the frame hugs the content. A fully
-        // bordered box (e.g. the recipe row) is hugged as-is:
+        // and top padding so the frame wraps the content. A fully
+        // bordered box (e.g. the recipe row) is framed as-is:
         // insetting only its top edge left the frame asymmetric,
         // slicing through the box's own top border while the other
-        // three sides floated outside it.
+        // three sides floated outside it. The outset below applies
+        // around whichever region this leaves.
         const borderTop = parseFloat(style.borderTopWidth) || 0;
         const dividerOnly =
           borderTop > 0 &&
@@ -148,25 +189,33 @@ export function GuideOverlay({
         const topInset = dividerOnly
           ? borderTop + (parseFloat(style.paddingTop) || 0)
           : 0;
-        // Round the frame geometry to whole CSS pixels: at
-        // fractional offsets the 2px border anti-aliases unevenly
-        // (1px here, 3px there) and looks jagged. Width/height are
-        // derived from the rounded far edge so opposite sides stay
-        // consistent.
-        const docLeft = Math.round(r.left + window.scrollX);
-        const docTop = Math.round(r.top + topInset + window.scrollY);
+        // The cutout sits OUTSET px outside the (top-inset) target
+        // box on every side. Round the cutout geometry to whole CSS
+        // pixels: at fractional offsets its edge anti-aliases
+        // unevenly (a soft step here, a hard one there) and looks
+        // jagged. Because
+        // OUTSET is an integer, each frame edge lands exactly OUTSET
+        // beyond the pixel-snapped target edge, so the undimmed
+        // strip is a uniform OUTSET wide on all four sides;
+        // width/height are derived from the rounded far edge so
+        // opposite sides stay consistent. The corner radii grow by
+        // OUTSET per corner (grownRadius), keeping them concentric
+        // with the target's — a fixed radius would pinch the strip
+        // at the corners and widen it along the sides.
+        const docLeft = Math.round(r.left - OUTSET + window.scrollX);
+        const docTop = Math.round(r.top + topInset - OUTSET + window.scrollY);
         const next: Rect = {
           docTop,
           docLeft,
-          viewTop: r.top + topInset,
-          viewLeft: r.left,
-          width: Math.round(r.right + window.scrollX) - docLeft,
-          height: Math.round(r.bottom + window.scrollY) - docTop,
+          viewTop: docTop - window.scrollY,
+          viewLeft: docLeft - window.scrollX,
+          width: Math.round(r.right + OUTSET + window.scrollX) - docLeft,
+          height: Math.round(r.bottom + OUTSET + window.scrollY) - docTop,
           radius: [
-            style.borderTopLeftRadius,
-            style.borderTopRightRadius,
-            style.borderBottomRightRadius,
-            style.borderBottomLeftRadius,
+            grownRadius(style.borderTopLeftRadius, r.width, r.height),
+            grownRadius(style.borderTopRightRadius, r.width, r.height),
+            grownRadius(style.borderBottomRightRadius, r.width, r.height),
+            grownRadius(style.borderBottomLeftRadius, r.width, r.height),
           ],
         };
         setRect((prev) => (prev && sameRect(prev, next) ? prev : next));
@@ -237,7 +286,7 @@ export function GuideOverlay({
         createPortal(
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute z-[60] border-2 border-[var(--accent)]"
+            className="pointer-events-none absolute z-[60]"
             style={{
               top: rect.docTop,
               left: rect.docLeft,
