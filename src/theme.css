@@ -15,6 +15,10 @@
   --text-2xl--line-height: 32px;
   --text-3xl: 30px;
   --text-3xl--line-height: 36px;
+  /* The radius scale itself lives in the :root variables below
+     (DESIGN.md §4): Tailwind's rounded-* utilities resolve through
+     the same --radius-* names, and the unlayered :root values win
+     over the @theme defaults, so the scale is set in one place. */
 }
 
 :root {
@@ -24,8 +28,12 @@
   --surface-alt: #f4f5f8;
   --text: #1c1e26;
   --dim: #5d6272;
-  --border: #d4d7e0;
-  --accent: #9a7b14;
+  --border-strong: #7d8299;
+  --border-subtle: #d4d7e0;
+  --border: var(--border-subtle);
+  --accent: #1b62b7;
+  --accent-hover: #175398;
+  --accent-active: #124578;
   --on-accent: #ffffff;
   --good: #3f7d33;
   --bad: #c93a17;
@@ -34,7 +42,19 @@
   --warn-bg: #fdf3d7;
   --buff: #1f7a72;
   --buff-bg: #e2f2f0;
-  --radius: 10px;
+  /* State and track tokens (DESIGN.md §2.4 / §5, formalized
+     2026-12-25): --track is the groove of progress bars and meters
+     and sits outside the surface tiers; --accent-soft is the
+     sustained wash of a selected row; --flash is the one-shot
+     tint that signals a result update. */
+  --track: #e9ebf1;
+  --accent-soft: #e2edfa;
+  --flash: #e8f1fc;
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-full: 9999px;
+  --radius: var(--radius-md);
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface-alt);
   --space-muted: var(--dim);
@@ -49,9 +69,13 @@
     --surface-alt: #232633;
     --text: #e8e6df;
     --dim: #9aa0b4;
-    --border: #333748;
-    --accent: #c9a227;
-    --on-accent: #1a1607;
+    --border-strong: #6e7692;
+    --border-subtle: #333748;
+    --border: var(--border-subtle);
+    --accent: #4493f8;
+    --accent-hover: #5ea9ff;
+    --accent-active: #79b8ff;
+    --on-accent: #101623;
     --good: #7fb069;
     --bad: #ff7a52;
     --bad-bg: #3a1f18;
@@ -59,6 +83,47 @@
     --warn-bg: #38300f;
     --buff: #5aa9a3;
     --buff-bg: #1c2f30;
+    --track: #2b2f40;
+    --accent-soft: #20344d;
+    --flash: #22406b;
+  }
+}
+
+/* DESIGN.md §4: the whole radius scale steps down at PC widths —
+   same 1024px boundary as the two-pane layout. TRIAL values
+   (2026-12-25): after the first step-down the corners still read
+   too round on the real device, so the scale now aims at the AWS
+   console's feel — a 1px-order radius that never looks angular.
+   The user re-tunes from the deployed build; until then these
+   numbers are provisional. --radius-full is shape-bearing
+   (switches, badges, progress) and stays. Every radius in the app
+   resolves through these variables (Tailwind's rounded-*
+   utilities included), so this one block moves the whole scale. */
+@media (min-width: 1024px) {
+  :root {
+    --radius-sm: 2px;
+    --radius-md: 4px;
+    --radius-lg: 8px;
+  }
+}
+
+/* Detailed-settings drawer (DESIGN.md §9.2): a non-modal panel that
+   slides in from the right edge. Mounted only while open, so the
+   entrance animation is the whole transition. */
+@keyframes drawer-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+.drawer-panel {
+  animation: drawer-in 0.22s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .drawer-panel {
+    animation: none;
   }
 }
 
@@ -73,6 +138,21 @@
     width: 1rem;
     height: 1rem;
     flex: none;
+    accent-color: var(--accent);
+  }
+  /* Keyboard focus is always visible (DESIGN.md §3).
+     :focus-visible keeps mouse interaction ring-free, and no
+     component removes the outline without a replacement. Buttons
+     and other non-form controls take the 2px accent ring below.
+     Form elements — dropdown fields, text/number <input>,
+     <textarea> — instead take a border-color change
+     (--border-strong → --accent); see the unlayered rule after
+     this block for why.
+     The ring read as too strong around a bordered field, and on
+     a <select> it could not read as one frame at all. */
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
   /* Everything clickable gets the pointer cursor (Tailwind v4's
      preflight leaves buttons with the default cursor); disabled
@@ -101,9 +181,85 @@
   body {
     font-family: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP",
       system-ui, sans-serif;
+    /* The canvas behind the app (overscroll, the moment before
+       hydration) should read as the page background in both
+       schemes, never as the browser's default white. The frame's
+       top spacing lives in the root container's padding (App.tsx)
+       precisely so no collapsed-margin strip can expose this
+       canvas in normal flow either. */
+    background-color: var(--bg);
+    /* The detailed-settings drawer now slides in from the app
+       frame's right edge (step 2.5); during its entrance animation
+       it overshoots past the frame. Clip the page horizontally so
+       that never becomes a scrollbar. `clip` (unlike `hidden`)
+       creates no scroll container, so position: sticky keeps
+       working against the viewport. */
+    overflow-x: clip;
   }
   .num {
     font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Form-element focus is a border-color change, not the ring —
+   and the rule must live OUTSIDE the layers: the fields' border
+   color is set by a Tailwind utility (border-[var(--border-strong)]),
+   which sits in @layer utilities, so a layered rule here could
+   never override it, while unlayered author CSS wins over every
+   layer. Why not the ring: first established for <select> by
+   pixel measurement of the user's screenshots (2026-12-25) —
+   even flush (outline-offset: 0, the earlier fix) the focused
+   select carried TWO concentric strokes — the element's own 1px
+   --border-strong border inside the 2px accent outline — whose
+   corner arcs anti-alias into white jaggies; and where the
+   select touches an overflow:hidden ancestor's edge (the auto
+   tab's set-select row) the outline is clipped on those sides,
+   so the ring showed only in fragments and read as a detached
+   second frame floating outside the control. A border is painted
+   as part of the element itself: one stroke, never clipped, no
+   second arc. The user then found the border-color change calm
+   and the remaining offset ring on text/number inputs and
+   textareas comparatively loud, so the same treatment was
+   generalized to every form element (2026-12-25). Keyboard
+   visibility is kept — the border goes full accent (#1b62b7 on
+   white, 6.04:1) — and DESIGN.md §3 records the split: form
+   elements by border color, everything else by the ring.
+   Checkboxes/radios keep the ring (their affordance is the
+   accent-colored check, not a border), as does the file input.
+   Since the dropdowns became a custom listbox (Dropdown.tsx,
+   2026-12-25), the same treatment reaches them through the
+   .dropdown-field class: a <button> would otherwise take the
+   non-form ring. The open state (data-open) wears the accent
+   border too, like a native select's open field. */
+.dropdown-field:focus-visible,
+.dropdown-field[data-open="true"],
+input:not([type="checkbox"], [type="radio"], [type="file"]):focus-visible,
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* Result-update flash (step 2.5, from the design sample): when the
+   displayed result is replaced — a provisional result improving, a
+   final result landing, or the user switching the selected entry —
+   the detail header briefly tints and fades, so the eye catches
+   what changed without any layout movement. Applied to a keyed
+   element so a change of key replays it. */
+.result-flash {
+  animation: result-flash 1.2s ease;
+  border-radius: var(--radius-sm);
+}
+@keyframes result-flash {
+  0% {
+    background-color: var(--flash);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .result-flash {
+    animation: none;
   }
 }
 

@@ -9,12 +9,13 @@ import { useRef, useState, type Ref } from "react";
 import type { SkillDef } from "./calc";
 import { copyText } from "./clipboard";
 import { Note } from "./Note";
+import { Dropdown } from "./Dropdown";
 
 const inputCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]";
 
 const smallBtnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] disabled:opacity-40";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-40";
 
 // Wait values come from the skill master and may be fractional (e.g. 2.5);
 // trim floating-point noise for <wait.X> and time displays.
@@ -120,24 +121,40 @@ export function MacroTextSection({
       }`}
     >
       <div className="mb-1 flex flex-wrap items-center gap-x-4 gap-y-1">
-        <h2 className="text-base font-bold">
+        <h2 className="text-[13px] font-bold text-[var(--dim)]">
           {title}
           {chunks.length > 1 && `（${chunks.length}個に分割／1マクロ15行まで）`}
         </h2>
-        <span className="flex items-center gap-2">
-          <input
-            id={`${idPrefix}-macro-split-se`}
-            type="checkbox"
-            checked={splitSeOn}
-            onChange={(e) => onSplitSeChange(e.target.checked)}
-          />
-          <label
-            htmlFor={`${idPrefix}-macro-split-se`}
-            className="text-sm font-bold"
+        {/* One switch for the whole macro text (DESIGN.md §11 #6):
+            the setting's unit is the copy-paste area as a whole, not
+            each 15-line frame. A switch is a legitimate --radius-full
+            use (the shape itself carries the meaning). */}
+        <button
+          type="button"
+          role="switch"
+          id={`${idPrefix}-macro-split-se`}
+          aria-checked={splitSeOn}
+          onClick={() => onSplitSeChange(!splitSeOn)}
+          className="flex items-center gap-2"
+        >
+          <span
+            aria-hidden="true"
+            className={`relative h-6 w-11 flex-none rounded-full transition-colors ${
+              splitSeOn
+                ? "bg-[var(--accent)]"
+                : "border border-[var(--border-strong)] bg-[var(--surface-alt)]"
+            }`}
           >
-            マクロ分割SE（効果音）
-          </label>
-        </span>
+            <span
+              className={`absolute top-1/2 h-5 w-5 -translate-y-1/2 rounded-full transition-all ${
+                splitSeOn
+                  ? "left-[22px] bg-[var(--on-accent)]"
+                  : "left-[2px] bg-[var(--dim)]"
+              }`}
+            />
+          </span>
+          <span className="text-sm font-bold">マクロ分割SE（効果音）</span>
+        </button>
       </div>
       {sourceLabel && chunks.length > 0 && (
         <p className="mb-1 text-sm text-[var(--dim)]">{sourceLabel}</p>
@@ -177,8 +194,9 @@ export function MacroTextSection({
               textareaRefs.current[ci] = el;
             }}
             aria-label={`マクロ${ci + 1}のテキスト`}
-            className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+            className="w-full overflow-x-auto whitespace-pre rounded-[var(--radius-sm)] border-[1.5px] border-[var(--border-strong)] bg-[var(--surface)] p-3 font-mono text-[12.5px] leading-[1.7] text-[var(--text)]"
             rows={chunkLines.length}
+            wrap="off"
             readOnly
             value={chunkLines.join("\n")}
             onFocus={(e) => e.currentTarget.select()}
@@ -225,12 +243,9 @@ export function ProductionPlan({
     return m > 0 ? `約${m}分${sec}秒` : `約${sec}秒`;
   };
   return (
-    <section
-      aria-label="製作計画"
-      className="mt-4 rounded-lg border border-[var(--border)] p-3"
-    >
+    <section aria-label="製作計画" className="mt-6">
       <details>
-        <summary className="cursor-pointer text-base font-bold">
+        <summary className="cursor-pointer text-sm font-bold">
           製作計画
         </summary>
         <div className="num mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
@@ -255,19 +270,22 @@ export function ProductionPlan({
               onChange={(e) => setOverhead(e.target.value)}
             />
           </label>
-          <label className="flex items-center gap-1">
+          <span className="flex items-center gap-1">
             食事効果時間延長
-            <select
-              className={inputCls}
+            <Dropdown
+              ariaLabel="食事効果時間延長"
+              fieldClassName="px-2 py-1 text-sm"
+              listSize="sm"
               value={extension}
-              onChange={(e) => setExtension(e.target.value)}
-            >
-              <option value="0">なし</option>
-              <option value="5">Ⅰ（+5分）</option>
-              <option value="10">Ⅱ（+10分）</option>
-              <option value="15">Ⅲ（+15分）</option>
-            </select>
-          </label>
+              onChange={setExtension}
+              options={[
+                { value: "0", label: "なし" },
+                { value: "5", label: "Ⅰ（+5分）" },
+                { value: "10", label: "Ⅱ（+10分）" },
+                { value: "15", label: "Ⅲ（+15分）" },
+              ]}
+            />
+          </span>
           <label className="flex items-center gap-1">
             <input
               type="checkbox"

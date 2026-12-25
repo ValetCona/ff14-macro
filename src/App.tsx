@@ -26,6 +26,7 @@ import {
 } from "./MacroText";
 import { copyText } from "./clipboard";
 import { Note } from "./Note";
+import { Dropdown } from "./Dropdown";
 import { BackupSection } from "./Backup";
 import {
   FOOD_PRESETS,
@@ -369,11 +370,11 @@ function snapshotFromDraft(
 }
 
 const inputCls =
-  "w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)] num";
+  "w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)] num";
 const btnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] disabled:opacity-50";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-50";
 const smallBtnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] disabled:opacity-40";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-40";
 
 /** Lodestone diary template: the same reverse-calculated requirements
  *  in diary markup, ready to paste into a Lodestone blog post, in the
@@ -1491,19 +1492,45 @@ export function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      <main className="mx-auto max-w-5xl px-3 pb-16 sm:px-4">
-        <header className="pb-1 pt-4">
+    <div className="min-h-screen bg-[var(--bg)] pt-3 text-[var(--text)] sm:pt-4">
+      <main className="mx-auto max-w-5xl px-3 pb-16 sm:px-4 lg:max-w-[1240px]">
+        {/* App frame (step 2.5, following the design sample): the
+            whole tool — header, tab row, panes — sits inside one
+            bordered surface. `relative` makes this frame the anchor
+            for the detailed-settings drawer, which now opens at
+            the frame's right edge instead of the browser window's.
+            The gap above the frame is this root's padding, NOT a
+            margin on the frame: a top margin here collapses
+            through main / this div / #root (none has padding or a
+            border to stop it) and the strip it leaves shows the
+            body's white canvas instead of --bg. */}
+        <div className="relative rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)]">
+        <header className="flex items-end justify-between gap-2 px-4 pb-1 pt-4 sm:px-6">
           <h1 className="text-xl font-bold tracking-wide sm:text-2xl">
             FF14マクロ構築ツール
           </h1>
+          {/* The logic doc is demoted out of the tab row (DESIGN.md
+              §9.5): a tertiary link at the header's right end — visible
+              but not a peer of the two build tabs. */}
+          <button
+            type="button"
+            aria-pressed={tab === "logic"}
+            onClick={() => setTab("logic")}
+            className={`flex-none rounded-md px-2 py-1.5 text-sm text-[var(--accent)] hover:bg-[var(--surface-alt)] ${
+              tab === "logic" ? "bg-[var(--surface-alt)] font-bold" : ""
+            }`}
+          >
+            計算ロジック解説
+          </button>
         </header>
-        <nav aria-label="画面切り替え" className="flex flex-wrap gap-1 pt-2">
+        <nav
+          aria-label="画面切り替え"
+          className="mt-1 flex gap-1 border-b border-[var(--border-subtle)] px-2 sm:px-4"
+        >
           {(
             [
               ["manual", "手動構築"],
               ["auto", "自動構築"],
-              ["logic", "計算ロジック解説"],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -1514,40 +1541,65 @@ export function App() {
                 if (key === "auto") setVisitedAuto(true);
                 setTab(key);
               }}
-              className={`rounded-t-lg px-2 py-2 text-xs font-bold sm:px-3 sm:text-sm ${
+              className={`relative px-3 py-3 text-sm font-semibold sm:text-[15px] ${
                 tab === key
-                  ? "bg-[var(--surface)] text-[var(--accent)]"
-                  : "text-[var(--dim)]"
+                  ? "text-[var(--text)]"
+                  : "text-[var(--dim)] hover:text-[var(--text)]"
               }`}
             >
               {label}
+              {tab === key && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-3 bottom-[-1px] h-[3px] bg-[var(--accent)]"
+                />
+              )}
             </button>
           ))}
         </nav>
 
-        <div className="rounded-b-lg rounded-tr-lg bg-[var(--surface)] p-3 shadow-sm sm:p-4">
-          {tab === "logic" && <LogicDoc />}
+        <div>
+          {tab === "logic" && (
+            <div className="mx-auto max-w-4xl p-4 sm:p-6">
+              <LogicDoc />
+            </div>
+          )}
 
           {draft && sim && (
             <div hidden={tab !== "manual"}>
+              {/* Supporting pane (DESIGN.md §9.1): at lg the inputs
+                  stay in the main (left) column and the macro text /
+                  share / production plan / reverse calculation move
+                  to a sticky side column. Below lg both wrappers are
+                  plain blocks, so the current reading order is kept
+                  exactly. */}
+              <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(320px,360px)] lg:items-start lg:gap-0">
+                <div className="min-w-0 p-4 sm:p-6">
               <div className="flex flex-wrap items-center gap-2">
-                <label className="sr-only" htmlFor="macro-select">
+                <label
+                  id="macro-select-label"
+                  className="sr-only"
+                  htmlFor="macro-select"
+                >
                   保存済みマクロ
                 </label>
-                <select
+                <Dropdown
                   id="macro-select"
-                  className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs"
+                  ariaLabelledBy="macro-select-label"
+                  className="min-w-0 flex-1 sm:max-w-xs"
                   disabled={macroMutationPending}
-                  value={loadedMacro ? loadedMacro.id : ""}
-                  onChange={(e) => selectMacro(Number(e.target.value))}
-                >
-                  {!loadedMacro && <option value="">（未保存のマクロ）</option>}
-                  {data.macros.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
+                  value={loadedMacro ? String(loadedMacro.id) : ""}
+                  onChange={(v) => selectMacro(Number(v))}
+                  options={[
+                    ...(!loadedMacro
+                      ? [{ value: "", label: "（未保存のマクロ）" }]
+                      : []),
+                    ...data.macros.map((m) => ({
+                      value: String(m.id),
+                      label: m.name,
+                    })),
+                  ]}
+                />
                 <button
                   type="button"
                   className={btnCls}
@@ -1645,14 +1697,6 @@ export function App() {
                     </button>
                   </div>
                 )}
-
-              <p className="mt-2 text-xs text-[var(--dim)]">
-                {loadedMacro
-                  ? dirty
-                    ? `読み込み中：「${loadedMacro.name}」— 未保存の変更があります`
-                    : `読み込み中：「${loadedMacro.name}」`
-                  : "未保存の新規マクロです。"}
-              </p>
 
               {shareNotice && (
                 <div
@@ -1760,7 +1804,7 @@ export function App() {
                 </span>
               </div>
 
-              <div className="mt-4 space-y-3">
+              <div className="mt-6 space-y-8">
                 <StatsSection
                   idPrefix="manual"
                   commonNote="（自動構築と共通）"
@@ -1783,33 +1827,34 @@ export function App() {
 
                 <section
                   aria-label="レシピ"
-                  className="rounded-lg border border-[var(--border)] p-3"
+                  className="border-t border-[var(--border-subtle)] pt-6"
                 >
-                  <h2 className="mb-2 text-sm font-bold">レシピ</h2>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                  <h2 className="mb-2 text-base font-bold">レシピ</h2>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 min-[1400px]:grid-cols-5">
                     <div>
-                      <label htmlFor="recipe-level" className="mb-1 block text-xs text-[var(--dim)]">
+                      <label id="recipe-level-label" htmlFor="recipe-level" className="mb-1 block text-xs text-[var(--dim)]">
                         製作難易度
                       </label>
-                      <select
+                      <Dropdown
                         id="recipe-level"
-                        className={inputCls}
+                        ariaLabelledBy="recipe-level-label"
+                        fieldClassName="num px-2 py-1.5 text-base"
                         value={draft.recipeLevel}
-                        onChange={(e) => update({ recipeLevel: e.target.value })}
-                      >
-                        <option value="">（未選択）</option>
-                        {draft.recipeLevel !== "" &&
-                          !data.difficulties.some((d) => d.label === draft.recipeLevel) && (
-                            <option value={draft.recipeLevel}>{draft.recipeLevel}</option>
-                          )}
-                        {data.difficulties.map((d) => (
-                          <option key={d.id} value={d.label}>
-                            {DIFFICULTY_NOTES[d.label]
+                        onChange={(v) => update({ recipeLevel: v })}
+                        options={[
+                          { value: "", label: "（未選択）" },
+                          ...(draft.recipeLevel !== "" &&
+                          !data.difficulties.some((d) => d.label === draft.recipeLevel)
+                            ? [{ value: draft.recipeLevel, label: draft.recipeLevel }]
+                            : []),
+                          ...data.difficulties.map((d) => ({
+                            value: d.label,
+                            label: DIFFICULTY_NOTES[d.label]
                               ? `${d.label}（${DIFFICULTY_NOTES[d.label]}）`
-                              : d.label}
-                          </option>
-                        ))}
-                      </select>
+                              : d.label,
+                          })),
+                        ]}
+                      />
                     </div>
                     <NumField
                       id="durability-max"
@@ -1853,7 +1898,7 @@ export function App() {
                         製作難易度「{draft.recipeLevel}」は現在の製作難易度一覧にありません（共有リンク等で受け取った値）。アクション効率は表示されず、工数・品質は0として計算します。
                       </p>
                     )}
-                  <div className="mt-4 border-t border-[var(--border)] pt-3">
+                  <div className="mt-4 border-t border-[var(--border-subtle)] pt-3">
                     <h3 className="text-sm font-bold">使用できるスキル</h3>
                     <div className="mt-2">
                   <div className="flex items-start gap-2">
@@ -1884,7 +1929,7 @@ export function App() {
 
                 <section
                   aria-label="実効ステータスとアクション効率"
-                  className="rounded-lg bg-[var(--surface-alt)] p-3"
+                  className="rounded-[var(--radius-md)] bg-[var(--surface-alt)] p-4"
                 >
                   <h2 className="mb-2 text-sm font-bold">実効ステータスとアクション効率</h2>
                   <div className="grid gap-2 text-sm sm:grid-cols-2">
@@ -1974,7 +2019,7 @@ export function App() {
               </div>
 
               {showPalette && (
-                <div className="mt-2 rounded-lg border border-[var(--border)] p-3">
+                <div className="mt-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] p-3">
                   {[...skillGroups.entries()].map(([category, skills]) => (
                     <div key={category} className="mb-2 last:mb-0">
                       <div className="mb-1 text-xs font-bold text-[var(--dim)]">
@@ -1986,7 +2031,7 @@ export function App() {
                             key={s.id}
                             type="button"
                             aria-label={`${s.name}を末尾に追加`}
-                            className="rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm"
+                            className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm hover:bg-[var(--surface-alt)]"
                             onClick={() => update({ steps: [...draft.steps, s.name] })}
                           >
                             {s.name}
@@ -2004,7 +2049,7 @@ export function App() {
                   return (
                     <li
                       key={i}
-                      className={`border-b border-[var(--border)] py-2 ${
+                      className={`border-b border-[var(--border-subtle)] py-2 ${
                         r?.failed ? "bg-[var(--bad-bg)]" : ""
                       } ${r?.afterEnd ? "opacity-45" : ""}`}
                     >
@@ -2012,34 +2057,45 @@ export function App() {
                         <span className="num w-7 shrink-0 text-right text-sm text-[var(--dim)]">
                           {i + 1}
                         </span>
-                        <label className="sr-only" htmlFor={`step-${i}`}>
+                        <label
+                          id={`step-${i}-label`}
+                          className="sr-only"
+                          htmlFor={`step-${i}`}
+                        >
                           {i + 1}手目のスキル
                         </label>
-                        <select
+                        <Dropdown
                           id={`step-${i}`}
-                          className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-56"
+                          ariaLabelledBy={`step-${i}-label`}
+                          className="min-w-0 flex-1 sm:max-w-56"
                           value={stepName}
-                          onChange={(e) => {
+                          onChange={(v) => {
                             const steps = [...draft.steps];
-                            steps[i] = e.target.value;
+                            steps[i] = v;
                             update({ steps });
                           }}
-                        >
-                          <option value="">（なし）</option>
-                          {stepName !== "" &&
-                            !data.skills.some((s) => s.name === stepName) && (
-                              <option value={stepName}>{stepName}（スキル一覧に無い）</option>
-                            )}
-                          {[...skillGroups.entries()].map(([category, skills]) => (
-                            <optgroup key={category} label={category}>
-                              {skills.map((s) => (
-                                <option key={s.id} value={s.name}>
-                                  {s.name}
-                                </option>
-                              ))}
-                            </optgroup>
-                          ))}
-                        </select>
+                          options={[
+                            { value: "", label: "（なし）" },
+                            ...(stepName !== "" &&
+                            !data.skills.some((s) => s.name === stepName)
+                              ? [
+                                  {
+                                    value: stepName,
+                                    label: `${stepName}（スキル一覧に無い）`,
+                                  },
+                                ]
+                              : []),
+                            ...[...skillGroups.entries()].map(
+                              ([category, skills]) => ({
+                                group: category,
+                                options: skills.map((s) => ({
+                                  value: s.name,
+                                  label: s.name,
+                                })),
+                              }),
+                            ),
+                          ]}
+                        />
                         <div className="flex shrink-0 gap-1">
                           <button
                             type="button"
@@ -2218,6 +2274,17 @@ export function App() {
                   手順がありません。
                 </p>
               )}
+                </div>
+                {/* Side column: the wash background and the divider
+                    live on this full-height outer column (stretched
+                    to the grid row), while the sticky / internal-
+                    scroll behaviour lives on the inner box. When the
+                    sticky box alone carried the background, the wash
+                    ended where its content ended and the frame's
+                    white surface showed below it whenever the main
+                    column was the taller one. */}
+                <div className="min-w-0 border-t border-[var(--border-subtle)] bg-[var(--surface-alt)] lg:self-stretch lg:border-l lg:border-t-0">
+                <div className="min-w-0 p-4 sm:p-6 lg:sticky lg:top-0 lg:max-h-[100dvh] lg:overflow-y-auto lg:px-4 lg:py-6 [&>*:first-child]:mt-0">
 
               <MacroTextSection
                 idPrefix="manual"
@@ -2261,12 +2328,10 @@ export function App() {
               <section
                 ref={reverseSectionRef}
                 aria-label="必要能力値（逆算）"
-                className={`mt-4 rounded-lg border border-[var(--border)] p-3${
-                  reverseHighlighted ? " jump-highlight" : ""
-                }`}
+                className={`mt-6${reverseHighlighted ? " jump-highlight" : ""}`}
               >
                 <details ref={reverseDetailsRef}>
-                  <summary className="cursor-pointer text-base font-bold">
+                  <summary className="cursor-pointer text-sm font-bold">
                     必要能力値（逆算）
                   </summary>
                   {reverse ? (
@@ -2390,7 +2455,7 @@ export function App() {
                           ref={lodestoneTextareaRef}
                           aria-label="Lodestone日記用テキスト"
                           onFocus={(e) => e.currentTarget.select()}
-                          className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+                          className="w-full rounded-[var(--radius-sm)] border-[1.5px] border-[var(--border-strong)] bg-[var(--surface)] p-3 font-mono text-[12.5px] leading-[1.7] text-[var(--text)]"
                           rows={lodestoneLines.join("\n").split("\n").length}
                           readOnly
                           value={lodestoneLines.join("\n")}
@@ -2413,6 +2478,9 @@ export function App() {
               <Note label="計算仕様の注釈" className="mt-6">
                 判定の順序は「工数・品質の上昇→完成判定→耐久の消費→失敗判定→バフ処理」です。完成する手は耐久が0を割り込んでも失敗になりません。詳しい仕様は「計算ロジック解説」タブにあります。スキル名・効果の確認には公式の<a className="text-[var(--accent)] underline" href="https://jp.finalfantasyxiv.com/crafting_gathering_guide/goldsmith/" target="_blank" rel="noreferrer">クラフター・ギャザラーガイド「彫金師」</a>が使えます（リンク先は例として彫金師のページです）。
               </Note>
+                </div>
+                </div>
+              </div>
             </div>
           )}
 
@@ -2427,7 +2495,7 @@ export function App() {
                 guideButton={(
 <button
                   type="button"
-                  className="rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] shadow-sm disabled:opacity-40"
+                  className="rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] shadow-sm hover:bg-[var(--accent-hover)] active:bg-[var(--accent-active)] disabled:opacity-40"
                   disabled={guideDisabled}
                   onClick={() => {
                     // Seed the trial stats before the guide starts so
@@ -2593,6 +2661,7 @@ export function App() {
             </div>
           )}
         </div>
+        </div>
 
         <BackupSection
           data={data}
@@ -2668,12 +2737,8 @@ function StatsSection({
   onProfileChange: (patch: Partial<ProfileDraft>) => void;
 }) {
   return (
-    <section
-      aria-label="ステータス"
-      className="rounded-lg border border-[var(--border)] p-3"
-      onBlur={onStatsBlur}
-    >
-      <h2 className="mb-2 text-sm font-bold">
+    <section aria-label="ステータス" onBlur={onStatsBlur}>
+      <h2 className="mb-2 text-base font-bold">
         ステータス
         <span className="ml-1 text-xs font-normal text-[var(--dim)]">
           {commonNote}
@@ -2768,7 +2833,7 @@ function StatsSection({
             素ステータスと食事・薬品の設定はこのブラウザに保存され、新規マクロにも引き継がれます。
             食事・薬品の有無はマクロごとに保存されます。
           </Note>
-          <details className="mt-2 rounded-md border border-[var(--border)]">
+          <details className="mt-3 rounded-[var(--radius-md)] bg-[var(--surface-alt)]">
             <summary className="cursor-pointer px-3 py-2 text-sm font-bold">
               食事・薬品のアイテム選択・効果量編集
             </summary>
@@ -3175,7 +3240,7 @@ function ManualStatusBar({
     <section
       id="manual-status-bar"
       aria-label="現在の状態（合計・判定・最終手の後のバフ状態）"
-      className="sticky top-2 z-30 mt-3 rounded-lg border border-[var(--accent)] bg-[var(--surface)] p-2 shadow-md sm:mt-4 sm:p-2.5"
+      className="sticky top-2 z-30 mt-3 rounded-[var(--radius-md)] bg-[var(--surface)] p-2 shadow-md sm:mt-4 sm:p-2.5"
     >
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
         <span className="text-[13px] font-bold leading-tight sm:text-sm sm:leading-5">
@@ -3322,7 +3387,7 @@ function ManualStatusBar({
           ))}
         </div>
       )}
-      <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[var(--border)] pt-1.5 sm:mt-2 sm:gap-1.5 sm:pt-2">
+      <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)] pt-1.5 sm:mt-2 sm:gap-1.5 sm:pt-2">
         <span className="text-[11px] font-bold leading-tight text-[var(--dim)] sm:text-xs sm:leading-4">
           最終手の後
         </span>
@@ -3392,7 +3457,7 @@ function StatusMetric({
       </div>
       <div
         aria-hidden="true"
-        className="mt-px h-1 overflow-hidden rounded-full bg-[var(--surface-alt)] sm:mt-0.5 sm:h-1.5"
+        className="mt-px h-1 overflow-hidden rounded-full bg-[var(--track)] sm:mt-0.5 sm:h-1.5"
       >
         <div
           className="h-full rounded-full"

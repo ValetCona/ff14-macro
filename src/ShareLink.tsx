@@ -25,7 +25,7 @@ import { Note } from "./Note";
 import { buildShareUrl, type ShareSnapshot } from "./share";
 
 const btnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] disabled:opacity-50";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-50";
 
 // X official Share Button look: black pill, white bold "Post" with
 // the X logo. The pale border in dark mode keeps the black pill
@@ -301,7 +301,7 @@ export function ShareLinkButton({
           ref={fallbackRef}
           id={`${idPrefix}-share-url`}
           aria-label="共有リンク"
-          className="w-full min-w-0 rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1.5 font-mono text-xs text-[var(--text)]"
+          className="w-full min-w-0 rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-2 py-1.5 font-mono text-xs text-[var(--text)]"
           readOnly
           value={fallbackUrl}
           onFocus={(e) => e.currentTarget.select()}
