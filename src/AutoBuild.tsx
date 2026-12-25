@@ -38,6 +38,7 @@ import { ShareLinkButton, ShareLinkNote } from "./ShareLink";
 import type { ShareSnapshot } from "./share";
 import { GuideOverlay, type GuideStep } from "./Guide";
 import { Note } from "./Note";
+import { Dropdown } from "./Dropdown";
 import { FOOD_PRESETS, MEDICINE_PRESETS } from "./presets";
 import {
   CERTIFY_RUN_NODE_BUDGET,
@@ -2008,35 +2009,37 @@ export function AutoBuild({
             flow beside it when they fit and wrap below when narrow. */}
         <div className="float-right mb-2 ml-2">{guideButton}</div>
         <div className="flex flex-wrap items-center gap-2 overflow-hidden">
-          <label className="sr-only" htmlFor="recipe-set-select">
+          <label
+            id="recipe-set-select-label"
+            className="sr-only"
+            htmlFor="recipe-set-select"
+          >
             保存済みレシピセット
           </label>
-          <select
+          <Dropdown
             id="recipe-set-select"
-            className="min-w-0 basis-full rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs sm:flex-1 sm:basis-auto"
+            ariaLabelledBy="recipe-set-select-label"
+            className="min-w-0 basis-full sm:max-w-xs sm:flex-1 sm:basis-auto"
             disabled={setMutationPending}
             value={
               selectedSetId === null || deletedSetIds.has(selectedSetId)
                 ? ""
-                : selectedSetId
+                : String(selectedSetId)
             }
-            onChange={(e) => {
-              const set = visibleRecipeSets.find(
-                (s) => s.id === Number(e.target.value),
-              );
+            onChange={(v) => {
+              const set = visibleRecipeSets.find((s) => s.id === Number(v));
               if (set) loadSet(set);
             }}
-          >
-            {(selectedSetId === null || deletedSetIds.has(selectedSetId)) && (
-              <option value="">（未保存のセット）</option>
-            )}
-            {visibleRecipeSets.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}（{s.items.length}レシピ）
-                {s.id < 0 ? "（保存中…）" : ""}
-              </option>
-            ))}
-          </select>
+            options={[
+              ...(selectedSetId === null || deletedSetIds.has(selectedSetId)
+                ? [{ value: "", label: "（未保存のセット）" }]
+                : []),
+              ...visibleRecipeSets.map((s) => ({
+                value: String(s.id),
+                label: `${s.name}（${s.items.length}レシピ）${s.id < 0 ? "（保存中…）" : ""}`,
+              })),
+            ]}
+          />
           {confirmNewSet && dirty ? (
             <>
               <span className="text-sm text-[var(--bad)]">
@@ -2154,16 +2157,18 @@ export function AutoBuild({
         <div className="mt-2 flex flex-wrap gap-2">
           {renderSaveButtons()}
           <span className="flex items-center gap-1">
-            <label htmlFor="auto-sort-criterion" className="text-xs text-[var(--dim)]">
+            <label id="auto-sort-criterion-label" htmlFor="auto-sort-criterion" className="text-xs text-[var(--dim)]">
               並び替え
             </label>
-            <select
+            <Dropdown
               id="auto-sort-criterion"
-              className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--text)]"
+              ariaLabelledBy="auto-sort-criterion-label"
+              fieldClassName="px-2 py-1.5 text-sm"
+              listSize="sm"
               value={sortCriterion}
-              onChange={(e) =>
+              onChange={(v) =>
                 setSortCriterion(
-                  e.target.value as
+                  v as
                     | "difficulty"
                     | "name"
                     | "durability"
@@ -2171,13 +2176,14 @@ export function AutoBuild({
                     | "quality",
                 )
               }
-            >
-              <option value="difficulty">製作難易度順</option>
-              <option value="name">名前順</option>
-              <option value="durability">耐久順</option>
-              <option value="progress">必要工数順</option>
-              <option value="quality">最大品質順</option>
-            </select>
+              options={[
+                { value: "difficulty", label: "製作難易度順" },
+                { value: "name", label: "名前順" },
+                { value: "durability", label: "耐久順" },
+                { value: "progress", label: "必要工数順" },
+                { value: "quality", label: "最大品質順" },
+              ]}
+            />
             <button
               type="button"
               className={btnCls}
@@ -2307,28 +2313,28 @@ export function AutoBuild({
                   >
                     製作難易度
                   </label>
-                  <select
+                  <Dropdown
                     id={`auto-diff-${row.key}`}
-                    aria-label={`レシピ${i + 1} 製作難易度`}
-                    className={inputCls}
+                    ariaLabel={`レシピ${i + 1} 製作難易度`}
+                    fieldClassName="num px-2 py-1.5 text-base"
                     value={row.recipeLevel}
-                    onChange={(e) =>
-                      updateRow(row.key, { recipeLevel: e.target.value })
+                    onChange={(v) =>
+                      updateRow(row.key, { recipeLevel: v })
                     }
-                  >
-                    <option value="">（未選択）</option>
-                    {row.recipeLevel !== "" &&
-                      !difficulties.some((d) => d.label === row.recipeLevel) && (
-                        <option value={row.recipeLevel}>{row.recipeLevel}</option>
-                      )}
-                    {difficulties.map((d) => (
-                      <option key={d.id} value={d.label}>
-                        {DIFFICULTY_NOTES[d.label]
+                    options={[
+                      { value: "", label: "（未選択）" },
+                      ...(row.recipeLevel !== "" &&
+                      !difficulties.some((d) => d.label === row.recipeLevel)
+                        ? [{ value: row.recipeLevel, label: row.recipeLevel }]
+                        : []),
+                      ...difficulties.map((d) => ({
+                        value: d.label,
+                        label: DIFFICULTY_NOTES[d.label]
                           ? `${d.label}（${DIFFICULTY_NOTES[d.label]}）`
-                          : d.label}
-                      </option>
-                    ))}
-                  </select>
+                          : d.label,
+                      })),
+                    ]}
+                  />
                 </div>
                 <RowNum
                   id={`auto-dur-${row.key}`}

@@ -9,6 +9,7 @@ import { useRef, useState, type Ref } from "react";
 import type { SkillDef } from "./calc";
 import { copyText } from "./clipboard";
 import { Note } from "./Note";
+import { Dropdown } from "./Dropdown";
 
 const inputCls =
   "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]";
@@ -269,19 +270,22 @@ export function ProductionPlan({
               onChange={(e) => setOverhead(e.target.value)}
             />
           </label>
-          <label className="flex items-center gap-1">
+          <span className="flex items-center gap-1">
             食事効果時間延長
-            <select
-              className={inputCls}
+            <Dropdown
+              ariaLabel="食事効果時間延長"
+              fieldClassName="px-2 py-1 text-sm"
+              listSize="sm"
               value={extension}
-              onChange={(e) => setExtension(e.target.value)}
-            >
-              <option value="0">なし</option>
-              <option value="5">Ⅰ（+5分）</option>
-              <option value="10">Ⅱ（+10分）</option>
-              <option value="15">Ⅲ（+15分）</option>
-            </select>
-          </label>
+              onChange={setExtension}
+              options={[
+                { value: "0", label: "なし" },
+                { value: "5", label: "Ⅰ（+5分）" },
+                { value: "10", label: "Ⅱ（+10分）" },
+                { value: "15", label: "Ⅲ（+15分）" },
+              ]}
+            />
+          </span>
           <label className="flex items-center gap-1">
             <input
               type="checkbox"

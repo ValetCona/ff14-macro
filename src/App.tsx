@@ -26,6 +26,7 @@ import {
 } from "./MacroText";
 import { copyText } from "./clipboard";
 import { Note } from "./Note";
+import { Dropdown } from "./Dropdown";
 import { BackupSection } from "./Backup";
 import {
   FOOD_PRESETS,
@@ -1575,23 +1576,30 @@ export function App() {
               <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(320px,360px)] lg:items-start lg:gap-0">
                 <div className="min-w-0 p-4 sm:p-6">
               <div className="flex flex-wrap items-center gap-2">
-                <label className="sr-only" htmlFor="macro-select">
+                <label
+                  id="macro-select-label"
+                  className="sr-only"
+                  htmlFor="macro-select"
+                >
                   保存済みマクロ
                 </label>
-                <select
+                <Dropdown
                   id="macro-select"
-                  className="min-w-0 flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs"
+                  ariaLabelledBy="macro-select-label"
+                  className="min-w-0 flex-1 sm:max-w-xs"
                   disabled={macroMutationPending}
-                  value={loadedMacro ? loadedMacro.id : ""}
-                  onChange={(e) => selectMacro(Number(e.target.value))}
-                >
-                  {!loadedMacro && <option value="">（未保存のマクロ）</option>}
-                  {data.macros.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
+                  value={loadedMacro ? String(loadedMacro.id) : ""}
+                  onChange={(v) => selectMacro(Number(v))}
+                  options={[
+                    ...(!loadedMacro
+                      ? [{ value: "", label: "（未保存のマクロ）" }]
+                      : []),
+                    ...data.macros.map((m) => ({
+                      value: String(m.id),
+                      label: m.name,
+                    })),
+                  ]}
+                />
                 <button
                   type="button"
                   className={btnCls}
@@ -1832,28 +1840,29 @@ export function App() {
                   <h2 className="mb-2 text-base font-bold">レシピ</h2>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 min-[1400px]:grid-cols-5">
                     <div>
-                      <label htmlFor="recipe-level" className="mb-1 block text-xs text-[var(--dim)]">
+                      <label id="recipe-level-label" htmlFor="recipe-level" className="mb-1 block text-xs text-[var(--dim)]">
                         製作難易度
                       </label>
-                      <select
+                      <Dropdown
                         id="recipe-level"
-                        className={inputCls}
+                        ariaLabelledBy="recipe-level-label"
+                        fieldClassName="num px-2 py-1.5 text-base"
                         value={draft.recipeLevel}
-                        onChange={(e) => update({ recipeLevel: e.target.value })}
-                      >
-                        <option value="">（未選択）</option>
-                        {draft.recipeLevel !== "" &&
-                          !data.difficulties.some((d) => d.label === draft.recipeLevel) && (
-                            <option value={draft.recipeLevel}>{draft.recipeLevel}</option>
-                          )}
-                        {data.difficulties.map((d) => (
-                          <option key={d.id} value={d.label}>
-                            {DIFFICULTY_NOTES[d.label]
+                        onChange={(v) => update({ recipeLevel: v })}
+                        options={[
+                          { value: "", label: "（未選択）" },
+                          ...(draft.recipeLevel !== "" &&
+                          !data.difficulties.some((d) => d.label === draft.recipeLevel)
+                            ? [{ value: draft.recipeLevel, label: draft.recipeLevel }]
+                            : []),
+                          ...data.difficulties.map((d) => ({
+                            value: d.label,
+                            label: DIFFICULTY_NOTES[d.label]
                               ? `${d.label}（${DIFFICULTY_NOTES[d.label]}）`
-                              : d.label}
-                          </option>
-                        ))}
-                      </select>
+                              : d.label,
+                          })),
+                        ]}
+                      />
                     </div>
                     <NumField
                       id="durability-max"
@@ -2056,34 +2065,45 @@ export function App() {
                         <span className="num w-7 shrink-0 text-right text-sm text-[var(--dim)]">
                           {i + 1}
                         </span>
-                        <label className="sr-only" htmlFor={`step-${i}`}>
+                        <label
+                          id={`step-${i}-label`}
+                          className="sr-only"
+                          htmlFor={`step-${i}`}
+                        >
                           {i + 1}手目のスキル
                         </label>
-                        <select
+                        <Dropdown
                           id={`step-${i}`}
-                          className="min-w-0 flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-56"
+                          ariaLabelledBy={`step-${i}-label`}
+                          className="min-w-0 flex-1 sm:max-w-56"
                           value={stepName}
-                          onChange={(e) => {
+                          onChange={(v) => {
                             const steps = [...draft.steps];
-                            steps[i] = e.target.value;
+                            steps[i] = v;
                             update({ steps });
                           }}
-                        >
-                          <option value="">（なし）</option>
-                          {stepName !== "" &&
-                            !data.skills.some((s) => s.name === stepName) && (
-                              <option value={stepName}>{stepName}（スキル一覧に無い）</option>
-                            )}
-                          {[...skillGroups.entries()].map(([category, skills]) => (
-                            <optgroup key={category} label={category}>
-                              {skills.map((s) => (
-                                <option key={s.id} value={s.name}>
-                                  {s.name}
-                                </option>
-                              ))}
-                            </optgroup>
-                          ))}
-                        </select>
+                          options={[
+                            { value: "", label: "（なし）" },
+                            ...(stepName !== "" &&
+                            !data.skills.some((s) => s.name === stepName)
+                              ? [
+                                  {
+                                    value: stepName,
+                                    label: `${stepName}（スキル一覧に無い）`,
+                                  },
+                                ]
+                              : []),
+                            ...[...skillGroups.entries()].map(
+                              ([category, skills]) => ({
+                                group: category,
+                                options: skills.map((s) => ({
+                                  value: s.name,
+                                  label: s.name,
+                                })),
+                              }),
+                            ),
+                          ]}
+                        />
                         <div className="flex shrink-0 gap-1">
                           <button
                             type="button"

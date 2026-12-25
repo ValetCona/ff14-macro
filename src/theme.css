@@ -144,9 +144,10 @@
      :focus-visible keeps mouse interaction ring-free, and no
      component removes the outline without a replacement. Buttons
      and other non-form controls take the 2px accent ring below.
-     Form elements — <select>, text/number <input>, <textarea> —
-     instead take a border-color change (--border-strong →
-     --accent); see the unlayered rule after this block for why.
+     Form elements — dropdown fields, text/number <input>,
+     <textarea> — instead take a border-color change
+     (--border-strong → --accent); see the unlayered rule after
+     this block for why.
      The ring read as too strong around a bordered field, and on
      a <select> it could not read as one frame at all. */
   :focus-visible {
@@ -224,8 +225,14 @@
    white, 6.04:1) — and DESIGN.md §3 records the split: form
    elements by border color, everything else by the ring.
    Checkboxes/radios keep the ring (their affordance is the
-   accent-colored check, not a border), as does the file input. */
-select:focus-visible,
+   accent-colored check, not a border), as does the file input.
+   Since the dropdowns became a custom listbox (Dropdown.tsx,
+   2026-12-25), the same treatment reaches them through the
+   .dropdown-field class: a <button> would otherwise take the
+   non-form ring. The open state (data-open) wears the accent
+   border too, like a native select's open field. */
+.dropdown-field:focus-visible,
+.dropdown-field[data-open="true"],
 input:not([type="checkbox"], [type="radio"], [type="file"]):focus-visible,
 textarea:focus-visible {
   outline: none;
