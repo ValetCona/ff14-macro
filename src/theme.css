@@ -42,12 +42,12 @@
   --warn-bg: #fdf3d7;
   --buff: #1f7a72;
   --buff-bg: #e2f2f0;
-  /* Step 2.5 (sample alignment): the sample's third surface tier
-     (progress tracks, hover fills) and its pale accent wash for
-     selected rows, plus the result-update flash color. These extend
-     DESIGN.md §5's three tiers with the sample's grammar; the
-     conflict is recorded for the user's adjustment pass. */
-  --surface-high: #e9ebf1;
+  /* State and track tokens (DESIGN.md §2.4 / §5, formalized
+     2026-12-25): --track is the groove of progress bars and meters
+     and sits outside the surface tiers; --accent-soft is the
+     sustained wash of a selected row; --flash is the one-shot
+     tint that signals a result update. */
+  --track: #e9ebf1;
   --accent-soft: #e2edfa;
   --flash: #e8f1fc;
   --radius-sm: 6px;
@@ -83,7 +83,7 @@
     --warn-bg: #38300f;
     --buff: #5aa9a3;
     --buff-bg: #1c2f30;
-    --surface-high: #2b2f40;
+    --track: #2b2f40;
     --accent-soft: #20344d;
     --flash: #22406b;
   }

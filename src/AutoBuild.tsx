@@ -2758,7 +2758,7 @@ export function AutoBuild({
               </span>
             </div>
             <div
-              className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--surface-high)]"
+              className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--track)]"
               role="progressbar"
               aria-label="自動構築の進捗"
               aria-valuemin={0}

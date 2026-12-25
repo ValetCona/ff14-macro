@@ -3445,7 +3445,7 @@ function StatusMetric({
       </div>
       <div
         aria-hidden="true"
-        className="mt-px h-1 overflow-hidden rounded-full bg-[var(--surface-high)] sm:mt-0.5 sm:h-1.5"
+        className="mt-px h-1 overflow-hidden rounded-full bg-[var(--track)] sm:mt-0.5 sm:h-1.5"
       >
         <div
           className="h-full rounded-full"
