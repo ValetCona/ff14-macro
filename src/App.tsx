@@ -18,6 +18,7 @@ type SimResult,
 type StepResult,
 } from "./calc";
 import { AutoBuild, type LoadToManualPayload } from "./AutoBuild";
+import { GuideOverlay, type GuideStep } from "./Guide";
 import { LogicDoc } from "./LogicDoc";
 import {
   buildMacroChunks,
@@ -589,6 +590,26 @@ export function App() {
   const [saveStatus, setSaveStatus] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
+  // Manual-tab guide (tutorial): like the auto-build guide, it swaps
+  // in a trial draft (お試しレシピ) and spotlights each area in turn,
+  // but the manual tab owns its draft directly, so the whole draft —
+  // plus the stat profile the stat fields write through to — is
+  // snapshotted at start and restored wholesale at the end: nothing
+  // the user does during the guide survives it, and the in-progress
+  // draft they had is never lost. The start / end / steps live below,
+  // next to the simulation they gate on.
+  const [manualGuideStep, setManualGuideStep] = useState<number | null>(
+    null,
+  );
+  const manualGuideSnapshotRef = useRef<{
+    draft: Draft;
+    dirty: boolean;
+    profile: ProfileDraft | null;
+    showPalette: boolean;
+    saveStatus: string;
+    shareNotice: string;
+    shareLoaded: boolean;
+  } | null>(null);
   // The folded 必要能力値（逆算） section, opened + scrolled to from
   // the share-loaded notice's in-page link.
   const reverseDetailsRef = useRef<HTMLDetailsElement | null>(null);
@@ -1157,6 +1178,204 @@ export function App() {
     completingStep.durabilityAfterCost !== null &&
     completingStep.durabilityAfterCost <= 0;
 
+  // ---- Manual-tab guide (see manualGuideStep above) ----
+  // The trial case is スーパーエーテル (Lv70): a real, short recipe
+  // that the trial stats (CP 600 / 作業精度 5500 / 加工精度 5000, no
+  // food or medicine) complete in 4 steps. The sequence the guide
+  // walks the user through — イノベーション → 下地加工 →
+  // ビエルゴの祝福 → 模範作業 — is verified against calc.ts:
+  // 工数 1103 / 1080, 品質 4134 / 3600, CP 89 / 600, 残り耐久
+  // 40 / 80, completing on step 4 with no warnings.
+  const MANUAL_GUIDE_SKILLS = [
+    "イノベーション",
+    "下地加工",
+    "ビエルゴの祝福",
+    "模範作業",
+  ];
+  const manualGuideActive = manualGuideStep !== null;
+  const startManualGuide = () => {
+    if (!draft) return;
+    manualGuideSnapshotRef.current = {
+      draft: JSON.parse(JSON.stringify(draft)) as Draft,
+      dirty,
+      profile: profileDraft
+        ? (JSON.parse(JSON.stringify(profileDraft)) as ProfileDraft)
+        : null,
+      showPalette,
+      saveStatus,
+      shareNotice,
+      shareLoaded,
+    };
+    setDraft({
+      id: null,
+      name: "お試しレシピ（スーパーエーテル）",
+      recipeLevel: "70★〜★★★★",
+      cp: 600,
+      craftsmanship: 5500,
+      control: 5000,
+      durabilityMax: 80,
+      requiredProgress: 1080,
+      requiredQuality: 3600,
+      initialQuality: 0,
+      cosmicSteadyHandAllowed: false,
+      foodOn: false,
+      medicineOn: false,
+      steps: [],
+      foodEffect: null,
+      medicineEffect: null,
+    });
+    setDirty(false);
+    setSaveStatus("");
+    setConfirmDiscard(null);
+    setConfirmDelete(false);
+    setShareNotice("");
+    setShareLoaded(false);
+    setManualGuideStep(0);
+  };
+  const endManualGuide = () => {
+    const snapshot = manualGuideSnapshotRef.current;
+    manualGuideSnapshotRef.current = null;
+    setManualGuideStep(null);
+    if (!snapshot) return;
+    setDraft(snapshot.draft);
+    setDirty(snapshot.dirty);
+    setSaveStatus(snapshot.saveStatus);
+    setShowPalette(snapshot.showPalette);
+    setShareNotice(snapshot.shareNotice);
+    setShareLoaded(snapshot.shareLoaded);
+    // Stat fields edited during the guide wrote through to the
+    // profile (the usual manual-tab path); restore it too, so the
+    // guide leaves no trace. The profile autosave persists the
+    // restored values.
+    if (snapshot.profile) updateProfile(snapshot.profile);
+  };
+  // The skill step is an action step: 次へ stays disabled until the
+  // sequence on screen actually completes the trial recipe (the
+  // specified 4 skills do; the gate is the outcome, not the exact
+  // keystrokes, so fixing a mistake with the row buttons is fine).
+  const manualGuideComplete =
+    sim !== null &&
+    sim.completeStep !== null &&
+    sim.failStep === null &&
+    sim.cpShortStep === null &&
+    (draft?.initialQuality ?? 0) + sim.totalQuality >=
+      (draft?.requiredQuality ?? 0);
+  const manualGuideSteps: GuideStep[] = [
+    {
+      target: '[data-guide="manual-top"]',
+      title: "手動構築について",
+      body: (
+        <>
+          <p>
+            手動構築は、スキルを1手ずつ自分で並べてマクロを作る画面です。上の欄で保存済みマクロの読み込みや新規作成ができます。
+          </p>
+          <p className="mt-1">
+            このガイドでは短いレシピ（スーパーエーテル）を例に、実際に4手の手順を組んで完成させます。ガイド中は今の下書きの代わりにお試しの値が入りますが、ガイドが終わると元の下書きに戻ります。
+          </p>
+        </>
+      ),
+    },
+    {
+      target: '[data-guide="manual-stats"]',
+      title: "ステータス（素）",
+      body: (
+        <>
+          <p>ゲーム内のステータス画面の値を入れる欄です（自動構築と共通）。</p>
+          <p className="mt-1">
+            ガイド中はお試しの値（600／5500／5000）が入っています。ガイドが終わると元の値に戻ります。
+          </p>
+        </>
+      ),
+    },
+    {
+      target: '[data-guide="manual-food-medicine"]',
+      title: "食事・薬品",
+      body: (
+        <>
+          <p>製作時に使う食事・薬品のオン／オフです。</p>
+          <p className="mt-1">
+            計算は実効ステータス（食事・薬品込み）で行います。お試しレシピは食事・薬品なしで完成する条件なので、ガイド中は両方オフです。
+          </p>
+        </>
+      ),
+    },
+    {
+      target: '[data-guide="manual-recipe"]',
+      title: "レシピの数値",
+      body: (
+        <>
+          <p>ゲーム内のレシピ画面の値を入れる欄です。</p>
+          <p className="mt-1">
+            ガイド中はお試しレシピ（スーパーエーテル：製作難易度「70★〜★★★★」、耐久80・必要工数1080・最大品質3600・初期品質0）が入っています。初期品質はHQ素材で付く分です（使わない場合は0）。
+          </p>
+        </>
+      ),
+    },
+    {
+      target: '[data-guide="manual-steps"]',
+      title: "スキルを追加する",
+      nextDisabled: !manualGuideComplete,
+      nextHint: manualGuideComplete
+        ? "完成しました。「次へ」で結果の見方へ進みます。"
+        : "4つのスキルを順番に追加してください。完成すると「次へ」が押せます。",
+      body: (
+        <>
+          <p>
+            「スキル一覧から追加」で開く一覧から、次の4つを順番にクリックして追加してください。
+          </p>
+          <ol className="mt-1 list-decimal pl-5">
+            {MANUAL_GUIDE_SKILLS.map((name) => (
+              <li key={name}>{name}</li>
+            ))}
+          </ol>
+          <p className="mt-1">
+            追加したスキルは下の手順に並び、1手ごとに計算結果が更新されます。各行のボタンで並べ替えや削除もできます。
+          </p>
+        </>
+      ),
+    },
+    {
+      target: "#manual-status-bar",
+      title: "現在の状態",
+      body: (
+        <>
+          <p>
+            手順の合計と判定を表示するバーです。残りCP・工数・品質・残り耐久と、「4手目で必要工数に到達」のような判定が一目で分かります。スクロールしても上に残るので、手順を編集しながら確認できます。
+          </p>
+          <p className="mt-1">
+            指定の手順では工数1103／1080、品質4134／3600、使用CP89、残り耐久40で完成します。
+          </p>
+        </>
+      ),
+    },
+    {
+      target: "#manual-macro-text",
+      title: "マクロテキスト",
+      body: (
+        <>
+          <p>
+            組んだ手順はマクロテキストとして表示されます。ゲーム内のマクロの上限に合わせて15行までに分割されるので、「コピー」してゲーム内のマクロに貼り付けます。
+          </p>
+          <p className="mt-1">
+            「マクロ分割SE」のスイッチをオンにすると、各マクロの終わりに効果音の行（/echo）が付き、切り替わりのタイミングが分かりやすくなります。
+          </p>
+        </>
+      ),
+    },
+  ];
+  // The skill step works in the palette, so the palette is open on
+  // that step only (same pattern as the auto guide's drawer): it
+  // closes again as soon as the guide moves off the step, and the
+  // pre-guide state is restored when the guide ends (snapshot).
+  const manualGuideOnStepsStep =
+    manualGuideStep !== null &&
+    manualGuideSteps[manualGuideStep]?.target ===
+      '[data-guide="manual-steps"]';
+  useEffect(() => {
+    if (manualGuideStep === null) return;
+    setShowPalette(manualGuideOnStepsStep);
+  }, [manualGuideStep, manualGuideOnStepsStep]);
+
   const reverse = useMemo(() => {
     if (!data || !draft || !params) return null;
     if (!draft.steps.some((s) => s !== "")) return null;
@@ -1575,7 +1794,26 @@ export function App() {
                   exactly. */}
               <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(320px,360px)] lg:items-start lg:gap-0">
                 <div className="min-w-0 p-4 sm:p-6">
-              <div className="flex flex-wrap items-center gap-2">
+              {/* Guide start button, placed like the auto tab's
+                  (inline at the tab top, accent-filled). */}
+              <div className="float-right mb-2 ml-2">
+                <button
+                  type="button"
+                  className="rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] shadow-sm hover:bg-[var(--accent-hover)] active:bg-[var(--accent-active)] disabled:opacity-40"
+                  disabled={
+                    manualGuideActive ||
+                    guideTrialStats !== null ||
+                    macroMutationPending
+                  }
+                  onClick={startManualGuide}
+                >
+                  ガイド
+                </button>
+              </div>
+              <div
+                data-guide="manual-top"
+                className="flex flex-wrap items-center gap-2"
+              >
                 <label
                   id="macro-select-label"
                   className="sr-only"
@@ -1827,6 +2065,7 @@ export function App() {
 
                 <section
                   aria-label="レシピ"
+                  data-guide="manual-recipe"
                   className="border-t border-[var(--border-subtle)] pt-6"
                 >
                   <h2 className="mb-2 text-base font-bold">レシピ</h2>
@@ -1997,6 +2236,7 @@ export function App() {
                 completedBelowZero={completedBelowZero}
               />
 
+              <div data-guide="manual-steps">
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold">
                   手順（{draft.steps.filter((s) => s !== "").length}手）
@@ -2274,6 +2514,7 @@ export function App() {
                   手順がありません。
                 </p>
               )}
+              </div>
                 </div>
                 {/* Side column: the wash background and the divider
                     live on this full-height outer column (stretched
@@ -2478,6 +2719,14 @@ export function App() {
               <Note label="計算仕様の注釈" className="mt-6">
                 判定の順序は「工数・品質の上昇→完成判定→耐久の消費→失敗判定→バフ処理」です。完成する手は耐久が0を割り込んでも失敗になりません。詳しい仕様は「計算ロジック解説」タブにあります。スキル名・効果の確認には公式の<a className="text-[var(--accent)] underline" href="https://jp.finalfantasyxiv.com/crafting_gathering_guide/goldsmith/" target="_blank" rel="noreferrer">クラフター・ギャザラーガイド「彫金師」</a>が使えます（リンク先は例として彫金師のページです）。
               </Note>
+              {manualGuideStep !== null && (
+                <GuideOverlay
+                  steps={manualGuideSteps}
+                  stepIndex={manualGuideStep}
+                  onStepChange={setManualGuideStep}
+                  onClose={endManualGuide}
+                />
+              )}
                 </div>
                 </div>
               </div>
@@ -2496,7 +2745,7 @@ export function App() {
 <button
                   type="button"
                   className="rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] shadow-sm hover:bg-[var(--accent-hover)] active:bg-[var(--accent-active)] disabled:opacity-40"
-                  disabled={guideDisabled}
+                  disabled={guideDisabled || manualGuideActive}
                   onClick={() => {
                     // Seed the trial stats before the guide starts so
                     // its first step already shows the round numbers.

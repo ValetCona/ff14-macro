@@ -30,7 +30,8 @@
 // a fixed (non-concentric) radius and fractional coordinates left
 // that strip uneven — worst at the corners — where it read as a
 // bright jagged outline; hugging the border box exactly (no outset)
-// fixed the jaggies but felt cramped.
+// fixed the jaggies but felt cramped, and a uniform 4px gap still
+// read as tight on most steps, so the gap is 8px.
 
 import {
   useEffect,
@@ -71,7 +72,7 @@ interface Rect {
 /** Gap between the target's border box and the spotlight frame, on
  *  every side. The frame's corner radii grow by the same amount so
  *  the strip stays uniform around the corners too. */
-const OUTSET = 4;
+const OUTSET = 8;
 
 const CARD_WIDTH = 360;
 // Rough card height used only to decide above/below placement.
