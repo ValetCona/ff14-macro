@@ -479,6 +479,13 @@ export function AutoBuild({
   // first row, so a replaced row list (set load, guide trial) always
   // has a selection.
   const [selectedRowKey, setSelectedRowKey] = useState<number | null>(null);
+  // Accordion toggle (DESIGN.md §9.3): true after the user clicked
+  // the open row's header to collapse it, leaving every row closed.
+  // Collapsing never touches the selection (selectedRowKey and the
+  // result detail linked to it stay as they are); any selection
+  // change or row-list replacement clears the flag, reopening the
+  // selected row.
+  const [collapsedAll, setCollapsedAll] = useState(false);
   // Result list selection in the side pane, linked with the recipe
   // row selection (DESIGN.md §9.3).
   const [selectedEntryIndex, setSelectedEntryIndex] = useState(0);
@@ -557,6 +564,7 @@ export function AutoBuild({
       initialQuality: 10600,
     };
     setRows([trialRow]);
+    setCollapsedAll(false);
     setMode("individual");
     setAllowMeister(false);
     if (cosmic) onCosmicChange(false);
@@ -856,6 +864,7 @@ export function AutoBuild({
     setConfirmDelete(false);
     setConfirmNewSet(false);
     setSelectedRowKey(null);
+    setCollapsedAll(false);
     setIndividualResults(null);
     setSharedResult(null);
     setError("");
@@ -871,6 +880,7 @@ export function AutoBuild({
     setConfirmDelete(false);
     setConfirmNewSet(false);
     setSelectedRowKey(null);
+    setCollapsedAll(false);
     setIndividualResults(null);
     setSharedResult(null);
     setError("");
@@ -1754,6 +1764,7 @@ export function AutoBuild({
   };
 
   const selectRow = (row: RowDraft) => {
+    setCollapsedAll(false);
     setSelectedRowKey(row.key);
     const rowIndex = rows.indexOf(row);
     if (individualResults) {
@@ -1777,6 +1788,7 @@ export function AutoBuild({
   };
 
   const selectEntry = (index: number) => {
+    setCollapsedAll(false);
     setSelectedEntryIndex(index);
     const entry = individualResults?.entries[index];
     if (!entry) return;
@@ -1786,6 +1798,7 @@ export function AutoBuild({
   };
 
   const selectGroup = (index: number) => {
+    setCollapsedAll(false);
     setSelectedGroupIndex(index);
     const group = sharedResult?.groups[index];
     if (group) showGroupInCopyArea(group);
@@ -1800,6 +1813,25 @@ export function AutoBuild({
   const effectiveSelectedRowKey = rows.some((r) => r.key === selectedRowKey)
     ? selectedRowKey
     : (rows[0]?.key ?? null);
+
+  // The row whose inputs are actually expanded: the selected row,
+  // unless the user collapsed the open row (header toggle), in which
+  // case no row is expanded while the selection — and the side
+  // pane's detail — stay exactly where they were.
+  const effectiveExpandedRowKey = collapsedAll
+    ? null
+    : effectiveSelectedRowKey;
+
+  // Row header click (DESIGN.md §9.3): a closed row opens and
+  // selects via selectRow; clicking the open row's header collapses
+  // it, leaving the selection untouched.
+  const toggleRow = (row: RowDraft) => {
+    if (row.key === effectiveExpandedRowKey) {
+      setCollapsedAll(true);
+    } else {
+      selectRow(row);
+    }
+  };
 
   // Result status for a recipe row's chip (and its summary line).
   const rowStatus = (
@@ -2228,14 +2260,14 @@ export function AutoBuild({
             </Note>
         <ol className="mt-3 space-y-3">
           {rows.map((row, i) => {
-            const selected = row.key === effectiveSelectedRowKey;
+            const expanded = row.key === effectiveExpandedRowKey;
             const status = rowStatus(row, i);
             return (
             <li
               key={row.key}
               data-guide={i === 0 ? "recipe" : undefined}
               className={`rounded-[var(--radius-md)] border-[1.5px] p-3 sm:px-4 ${
-                selected
+                expanded
                   ? "border-[var(--accent)] bg-[var(--surface-alt)]"
                   : "border-[var(--border-subtle)] bg-[var(--surface)]"
               }`}
@@ -2243,15 +2275,16 @@ export function AutoBuild({
               {/* Row header: always visible. The whole header frame
                   is the click target (negative margins stretch the
                   button across the row's padding, number included —
-                  2026-12-26, user request); clicking selects the
-                  row (and the linked result), and only the selected
-                  row expands its inputs (DESIGN.md §9.3). The
-                  expanded inputs live outside this button, so
-                  editing them never collapses the row. */}
+                  2026-12-26, user request) and toggles the row
+                  (DESIGN.md §9.3): a closed row opens and selects
+                  (with its linked result); the open row collapses,
+                  leaving the selection untouched. The expanded
+                  inputs live outside this button, so editing them
+                  never collapses the row. */}
               <button
                 type="button"
-                aria-expanded={selected}
-                onClick={() => selectRow(row)}
+                aria-expanded={expanded}
+                onClick={() => toggleRow(row)}
                 className="-mx-3 -mt-3 flex items-center gap-2 px-3 pt-3 text-left sm:-mx-4 sm:px-4"
               >
                 <span className="num shrink-0 text-sm font-bold text-[var(--dim)]">
@@ -2271,16 +2304,16 @@ export function AutoBuild({
                   aria-hidden="true"
                   className="flex-none text-xs text-[var(--dim)]"
                 >
-                  {selected ? "▴" : "▾"}
+                  {expanded ? "▴" : "▾"}
                 </span>
               </button>
-              {!selected && (
+              {!expanded && (
                 <p className="num mt-1 truncate pl-6 text-[13px] text-[var(--dim)]">
                   {row.recipeLevel || "製作難易度 未選択"}
                   {`／耐久 ${row.durabilityMax ?? "—"}／必要工数 ${row.requiredProgress ?? "—"}／最大品質 ${row.requiredQuality ?? "—"}／初期品質 ${row.initialQuality ?? 0}`}
                 </p>
               )}
-              {selected && (
+              {expanded && (
                 <>
               <div className="mt-2 flex items-center gap-2">
                 <label className="sr-only" htmlFor={`auto-name-${row.key}`}>
@@ -2428,6 +2461,7 @@ export function AutoBuild({
               const added = blankRow(currentRecipe.recipeLevel);
               setRows((prev) => [...prev, added]);
               setSelectedRowKey(added.key);
+              setCollapsedAll(false);
             }}
           >
             レシピ行を追加
@@ -2451,6 +2485,7 @@ export function AutoBuild({
               };
               setRows((prev) => [...prev, added]);
               setSelectedRowKey(added.key);
+              setCollapsedAll(false);
             }}
           >
             手動構築レシピから追加
