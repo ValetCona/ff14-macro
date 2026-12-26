@@ -2266,55 +2266,66 @@ export function AutoBuild({
             <li
               key={row.key}
               data-guide={i === 0 ? "recipe" : undefined}
-              className={`rounded-[var(--radius-md)] border-[1.5px] p-3 sm:px-4 ${
+              className={`rounded-[var(--radius-md)] border-[1.5px] ${
                 expanded
                   ? "border-[var(--accent)] bg-[var(--surface-alt)]"
                   : "border-[var(--border-subtle)] bg-[var(--surface)]"
               }`}
             >
-              {/* Row header: always visible. The whole header frame
-                  is the click target (negative margins stretch the
-                  button across the row's padding, number included —
-                  2026-12-26, user request) and toggles the row
-                  (DESIGN.md §9.3): a closed row opens and selects
-                  (with its linked result); the open row collapses,
-                  leaving the selection untouched. The expanded
-                  inputs live outside this button, so editing them
-                  never collapses the row. */}
+              {/* Row header: always visible, and the toggle target
+                  (DESIGN.md §9.3). The row carries no padding of its
+                  own; the button owns the header zone outright, with
+                  an explicit w-full — a <button> at width:auto sizes
+                  to its content instead of filling the row (measured
+                  on the real page at 222×36px over the name only,
+                  even with negative margins — 2026-12-26, user
+                  report), which left most of the frame dead. A
+                  collapsed row's button also wraps the summary line,
+                  so the whole row frame toggles; an expanded row's
+                  button is the header band above the inputs, which
+                  live in the padded block below, outside the button,
+                  so editing them never collapses the row. Clicking a
+                  closed row opens and selects it (with its linked
+                  result); clicking the open row collapses it,
+                  leaving the selection untouched. */}
               <button
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => toggleRow(row)}
-                className="-mx-3 -mt-3 flex items-center gap-2 px-3 pt-3 text-left sm:-mx-4 sm:px-4"
+                className={`block w-full px-3 pt-3 text-left sm:px-4 ${
+                  expanded ? "" : "pb-3"
+                }`}
               >
-                <span className="num shrink-0 text-sm font-bold text-[var(--dim)]">
-                  {i + 1}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-sm font-bold">
-                  {row.name.trim() || `レシピ${i + 1}`}
-                </span>
-                {status && (
+                <span className="flex items-center gap-2">
+                  <span className="num shrink-0 text-sm font-bold text-[var(--dim)]">
+                    {i + 1}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sm font-bold">
+                    {row.name.trim() || `レシピ${i + 1}`}
+                  </span>
+                  {status && (
+                    <span
+                      className={`num flex-none rounded-full border px-1.5 py-px text-[11px] font-bold ${status.cls}`}
+                    >
+                      {status.text}
+                    </span>
+                  )}
                   <span
-                    className={`num flex-none rounded-full border px-1.5 py-px text-[11px] font-bold ${status.cls}`}
+                    aria-hidden="true"
+                    className="flex-none text-xs text-[var(--dim)]"
                   >
-                    {status.text}
+                    {expanded ? "▴" : "▾"}
+                  </span>
+                </span>
+                {!expanded && (
+                  <span className="num mt-1 block truncate pl-6 text-[13px] text-[var(--dim)]">
+                    {row.recipeLevel || "製作難易度 未選択"}
+                    {`／耐久 ${row.durabilityMax ?? "—"}／必要工数 ${row.requiredProgress ?? "—"}／最大品質 ${row.requiredQuality ?? "—"}／初期品質 ${row.initialQuality ?? 0}`}
                   </span>
                 )}
-                <span
-                  aria-hidden="true"
-                  className="flex-none text-xs text-[var(--dim)]"
-                >
-                  {expanded ? "▴" : "▾"}
-                </span>
               </button>
-              {!expanded && (
-                <p className="num mt-1 truncate pl-6 text-[13px] text-[var(--dim)]">
-                  {row.recipeLevel || "製作難易度 未選択"}
-                  {`／耐久 ${row.durabilityMax ?? "—"}／必要工数 ${row.requiredProgress ?? "—"}／最大品質 ${row.requiredQuality ?? "—"}／初期品質 ${row.initialQuality ?? 0}`}
-                </p>
-              )}
               {expanded && (
-                <>
+                <div className="px-3 pb-3 sm:px-4">
               <div className="mt-2 flex items-center gap-2">
                 <label className="sr-only" htmlFor={`auto-name-${row.key}`}>
                   レシピ{i + 1}の名前
@@ -2441,7 +2452,7 @@ export function AutoBuild({
                     : "このレシピだけ自動構築"}
                 </button>
               </div>
-                </>
+                </div>
               )}
             </li>
             );
