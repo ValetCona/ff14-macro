@@ -212,6 +212,10 @@ export interface AutoBuildProps {
      *  auto tab only by 「手動構築レシピから追加」. */
     cosmicSteadyHandAllowed: boolean;
   };
+  /** Manual tab's non-empty step count. 「手動構築レシピから追加」
+   *  has nothing to carry over while it is 0, so the button is
+   *  disabled then (2026-12-26). */
+  manualStepCount: number;
   /** コスモステディハンド使用可 for the auto tab, independent of the
    *  manual tab. Saved with the recipe set; loading a set restores it. */
   cosmic: boolean;
@@ -324,6 +328,7 @@ export function AutoBuild({
   guideButton,
   statsSection,
   currentRecipe,
+  manualStepCount,
   cosmic,
   onCosmicChange,
   baseStats,
@@ -2235,37 +2240,40 @@ export function AutoBuild({
                   : "border-[var(--border-subtle)] bg-[var(--surface)]"
               }`}
             >
-              {/* Row header: always visible. Clicking selects the row
-                  (and the linked result); only the selected row
-                  expands its inputs (DESIGN.md §9.3). */}
-              <div className="flex items-center gap-2">
+              {/* Row header: always visible. The whole header frame
+                  is the click target (negative margins stretch the
+                  button across the row's padding, number included —
+                  2026-12-26, user request); clicking selects the
+                  row (and the linked result), and only the selected
+                  row expands its inputs (DESIGN.md §9.3). The
+                  expanded inputs live outside this button, so
+                  editing them never collapses the row. */}
+              <button
+                type="button"
+                aria-expanded={selected}
+                onClick={() => selectRow(row)}
+                className="-mx-3 -mt-3 flex items-center gap-2 px-3 pt-3 text-left sm:-mx-4 sm:px-4"
+              >
                 <span className="num shrink-0 text-sm font-bold text-[var(--dim)]">
                   {i + 1}
                 </span>
-                <button
-                  type="button"
-                  aria-expanded={selected}
-                  onClick={() => selectRow(row)}
-                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                >
-                  <span className="min-w-0 flex-1 truncate text-sm font-bold">
-                    {row.name.trim() || `レシピ${i + 1}`}
-                  </span>
-                  {status && (
-                    <span
-                      className={`num flex-none rounded-full border px-1.5 py-px text-[11px] font-bold ${status.cls}`}
-                    >
-                      {status.text}
-                    </span>
-                  )}
+                <span className="min-w-0 flex-1 truncate text-sm font-bold">
+                  {row.name.trim() || `レシピ${i + 1}`}
+                </span>
+                {status && (
                   <span
-                    aria-hidden="true"
-                    className="flex-none text-xs text-[var(--dim)]"
+                    className={`num flex-none rounded-full border px-1.5 py-px text-[11px] font-bold ${status.cls}`}
                   >
-                    {selected ? "▴" : "▾"}
+                    {status.text}
                   </span>
-                </button>
-              </div>
+                )}
+                <span
+                  aria-hidden="true"
+                  className="flex-none text-xs text-[var(--dim)]"
+                >
+                  {selected ? "▴" : "▾"}
+                </span>
+              </button>
               {!selected && (
                 <p className="num mt-1 truncate pl-6 text-[13px] text-[var(--dim)]">
                   {row.recipeLevel || "製作難易度 未選択"}
@@ -2315,8 +2323,11 @@ export function AutoBuild({
                   ✕
                 </button>
               </div>
-              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 min-[1400px]:grid-cols-5">
-                <div>
+              {/* Recipe figures on one row, same as the manual tab
+                  (2026-12-26): digit-sized fields in a wrapping
+                  flex row. */}
+              <div className="mt-2 flex flex-wrap items-start gap-2">
+                <div className="w-48 min-w-36 max-w-full shrink">
                   <label
                     htmlFor={`auto-diff-${row.key}`}
                     className="mb-1 block text-xs text-[var(--dim)]"
@@ -2410,7 +2421,7 @@ export function AutoBuild({
         <div className="mt-2 flex flex-wrap gap-2">
           <button
             type="button"
-            className={`${btnCls} border-dashed`}
+            className={btnCls}
             disabled={rows.length >= MAX_RECIPE_SET_ITEMS}
             onClick={() => {
               markDirty();
@@ -2424,7 +2435,9 @@ export function AutoBuild({
           <button
             type="button"
             className={btnCls}
-            disabled={rows.length >= MAX_RECIPE_SET_ITEMS}
+            disabled={
+              rows.length >= MAX_RECIPE_SET_ITEMS || manualStepCount === 0
+            }
             onClick={() => {
               markDirty();
               onCosmicChange(currentRecipe.cosmicSteadyHandAllowed);

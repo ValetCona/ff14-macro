@@ -14,9 +14,17 @@
 // - List: a floating surface (DESIGN.md §5) — --radius-lg corners,
 //   shadow only, no border — opened a few px away from the field,
 //   flipping upward when the viewport bottom is near, with a max
-//   height and internal scroll for long lists. Selected option:
-//   --accent-soft wash plus a check; highlighted (hover / keyboard)
-//   option: --surface-alt wash.
+//   height and internal scroll for long lists. Selected option: a
+//   check plus bold text on the plain surface (no wash);
+//   highlighted (hover / keyboard) option: --surface-alt wash
+//   only. Bold follows the selection, never the highlight — a
+//   weight change mid-hover shifts the text width and makes the
+//   row appear to vibrate (user report, 2026-12-26, replacing the
+//   earlier highlight-bold rule).
+// - An option may be disabled: it stays listed (dimmed, aria-
+//   disabled) but cannot be hovered onto, navigated to, or
+//   committed — e.g. コスモステディハンド while the recipe does
+//   not allow it.
 // - The list is portaled to <body> and positioned with `fixed`
 //   coordinates recomputed on scroll/resize, so no ancestor's
 //   overflow (the side pane's internal scroll, the set-select row's
@@ -40,7 +48,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-export type DropdownOption = { value: string; label: string };
+export type DropdownOption = {
+  value: string;
+  label: string;
+  /** Listed but not selectable (see the header note). */
+  disabled?: boolean;
+};
 export type DropdownEntry =
   | DropdownOption
   | { group: string; options: DropdownOption[] };
@@ -162,7 +175,8 @@ export function Dropdown({
   const commit = useCallback(
     (i: number) => {
       const opt = flat[i];
-      if (opt) onChange(opt.value);
+      if (!opt || opt.disabled) return;
+      onChange(opt.value);
       setOpen(false);
     },
     [flat, onChange],
@@ -213,7 +227,18 @@ export function Dropdown({
 
   const moveActive = (next: number) => {
     if (flat.length === 0) return;
-    setActiveIndex(Math.max(0, Math.min(flat.length - 1, next)));
+    // Land on the nearest enabled option, scanning in the direction
+    // of travel first and then back the other way.
+    const clamped = Math.max(0, Math.min(flat.length - 1, next));
+    const dir = next >= activeIndex ? 1 : -1;
+    for (const d of [dir, -dir]) {
+      for (let i = clamped; i >= 0 && i < flat.length; i += d) {
+        if (!flat[i]?.disabled) {
+          setActiveIndex(i);
+          return;
+        }
+      }
+    }
   };
 
   const typeahead = (ch: string) => {
@@ -229,7 +254,7 @@ export function Dropdown({
     for (let step = 0; step < flat.length; step++) {
       const i = (start + step) % flat.length;
       const opt = flat[i];
-      if (opt && opt.label.startsWith(buf)) {
+      if (opt && !opt.disabled && opt.label.startsWith(buf)) {
         setActiveIndex(i);
         return;
       }
@@ -319,16 +344,19 @@ export function Dropdown({
         id={optionId(i)}
         role="option"
         aria-selected={selected}
-        className={`flex cursor-pointer items-center gap-2 px-3 py-1.5 ${
+        aria-disabled={o.disabled || undefined}
+        className={`flex items-center gap-2 px-3 py-1.5 ${
           listSize === "sm" ? "text-sm" : "text-base"
         } ${
-          selected
-            ? "bg-[var(--accent-soft)]"
-            : active
-              ? "bg-[var(--surface-alt)]"
-              : ""
-        } ${active ? "font-bold" : ""}`}
-        onMouseEnter={() => setActiveIndex(i)}
+          o.disabled
+            ? "cursor-not-allowed opacity-45"
+            : "cursor-pointer"
+        } ${active && !o.disabled ? "bg-[var(--surface-alt)]" : ""} ${
+          selected ? "font-bold" : ""
+        }`}
+        onMouseEnter={() => {
+          if (!o.disabled) setActiveIndex(i);
+        }}
         onClick={() => commit(i)}
       >
         <span className="min-w-0 flex-1">{o.label}</span>

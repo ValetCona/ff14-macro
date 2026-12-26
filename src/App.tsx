@@ -1317,7 +1317,7 @@ export function App() {
         <>
           <p>ゲーム内のレシピ画面の値を入れる欄です。</p>
           <p className="mt-1">
-            ガイド中はお試しレシピ（スーパーエーテル：製作難易度「70」、耐久80・必要工数1080・最大品質3600・初期品質0）が入っています。初期品質はHQ素材で付く分です（使わない場合は0）。
+            ガイド中はお試しレシピ（スーパーエーテル：製作難易度「70」、耐久80・必要工数1080・最大品質3600）が入っています。
           </p>
         </>
       ),
@@ -1402,7 +1402,10 @@ export function App() {
     if (!data || !draft || !params) return null;
     if (!draft.steps.some((s) => s !== "")) return null;
     return reverseRequirements(params, difficulty, data.skills, draft.steps, {
-      initialQuality: draft.initialQuality,
+      // The manual tab has no 想定初期品質 field (2026-12-26): the
+      // reverse calculation assumes 0, so 必要初期品質 reads as the
+      // full amount HQ materials would have to cover.
+      initialQuality: 0,
     });
   }, [data, draft, params, difficulty]);
 
@@ -2091,8 +2094,13 @@ export function App() {
                   className="border-t border-[var(--border-subtle)] pt-6"
                 >
                   <h2 className="mb-2 text-base font-bold">レシピ</h2>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 min-[1400px]:grid-cols-5">
-                    <div>
+                  {/* Recipe figures on one row (2026-12-26, user
+                      request): the fields are sized to their digit
+                      counts, so a wrapping flex row keeps them
+                      together on PC widths and only wraps when the
+                      pane genuinely cannot fit them. */}
+                  <div className="flex flex-wrap items-start gap-3">
+                    <div className="w-52 max-w-full shrink-0">
                       <label id="recipe-level-label" htmlFor="recipe-level" className="mb-1 block text-xs text-[var(--dim)]">
                         製作難易度
                       </label>
@@ -2140,14 +2148,16 @@ export function App() {
                       widthCls="w-28"
                       onChange={(v) => update({ requiredQuality: v })}
                     />
-                    <NumField
-                      id="initial-quality"
-                      label="想定初期品質（任意）"
-                      value={draft.initialQuality}
-                      placeholder="0"
-                      widthCls="w-28"
-                      onChange={(v) => update({ initialQuality: v })}
-                    />
+                    {/* No 想定初期品質 field on the manual tab
+                        (2026-12-26, user decision): the needed
+                        initial quality is already visible as the
+                        必要初期品質 badge and in the reverse
+                        calculation, so the manual simulation treats
+                        initial quality as 0. The value stays in the
+                        draft / saved macros / share snapshots
+                        untouched — loading one keeps it, and
+                        「手動構築レシピから追加」 still carries it
+                        to the auto tab, where the field exists. */}
                   </div>
                   <Note label="製作難易度の選び方（Lv100）" className="mt-1">
                     ゲーム内の製作レベルに合わせて選択します。「高難易度レシピ」は「100◆」、コスモEX+高難易度は「100★★★★◆」を選択してください。ただし、マスターシップミッションの係数は「100★〜★★★★」を使用します。
@@ -2263,7 +2273,6 @@ export function App() {
                 stepCount={draft.steps.filter((s) => s !== "").length}
                 requiredProgress={draft.requiredProgress}
                 requiredQuality={draft.requiredQuality}
-                initialQuality={draft.initialQuality ?? 0}
                 durabilityMax={draft.durabilityMax}
                 cpMax={effStats.cp}
                 completedBelowZero={completedBelowZero}
@@ -2299,17 +2308,28 @@ export function App() {
                         {category}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
-                        {skills.map((s) => (
-                          <button
-                            key={s.id}
-                            type="button"
-                            aria-label={`${s.name}を末尾に追加`}
-                            className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm hover:bg-[var(--surface-alt)]"
-                            onClick={() => update({ steps: [...draft.steps, s.name] })}
-                          >
-                            {s.name}
-                          </button>
-                        ))}
+                        {skills.map((s) => {
+                          // コスモステディハンド stays visible but
+                          // cannot be added while the recipe does not
+                          // allow it (2026-12-26). Copies already in
+                          // the steps are unaffected and still
+                          // calculate.
+                          const cosmicBlocked =
+                            s.name === "コスモステディハンド" &&
+                            !draft.cosmicSteadyHandAllowed;
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              aria-label={`${s.name}を末尾に追加`}
+                              disabled={cosmicBlocked}
+                              className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm hover:bg-[var(--surface-alt)] disabled:opacity-40 disabled:hover:bg-[var(--surface)]"
+                              onClick={() => update({ steps: [...draft.steps, s.name] })}
+                            >
+                              {s.name}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   ))}
@@ -2364,6 +2384,13 @@ export function App() {
                                 options: skills.map((s) => ({
                                   value: s.name,
                                   label: s.name,
+                                  // Same block as the palette:
+                                  // コスモステディハンド is listed
+                                  // but not selectable while the
+                                  // recipe does not allow it.
+                                  disabled:
+                                    s.name === "コスモステディハンド" &&
+                                    !draft.cosmicSteadyHandAllowed,
                                 })),
                               }),
                             ),
@@ -2682,9 +2709,6 @@ export function App() {
                             <dt className="text-[var(--dim)]">必要初期品質</dt>
                             <dd>
                               <strong>{reverse.control.initialQualityNeeded}</strong>
-                              <span className="ml-2 text-[var(--dim)]">
-                                （想定初期品質 {draft.initialQuality ?? 0} で逆算）
-                              </span>
                             </dd>
                           </>
                         )}
@@ -2866,6 +2890,7 @@ export function App() {
                   initialQuality: draft.initialQuality,
                   cosmicSteadyHandAllowed: draft.cosmicSteadyHandAllowed,
                 }}
+                manualStepCount={draft.steps.filter((s) => s !== "").length}
                 cosmic={autoCosmic}
                 onCosmicChange={autoUpdateCosmic}
                 baseStats={{
@@ -3413,20 +3438,21 @@ function EffectEditor({
 /**
  * Game-screen-style status bar for hand-building, and the single
  * summary of the macro: remaining CP / progress / quality /
- * remaining durability / required durability as bars, the judgment
- * badges (durability sufficiency, completion step, warnings, …)
- * that used to sit in a separate summary section above, and the
- * buff state after the last step. Sticky at the top of the
- * viewport while the palette and the step list scroll underneath,
- * so adding a skill updates the numbers in place instead of
- * requiring a scroll back up past the reverse calculation.
+ * remaining durability as bars, the judgment badges (durability
+ * sufficiency, completion step, warnings, …) that used to sit in a
+ * separate summary section above, and the buff state after the
+ * last step. Sticky at the top of the viewport while the palette
+ * and the step list scroll underneath, so adding a skill updates
+ * the numbers in place instead of requiring a scroll back up past
+ * the reverse calculation. (Required durability is not a metric
+ * here — user decision 2026-12-26; it remains in the reverse
+ * calculation and in the badges' wording.)
  */
 function ManualStatusBar({
   sim,
   stepCount,
   requiredProgress,
   requiredQuality,
-  initialQuality,
   durabilityMax,
   cpMax,
   completedBelowZero,
@@ -3435,7 +3461,6 @@ function ManualStatusBar({
   stepCount: number;
   requiredProgress: number | null;
   requiredQuality: number | null;
-  initialQuality: number;
   durabilityMax: number | null;
   cpMax: number;
   completedBelowZero: boolean;
@@ -3444,8 +3469,10 @@ function ManualStatusBar({
     requiredProgress !== null && requiredProgress > 0 ? requiredProgress : null;
   const qualityGoal =
     requiredQuality !== null && requiredQuality > 0 ? requiredQuality : null;
-  // Quality as the game shows it: assumed initial quality plus the gain.
-  const qualityNow = initialQuality + sim.totalQuality;
+  // Quality is the gain alone: the manual tab has no initial-quality
+  // input (2026-12-26), and the shortfall against the goal is shown
+  // as the 必要初期品質 badge below.
+  const qualityNow = sim.totalQuality;
   const durabilityGoal =
     durabilityMax !== null && durabilityMax > 0 ? durabilityMax : null;
   const lastStep = sim.steps[sim.steps.length - 1];
@@ -3537,7 +3564,7 @@ function ManualStatusBar({
           </span>
         </span>
       </div>
-      <div className="mt-1 grid grid-cols-2 gap-x-2.5 gap-y-1.5 sm:mt-1.5 sm:gap-x-3 sm:gap-y-2 sm:grid-cols-5">
+      <div className="mt-1 grid grid-cols-2 gap-x-2.5 gap-y-1.5 sm:mt-1.5 sm:gap-x-3 sm:gap-y-2 sm:grid-cols-4">
         <StatusMetric
           label="残りCP"
           value={cpMax > 0 ? `${sim.cpRemaining} / ${cpMax}` : String(sim.cpRemaining)}
@@ -3585,16 +3612,10 @@ function ManualStatusBar({
           }
           sub={
             qualityGoal === null
-              ? initialQuality > 0
-                ? `最大品質未入力（初期${initialQuality}込）`
-                : "最大品質未入力"
+              ? "最大品質未入力"
               : qualityNow >= qualityGoal
-                ? initialQuality > 0
-                  ? `最大品質に到達（初期${initialQuality}込）`
-                  : "最大品質に到達"
-                : initialQuality > 0
-                  ? `あと${qualityGoal - qualityNow}（初期${initialQuality}込）`
-                  : `あと${qualityGoal - qualityNow}`
+                ? "最大品質に到達"
+                : `あと${qualityGoal - qualityNow}`
           }
           percent={
             qualityGoal !== null ? (qualityNow / qualityGoal) * 100 : null
@@ -3644,29 +3665,6 @@ function ManualStatusBar({
               : sim.finalDurability !== null && sim.finalDurability <= 10
                 ? "warn"
                 : "good"
-          }
-        />
-        <StatusMetric
-          className="col-span-2 sm:col-span-1"
-          label="必要耐久値"
-          value={
-            requiredDurability !== null ? String(requiredDurability) : "—"
-          }
-          sub={
-            requiredDurability !== null
-              ? `最大累計消費 ${fmt(sim.maxCumulativeConsumption)}` +
-                (requiredDurability !== sim.maxCumulativeConsumption + 5
-                  ? "（完成・下地作業の半減を考慮）"
-                  : "")
-              : "手順を入れると計算"
-          }
-          hideBar
-          tone={
-            durabilityGoal !== null &&
-            requiredDurability !== null &&
-            requiredDurability > durabilityGoal
-              ? "bad"
-              : "accent"
           }
         />
       </div>
@@ -3735,23 +3733,16 @@ function StatusMetric({
   percent,
   tone,
   barBackground,
-  hideBar,
-  className,
 }: {
   label: string;
   value: string;
   sub: string;
-  /** Bar fill; null = goal not entered, bar stays empty.
-   *  Omitted when hideBar is set. */
+  /** Bar fill; null = goal not entered, bar stays empty. */
   percent?: number | null;
   tone: "accent" | "good" | "warn" | "bad" | "buff";
   /** CSS background for the fill, overriding the tone color (the
    *  in-game gauges above). */
   barBackground?: string;
-  /** Render no gauge at all, value and sub only （必要耐久値）. */
-  hideBar?: boolean;
-  /** Grid placement for the odd fifth metric on phone widths. */
-  className?: string;
 }) {
   const barColor =
     tone === "good"
@@ -3766,7 +3757,7 @@ function StatusMetric({
   const width =
     percent == null ? 0 : Math.min(100, Math.max(0, percent));
   return (
-    <div className={`min-w-0 ${className ?? ""}`}>
+    <div className="min-w-0">
       <div className="flex items-baseline justify-between gap-2">
         <span className="whitespace-nowrap text-[11px] leading-tight text-[var(--dim)] sm:text-xs sm:leading-4">{label}</span>
         <span
@@ -3777,21 +3768,19 @@ function StatusMetric({
           {value}
         </span>
       </div>
-      {!hideBar && (
+      <div
+        aria-hidden="true"
+        className="mt-px h-1 overflow-hidden rounded-full bg-[var(--track)] sm:mt-0.5 sm:h-1.5"
+      >
         <div
-          aria-hidden="true"
-          className="mt-px h-1 overflow-hidden rounded-full bg-[var(--track)] sm:mt-0.5 sm:h-1.5"
-        >
-          <div
-            className="h-full rounded-full"
-            style={
-              barBackground
-                ? { width: `${width}%`, background: barBackground }
-                : { width: `${width}%`, backgroundColor: barColor }
-            }
-          />
-        </div>
-      )}
+          className="h-full rounded-full"
+          style={
+            barBackground
+              ? { width: `${width}%`, background: barBackground }
+              : { width: `${width}%`, backgroundColor: barColor }
+          }
+        />
+      </div>
       <div className="num mt-px text-[11px] leading-tight text-[var(--dim)] sm:mt-0.5 sm:text-xs sm:leading-snug">
         {sub}
       </div>

@@ -245,7 +245,7 @@ export function ProductionPlan({
   return (
     <section aria-label="製作計画" className="mt-6">
       <details>
-        <summary className="cursor-pointer text-sm font-bold">
+        <summary className="cursor-pointer text-[13px] font-bold text-[var(--dim)]">
           製作計画
         </summary>
         <div className="num mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
@@ -298,20 +298,35 @@ export function ProductionPlan({
         <p className="mt-1 text-xs text-[var(--dim)]">
           製作間インターバルの初期値は4秒です。
         </p>
-        <ul className="num mt-2 space-y-0.5 text-sm">
-          <li>
-            1回あたり {formatSeconds(cycleSeconds)}秒（マクロ実行{" "}
-            {formatSeconds(macroSeconds)}秒＋インターバル{" "}
-            {formatSeconds(overheadSeconds)}秒）
-          </li>
-          <li>
-            {n}回で {fmtDuration(totalSeconds)}
-          </li>
-          <li>
-            食事1回分（{foodMinutes}分）で {perFood}回／薬品1回分（15分）で{" "}
-            {perMedicine}回
-          </li>
-        </ul>
+        {/* Results as label / value rows divided by hairlines, so
+            the figures scan instead of running together as plain
+            text (2026-12-26, user request). Same facts, same
+            order as the plain list this replaces. */}
+        <dl className="num mt-2 text-sm">
+          <div className="flex items-baseline justify-between gap-3 border-t border-[var(--border-subtle)] py-1.5">
+            <dt className="shrink-0 text-[var(--dim)]">1回あたり</dt>
+            <dd className="text-right">
+              <strong>{formatSeconds(cycleSeconds)}秒</strong>
+              <span className="text-[var(--dim)]">
+                （マクロ実行 {formatSeconds(macroSeconds)}秒＋インターバル{" "}
+                {formatSeconds(overheadSeconds)}秒）
+              </span>
+            </dd>
+          </div>
+          <div className="flex items-baseline justify-between gap-3 border-t border-[var(--border-subtle)] py-1.5">
+            <dt className="shrink-0 text-[var(--dim)]">{n}回</dt>
+            <dd className="text-right">
+              <strong>{fmtDuration(totalSeconds)}</strong>
+            </dd>
+          </div>
+          <div className="flex items-baseline justify-between gap-3 border-t border-[var(--border-subtle)] py-1.5">
+            <dt className="shrink-0 text-[var(--dim)]">食事・薬品</dt>
+            <dd className="text-right">
+              食事1回分（{foodMinutes}分）で <strong>{perFood}回</strong>
+              ／薬品1回分（15分）で <strong>{perMedicine}回</strong>
+            </dd>
+          </div>
+        </dl>
       </details>
     </section>
   );
