@@ -2287,12 +2287,25 @@ export function AutoBuild({
                   so editing them never collapses the row. Clicking a
                   closed row opens and selects it (with its linked
                   result); clicking the open row collapses it,
-                  leaving the selection untouched. */}
+                  leaving the selection untouched. The button
+                  also opts out of the global 36px min-height
+                  for controls (theme.css @layer base) via
+                  min-h-0: expanded, its natural height is only
+                  32px (12px top padding + the 20px title row),
+                  so the min-height stretched it to 36px and
+                  Chrome centered the contents in the surplus,
+                  dropping the title row 2px below its collapsed
+                  position (title top measured 15px expanded vs
+                  13px collapsed from the row's top border, in
+                  the user's screenshots and in headless Chrome
+                  — 2026-12-26, user report). A full-width row
+                  header needs no tap-target floor; with min-h-0
+                  both states put the title at the same 13px. */}
               <button
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => toggleRow(row)}
-                className={`block w-full px-3 pt-3 text-left sm:px-4 ${
+                className={`block w-full min-h-0 px-3 pt-3 text-left sm:px-4 ${
                   expanded ? "" : "pb-3"
                 }`}
               >
