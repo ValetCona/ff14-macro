@@ -2419,7 +2419,7 @@ export function AutoBuild({
                   label="耐久"
                   ariaLabel={`レシピ${i + 1} 耐久`}
                   value={row.durabilityMax}
-                  widthCls="w-20"
+                  widthCls="w-28"
                   field={FIELDS.saveRecipeSet.items.durabilityMax}
                   onChange={(v) => updateRow(row.key, { durabilityMax: v })}
                 />
@@ -2949,7 +2949,6 @@ export function AutoBuild({
         <div className="min-w-0 p-4 sm:p-6 lg:sticky lg:top-0 lg:max-h-[100dvh] lg:overflow-y-auto lg:px-4 lg:py-6 [&>*:first-child]:mt-0">
 
       <section aria-label="構築実行" className="mt-6">
-        <h2 className="mb-2 text-[13px] font-bold text-[var(--dim)]">構築実行</h2>
         <div data-guide="run">
           {searching ? (
             <button

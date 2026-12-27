@@ -1352,7 +1352,7 @@ export function App() {
             残りの3つのスキル（下地加工 → 精密作業 → 模範作業）をガイドが自動で追加しました。
           </p>
           <p className="mt-1">
-            成功するマクロでは、「現在の状態」はこのような表示になります。工数1656／1080、品質4120／3600でどちらも必要値に届き、「4手目で必要工数に到達」のバッジが付いています。使用CPは85、残り耐久は30です。バーはスクロールしても上に残るので、手順を編集しながらいつでも確認できます。
+            成功するマクロでは、「現在の状態」はこのような表示になります。工数1656／1080、品質4120／3600でどちらも必要値に届き、「完成」のバッジが付いています。使用CPは85、残り耐久は30です。バーはスクロールしても上に残るので、手順を編集しながらいつでも確認できます。
           </p>
         </>
       ),
@@ -2129,7 +2129,7 @@ export function App() {
                       id="durability-max"
                       label="初期耐久（最大値）"
                       value={draft.durabilityMax}
-                      widthCls="w-20"
+                      widthCls="w-28"
                       onChange={(v) => update({ durabilityMax: v })}
                     />
                     <NumField
@@ -3480,9 +3480,11 @@ function ManualStatusBar({
   const finalChips = buffChips(sim.finalBuffs);
 
   const requiredDurability = sim.requiredDurability;
-  // Judgment badges, transplanted from the old summary section (same
-  // texts and order). They subsume the old one-line header status
-  // (fail / CP shortage / completion step), so that is gone.
+  // Judgment badges. They subsume the old one-line header status
+  // (fail / CP shortage / completion step), so that is gone. The old
+  // prose badge 「初期耐久Xで耐久は足ります」 was dropped 2026-12-27
+  // (user): sufficiency is already plain from the remaining-durability
+  // gauge, and the required value lives in the reverse calculation.
   const badges: { text: string; cls: string }[] = [];
   if (sim.failStep !== null) {
     badges.push({
@@ -3493,19 +3495,7 @@ function ManualStatusBar({
           : ""),
       cls: "bg-[var(--bad-bg)] text-[var(--bad)]",
     });
-  } else if (durabilityGoal !== null) {
-    if (stepCount > 0) {
-      badges.push({
-        text:
-          `初期耐久${durabilityGoal}で耐久は足ります` +
-          (requiredDurability !== null &&
-          durabilityGoal > requiredDurability
-            ? `（${requiredDurability}でも可）`
-            : ""),
-        cls: "bg-[var(--buff-bg)] text-[var(--good)]",
-      });
-    }
-  } else if (requiredDurability !== null) {
+  } else if (durabilityGoal === null && requiredDurability !== null) {
     badges.push({
       text: "初期耐久未入力（必要耐久値のみ計算）",
       cls: "bg-[var(--warn-bg)] text-[var(--warn)]",
@@ -3522,7 +3512,14 @@ function ManualStatusBar({
   }
   if (sim.completeStep !== null) {
     badges.push({
-      text: `${sim.completeStep}手目で必要工数に到達`,
+      // Short badge (2026-12-27, user decision): plain 「完成」 when
+      // the entered steps end exactly at completion; when steps are
+      // entered past completion, the numbered 「N手で完成」 makes the
+      // early finish visible (the later rows are already dimmed).
+      text:
+        sim.completeStep >= stepCount
+          ? "完成"
+          : `${sim.completeStep}手で完成`,
       cls: "bg-[var(--buff-bg)] text-[var(--good)]",
     });
   }
@@ -3637,13 +3634,16 @@ function ManualStatusBar({
                   : fmt(sim.finalDurability)
           }
           sub={
+            // The plain 「初期X」 note was removed 2026-12-27 (user):
+            // the value above already shows 「残り / 初期」. The other
+            // branches stay — they carry information the value lacks.
             durabilityGoal === null
               ? `初期未入力・累計消費${fmt(cumulative)}`
               : sim.failStep !== null
                 ? `初期${durabilityGoal}では不足`
                 : completedBelowZero
                   ? `初期${durabilityGoal}・0以下でも完成`
-                  : `初期${durabilityGoal}`
+                  : ""
           }
           percent={
             durabilityGoal !== null && sim.finalDurability !== null
