@@ -3511,7 +3511,12 @@ function ManualStatusBar({
   } else if (
     progressGoal !== null &&
     stepCount > 0 &&
-    sim.totalProgress > 0
+    sim.totalProgress > 0 &&
+    // Genuine shortfall only: after a durability failure the raw
+    // totals keep counting the (unexecuted) later steps and can pass
+    // the goal while completeStep stays null — that case must not
+    // render a positive "shortfall".
+    sim.totalProgress < progressGoal
   ) {
     badges.push({
       text: `工数不足: ${sim.totalProgress - progressGoal}`,
