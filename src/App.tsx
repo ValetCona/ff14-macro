@@ -1352,7 +1352,7 @@ export function App() {
             残りの3つのスキル（下地加工 → 精密作業 → 模範作業）をガイドが自動で追加しました。
           </p>
           <p className="mt-1">
-            成功するマクロでは、「現在の状態」はこのような表示になります。工数1656／1080、品質4120／3600でどちらも必要値に届き、「完成」のバッジが付いています。使用CPは85、残り耐久は30です。バーはスクロールしても上に残るので、手順を編集しながらいつでも確認できます。
+            成功するマクロでは、「現在の状態」はこのような表示になります。工数1656／1080、品質4120／3600でどちらも必要値に届き、「製作成功」のバッジが付いています。使用CPは85、残り耐久は30です。バーはスクロールしても上に残るので、手順を編集しながらいつでも確認できます。
           </p>
         </>
       ),
@@ -2276,6 +2276,7 @@ export function App() {
                 durabilityMax={draft.durabilityMax}
                 cpMax={effStats.cp}
                 completedBelowZero={completedBelowZero}
+                difficultyMissing={draft.recipeLevel === ""}
               />
 
               <div data-guide="manual-steps">
@@ -3456,6 +3457,7 @@ function ManualStatusBar({
   durabilityMax,
   cpMax,
   completedBelowZero,
+  difficultyMissing,
 }: {
   sim: SimResult;
   stepCount: number;
@@ -3464,6 +3466,7 @@ function ManualStatusBar({
   durabilityMax: number | null;
   cpMax: number;
   completedBelowZero: boolean;
+  difficultyMissing: boolean;
 }) {
   const progressGoal =
     requiredProgress !== null && requiredProgress > 0 ? requiredProgress : null;
@@ -3479,69 +3482,73 @@ function ManualStatusBar({
   const cumulative = lastStep?.cumulativeAfter ?? 0;
   const finalChips = buffChips(sim.finalBuffs);
 
-  const requiredDurability = sim.requiredDurability;
-  // Judgment badges. They subsume the old one-line header status
-  // (fail / CP shortage / completion step), so that is gone. The old
-  // prose badge 「初期耐久Xで耐久は足ります」 was dropped 2026-12-27
-  // (user): sufficiency is already plain from the remaining-durability
-  // gauge, and the required value lives in the reverse calculation.
+  // Judgment badges (2026-12-27, user spec): short badges, one axis
+  // at a time in the order progress / quality / CP / durability, then
+  // the macro warnings. Shortfalls render as negative numbers (the
+  // values used below are already negative). An axis still at zero
+  // shows no badge — it reads as "not started yet", and the gauges
+  // above carry the numbers. Un-entered fields likewise show no
+  // badge (their gauges say 未入力); the one exception is the
+  // difficulty, whose absence zeroes every gain, so it gets a badge.
   const badges: { text: string; cls: string }[] = [];
-  if (sim.failStep !== null) {
+  if (difficultyMissing) {
     badges.push({
-      text:
-        `初期耐久${durabilityMax}では${sim.failStep}手目で耐久0：製作失敗` +
-        (requiredDurability !== null
-          ? `（耐久最大値${requiredDurability}あれば成功）`
-          : ""),
-      cls: "bg-[var(--bad-bg)] text-[var(--bad)]",
-    });
-  } else if (durabilityGoal === null && requiredDurability !== null) {
-    badges.push({
-      text: "初期耐久未入力（必要耐久値のみ計算）",
+      text: "製作難易度未入力",
       cls: "bg-[var(--warn-bg)] text-[var(--warn)]",
-    });
-  }
-  for (const w of sim.warnings) {
-    badges.push({ text: w, cls: "bg-[var(--warn-bg)] text-[var(--warn)]" });
-  }
-  if (sim.cpShortStep !== null) {
-    badges.push({
-      text: `${sim.cpShortStep}手目でCP不足`,
-      cls: "bg-[var(--bad-bg)] text-[var(--bad)]",
     });
   }
   if (sim.completeStep !== null) {
     badges.push({
-      // Short badge (2026-12-27, user decision): plain 「完成」 when
-      // the entered steps end exactly at completion; when steps are
-      // entered past completion, the numbered 「N手で完成」 makes the
-      // early finish visible (the later rows are already dimmed).
-      text:
-        sim.completeStep >= stepCount
-          ? "完成"
-          : `${sim.completeStep}手で完成`,
+      text: "製作成功",
       cls: "bg-[var(--buff-bg)] text-[var(--good)]",
     });
-  }
-  if (
+    if (sim.completeStep < stepCount) {
+      badges.push({
+        text: `途中完成: ${sim.completeStep}手目`,
+        cls: "bg-[var(--warn-bg)] text-[var(--warn)]",
+      });
+    }
+  } else if (
     progressGoal !== null &&
-    sim.completeStep === null &&
-    stepCount > 0
+    stepCount > 0 &&
+    sim.totalProgress > 0
   ) {
     badges.push({
-      text: `工数不足（あと${progressGoal - sim.totalProgress}）`,
+      text: `工数不足: ${sim.totalProgress - progressGoal}`,
       cls: "bg-[var(--bad-bg)] text-[var(--bad)]",
     });
   }
-  if (
+  if (qualityGoal !== null && sim.totalQuality >= qualityGoal) {
+    badges.push({
+      text: "HQ100%",
+      cls: "bg-[var(--buff-bg)] text-[var(--good)]",
+    });
+  } else if (
     qualityGoal !== null &&
-    sim.totalQuality < qualityGoal &&
-    stepCount > 0
+    sim.totalQuality > 0 &&
+    sim.totalQuality < qualityGoal
   ) {
     badges.push({
       text: `必要初期品質: ${qualityGoal - sim.totalQuality}`,
       cls: "bg-[var(--warn-bg)] text-[var(--warn)]",
     });
+  }
+  if (sim.cpRemaining < 0) {
+    badges.push({
+      // The cumulative overage (user, 2026-12-27), not the amount
+      // missing at the step where CP first ran out.
+      text: `CP不足: ${sim.cpRemaining}`,
+      cls: "bg-[var(--bad-bg)] text-[var(--bad)]",
+    });
+  }
+  if (sim.failStep !== null) {
+    badges.push({
+      text: `耐久不足: ${sim.failStep}手目`,
+      cls: "bg-[var(--bad-bg)] text-[var(--bad)]",
+    });
+  }
+  for (const w of sim.warnings) {
+    badges.push({ text: w, cls: "bg-[var(--warn-bg)] text-[var(--warn)]" });
   }
 
   // The id is read by jumpToReverse, which offsets its scroll by

@@ -279,7 +279,6 @@ function simulateCore(
   const useCounts = new Map<string, number>();
   let usesMeister = false;
   let usesFinalAppraisal = false;
-  let usesGroundwork = false;
 
   const steps: StepResult[] = [];
 
@@ -295,7 +294,6 @@ function simulateCore(
 
     if (MEISTER.has(skillName)) usesMeister = true;
     if (skillName === "最終確認") usesFinalAppraisal = true;
-    if (skillName === "下地作業") usesGroundwork = true;
 
     // Usage-condition warnings.
     // 匠の早業 is excluded from condition checks: recipes it can be used
@@ -589,12 +587,7 @@ function simulateCore(
 
   const warnings: string[] = [];
   if (usesMeister) {
-    warnings.push("マイスター専用スキルを含みます");
-  }
-  if (usesGroundwork && maxDur === null) {
-    warnings.push(
-      "初期耐久が未入力のため下地作業の効率半減を判定できません（表示は半減なし、必要耐久値は半減を考慮）",
-    );
+    warnings.push("マイスター専用");
   }
   if (
     usesFinalAppraisal &&
