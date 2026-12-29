@@ -289,9 +289,6 @@ export function ProductionPlan({
             食事を継ぎ足す（2倍）
           </label>
         </div>
-        <p className="mt-1 text-xs text-[var(--dim)]">
-          製作間インターバルの初期値は4秒です。
-        </p>
         {/* Results as label / value rows divided by hairlines, so
             the figures scan instead of running together as plain
             text (2026-12-26, user request). Same facts, same

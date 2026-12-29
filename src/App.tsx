@@ -2068,7 +2068,6 @@ export function App() {
               <div className="mt-6 space-y-8">
                 <StatsSection
                   idPrefix="manual"
-                  commonNote="（自動構築と共通）"
                   cp={draft.cp}
                   craftsmanship={draft.craftsmanship}
                   control={draft.control}
@@ -2814,9 +2813,7 @@ export function App() {
               <StatsSection
                 idPrefix="auto"
                 commonNote={
-                  guideTrialStats
-                    ? "（ガイド中はお試しの値です）"
-                    : "（手動構築と共通）"
+                  guideTrialStats ? "（ガイド中はお試しの値です）" : ""
                 }
                 cp={guideTrialStats ? guideTrialStats.cp : draft.cp}
                 craftsmanship={
@@ -3019,7 +3016,7 @@ function StatsSection({
   onProfileChange,
 }: {
   idPrefix: string;
-  commonNote: string;
+  commonNote?: string;
   cp: number | null;
   craftsmanship: number | null;
   control: number | null;
@@ -3044,9 +3041,11 @@ function StatsSection({
     <section aria-label="ステータス" onBlur={onStatsBlur}>
       <h2 className="mb-2 text-base font-bold">
         ステータス
-        <span className="ml-1 text-xs font-normal text-[var(--dim)]">
-          {commonNote}
-        </span>
+        {commonNote && (
+          <span className="ml-1 text-xs font-normal text-[var(--dim)]">
+            {commonNote}
+          </span>
+        )}
       </h2>
       {/* Guide step 1 spotlights only these three inputs; the
           food/medicine area below is step 2's own target. */}
@@ -3081,7 +3080,7 @@ function StatsSection({
       </div>
       {(cp === null || craftsmanship === null || control === null) && (
         <p role="status" className="mt-2 text-xs text-[var(--warn)]">
-          最大CP・作業精度・加工精度（素）を入力してください。入力した値はこのブラウザに保存され、次回も引き継がれます。
+          最大CP・作業精度・加工精度（素）を入力してください。
         </p>
       )}
       {profileDraft && (
@@ -3176,9 +3175,6 @@ function StatsSection({
               />
             </div>
             <p className="px-3 pb-3 text-xs leading-relaxed text-[var(--dim)]">
-              効果は素ステータスに対する％加算（切り捨て、上限で頭打ち）で、食事と薬品はそれぞれ素ステータスから計算して合計します。
-              使わないステータスは％か上限を0にしてください。
-              変更は自動で保存されます。
               {profileStatus && (
                 <span role="status" className="ml-2">
                   {profileStatus}

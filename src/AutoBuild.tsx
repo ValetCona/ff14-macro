@@ -2528,9 +2528,6 @@ export function AutoBuild({
               <label htmlFor="auto-meister" className="font-bold">
                 マイスター専用スキルを許可
               </label>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                マイスタークラスで製作する場合にオンにしてください（候補にクイックイノベーション・一心不乱を含めます。設計変更は対象外）。セットと一緒に保存されます。
-              </span>
             </div>
           </div>
           <div className="mt-2 flex items-start gap-2">
@@ -2599,11 +2596,6 @@ export function AutoBuild({
               </button>
             ))}
           </div>
-          <span className="text-xs text-[var(--dim)]">
-            {mode === "shared"
-              ? "複数レシピ向け（上級者向け）：全レシピを1つのマクロで完成"
-              : "レシピごとに別々のマクロを自動構築"}
-          </span>
         </div>
 
         <div data-guide="objective">
@@ -2626,9 +2618,6 @@ export function AutoBuild({
                 onCommit={onMaxStepsChange}
               />
             </div>
-            <span className="pb-2 text-xs text-[var(--dim)]">
-              既定30手（マクロ2本分）。設定は保存されます
-            </span>
           </div>
 
           {sharedSearch && (
@@ -2705,9 +2694,6 @@ export function AutoBuild({
           {sharedSearch && (
             <div className="mt-3 text-sm">
               <p className="font-bold">グループ分け方式</p>
-              <p className="mt-0.5 text-xs text-[var(--dim)]">
-                設定は保存されます。
-              </p>
               <div
                 role="radiogroup"
                 aria-label="グループ分け方式"
@@ -2801,9 +2787,6 @@ export function AutoBuild({
               </button>
             </div>
             <div data-guide="strength">
-            <p className="mt-1 text-xs text-[var(--dim)]">
-              深掘りモードと積極評価は既定でオン、並列実行数引き上げ・失敗時の食事・薬品提案・最小手数保証は既定でオフです。遅い場合は、まず時間のかかる深掘りモードを切り、それでも遅ければ積極評価も切ってください。設定は保存されます。{guideActive && "（ガイド中はお試しのため最軽量設定です。ガイドを終えると元の設定に戻ります）"}
-            </p>
           <div className="mt-2 flex items-start gap-2">
             <input
               id="auto-deep-search"
@@ -2817,9 +2800,6 @@ export function AutoBuild({
               <label htmlFor="auto-deep-search" className="font-bold">
                 深掘りモード
               </label>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                探索の途中で残す候補を大幅に増やし、より短い手順を見つけやすくします（単一・個別・共用すべてに適用）。
-              </span>
             </div>
           </div>
           <div className="mt-2 flex items-start gap-2">
@@ -2835,9 +2815,6 @@ export function AutoBuild({
               <label htmlFor="auto-aggressive-eval" className="font-bold">
                 積極評価
               </label>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                手数最小（共用マクロ含む）では、通常の評価に加えて「手数を減らすことを優先し、CPの消費をあまり気にしない」評価と、インナークワイエットの価値を比例で見る「線形評価」でも探索し、最も短い方を採用します。探索時間は増えます。
-              </span>
             </div>
           </div>
           <div className="mt-3 flex items-start gap-2">
@@ -2853,12 +2830,6 @@ export function AutoBuild({
               <label htmlFor="auto-parallel-boost" className="font-bold">
                 並列実行数引き上げ（高速化）
               </label>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                超ハイスペック向け。マクロの品質は変わらず、探索が速くなります。CPUとメモリを多く使う高負荷な設定です。すべての並列探索に適用されます。
-                {parallelWorkerCapWithBoost > parallelWorkerCapWithoutBoost
-                  ? `現在の環境では上限${parallelWorkerCapWithoutBoost}件 → ${parallelWorkerCapWithBoost}件で、メモリ予算も引き上げられます。`
-                  : `現在の環境では上限${parallelWorkerCapWithoutBoost}件のままですが、メモリ予算は引き上げられます。`}
-              </span>
             </div>
           </div>
           <div className="mt-3 flex items-start gap-2">
@@ -2874,9 +2845,6 @@ export function AutoBuild({
               <label htmlFor="auto-food-proposal" className="font-bold">
                 失敗時の食事・薬品提案
               </label>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                構築できなかった場合に、食事・薬品を変えると通る組み合わせを提案します。探索中に惜しい手順の候補を保持するため、探索が少し重くなります。既定はオフです。
-              </span>
             </div>
           </div>
           <div className="mt-3 flex items-start gap-2">
@@ -2892,9 +2860,6 @@ export function AutoBuild({
               <label htmlFor="auto-certify" className="font-bold">
                 最小手数保証
               </label>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                見つけた手順より短い手順が存在しないことを大きな探索量で証明します。探索量は1レシピあたり1目標2500万通りまで、対象レシピ全体の合計で1億通りまでで、上限に達したレシピは未認証のまま終わります。条件によっては数分〜数十分かかることがあります。既定はオフです。
-              </span>
             </div>
           </div>
             </div>
@@ -2943,7 +2908,7 @@ export function AutoBuild({
           )}
           {statsMissing && (
             <p role="status" className="mt-2 text-sm text-[var(--warn)]">
-              まず上の「ステータス」に最大CP・作業精度・加工精度（素）を入力してください。入力した値はこのブラウザに保存されます。
+              まず上の「ステータス」に最大CP・作業精度・加工精度（素）を入力してください。
             </p>
           )}
         </div>
@@ -3392,7 +3357,7 @@ singleResultLabel(entry.snapshot),
         splitSeOn={splitSeOn}
         onSplitSeChange={onSplitSeChange}
         sourceLabel={copyArea ? `表示中：${copyArea.label}` : undefined}
-        emptyText="自動構築の結果がここに表示されます。編集する場合は、結果の「手動構築レシピに送る」を使ってください。"
+        emptyText="自動構築の結果がここに表示されます。"
       />
       {copyArea && (
         <div className="mt-2">
@@ -3951,9 +3916,6 @@ function ClosestComboProposal({
           </li>
         ))}
       </ul>
-      <p className="mt-1 text-xs text-[var(--dim)]">
-        再探索はせず、探索中に保持した候補手順の必要能力値を逆算して判定しています。候補外の手順なら通る組み合わせは表示されません。
-      </p>
     </div>
   );
 }
@@ -4089,14 +4051,6 @@ function SingleResult({
             （必要 {snapshot.requiredQuality}）／{result.closest.steps}手時点
           </p>
         )}
-        <p className="mt-1 text-sm">
-          条件を緩める場合の提案：CP上限を上げる、初期品質（HQ素材）を上げる、
-          作業精度・加工精度を上げる
-          {!allowMeister && "、マイスター専用スキルを許可する"}
-          {!cosmic &&
-            "、コスモステディハンドが使えるレシピなら「使用可」をオンにする"}
-          、最大手数を増やす、のいずれかを試してください。
-        </p>
         {result.closest && (
           <ClosestComboProposal
             sequence={result.closest.sequence}
@@ -4420,11 +4374,6 @@ function GroupResult({
             );
           })}
         </ul>
-        <p className="mt-1 text-sm">
-          条件を緩める場合の提案：CP上限を上げる、初期品質（HQ素材）を上げる、
-          作業精度・加工精度を上げる、マイスター専用スキルを許可する、
-          最大手数を増やす、のいずれかを試してください。
-        </p>
         {group.closest && (
           <ClosestComboProposal
             sequence={group.closest.sequence}
