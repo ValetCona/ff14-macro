@@ -85,9 +85,30 @@ export interface SkillDef {
 export interface DifficultyDef {
   label: string;
   progDiv: number;
+  /** Base factor: applies only while classLevel <= level. */
   progFactor: number;
   qualDiv: number;
+  /** Base factor: applies only while classLevel <= level. */
   qualFactor: number;
+  /** The recipe's 製作Lv, for the class-level factor rule. */
+  level: number;
+}
+
+/** The difficulty as it applies to a crafter of the given class
+ *  level: the base factors (progFactor / qualFactor) count only
+ *  while the class level is at or below the recipe's level; a
+ *  crafter above the recipe's level band calculates with factor 1.
+ *  Dividers never depend on class level. Returns the input object
+ *  unchanged when the base factors apply (or are already 1). */
+export function effectiveDifficulty<T extends DifficultyDef>(
+  difficulty: T,
+  classLevel: number,
+): T {
+  if (classLevel <= difficulty.level) return difficulty;
+  if (difficulty.progFactor === 1 && difficulty.qualFactor === 1) {
+    return difficulty;
+  }
+  return { ...difficulty, progFactor: 1, qualFactor: 1 };
 }
 
 export interface MacroParams {

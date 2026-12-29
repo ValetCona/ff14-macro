@@ -16,6 +16,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  effectiveDifficulty,
   reverseRequirements,
   type DifficultyDef,
   type SkillDef,
@@ -116,8 +117,11 @@ function requiredStatsLine(
   difficulties: DifficultyDef[],
 ): string | null {
   if (!snapshot.steps.some((s) => s !== "")) return null;
-  const difficulty = difficulties.find((d) => d.label === snapshot.recipeLevel);
-  if (!difficulty) return null;
+  const found = difficulties.find((d) => d.label === snapshot.recipeLevel);
+  if (!found) return null;
+  // The snapshot's own class level decides the factor rule (links
+  // written before the field existed read as the level cap).
+  const difficulty = effectiveDifficulty(found, snapshot.classLevel ?? 100);
   const eff = effectiveStats(snapshot);
   const reverse = reverseRequirements(
     {

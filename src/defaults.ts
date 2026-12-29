@@ -55,6 +55,24 @@
 // game's own expert-recipe diamond mark (they used ＋ until
 // 2026-12-14; stored labels are normalized in api.ts).
 //
+// Class-level rework (2026-12-30): each entry also carries `level`
+// (the recipe's 製作Lv) and progFactor / qualFactor are now the
+// BASE factors, which the game applies only while the crafter's
+// class level is at or below the recipe's level; above it they
+// count as 1 (see effectiveDifficulty in calc.ts). The 2026-12-14
+// verifications above were all measured with a Lv100 crafter —
+// above every band — which is why ★なし〜★★★★ measured identical
+// then and the cited B0.9/D0.8 / B0.8/D0.7 factors looked wrong;
+// in-band measurements on 2026-12-29/30 (Lv85 / Lv90 crafters on
+// Lv90 recipes) confirmed those factors do apply in-band. Star
+// groups whose base factors differ are therefore listed as
+// separate entries (90★★〜★★★★ at 0.8/0.7 vs 90★ / 90 at
+// 0.9/0.8; ★★〜★★★★ at 0.8/0.7 vs ★ at 1 for Lv80 and below),
+// while Lv100 ★1–★4 share 0.9/0.75 and stay aggregated as
+// 100★〜★★★★. Starless and starred entries are never merged
+// into one 〜 range. Entries whose base factors are 1 (leveling
+// bands, ◆, 100★★★★◆) are unaffected by class level.
+//
 // These are fixed values (the master tabs were removed on
 // 2026-12-14): api.ts always serves them, ignoring any master edits
 // stored by older versions. When a patch changes skills or
@@ -103,66 +121,72 @@ export const DEFAULT_SKILLS: Omit<Skill, "id">[] = [
 ];
 
 export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
-{ label: "100★★★★◆", progDiv: 17, progFactor: 1, qualDiv: 15, qualFactor: 1 },
-  { label: "100◆", progDiv: 18, progFactor: 1, qualDiv: 18, qualFactor: 1 },
-  { label: "100★〜★★★★", progDiv: 17, progFactor: 0.9, qualDiv: 15, qualFactor: 0.75 },
-  { label: "100", progDiv: 17, progFactor: 0.9, qualDiv: 15, qualFactor: 0.75 },
-  { label: "99", progDiv: 16.7, progFactor: 1, qualDiv: 14.7, qualFactor: 1 },
-  { label: "98", progDiv: 16.4, progFactor: 1, qualDiv: 14.4, qualFactor: 1 },
-  { label: "97", progDiv: 16.1, progFactor: 1, qualDiv: 14.1, qualFactor: 1 },
-  { label: "96", progDiv: 15.8, progFactor: 1, qualDiv: 13.8, qualFactor: 1 },
-  { label: "95", progDiv: 15.5, progFactor: 1, qualDiv: 13.5, qualFactor: 1 },
-  { label: "94", progDiv: 15.2, progFactor: 1, qualDiv: 13.2, qualFactor: 1 },
-  { label: "93", progDiv: 14.9, progFactor: 1, qualDiv: 12.9, qualFactor: 1 },
-  { label: "92", progDiv: 14.6, progFactor: 1, qualDiv: 12.6, qualFactor: 1 },
-  { label: "91", progDiv: 14.3, progFactor: 1, qualDiv: 12.3, qualFactor: 1 },
-  { label: "90◆", progDiv: 18, progFactor: 1, qualDiv: 18, qualFactor: 1 },
-  { label: "90★〜★★★★", progDiv: 13, progFactor: 1, qualDiv: 11.5, qualFactor: 1 },
-  { label: "90", progDiv: 13, progFactor: 1, qualDiv: 11.5, qualFactor: 1 },
-  { label: "89", progDiv: 12.9, progFactor: 1, qualDiv: 11.3, qualFactor: 1 },
-  { label: "88", progDiv: 12.8, progFactor: 1, qualDiv: 11.2, qualFactor: 1 },
-  { label: "87", progDiv: 12.7, progFactor: 1, qualDiv: 11.1, qualFactor: 1 },
-  { label: "86", progDiv: 12.6, progFactor: 1, qualDiv: 11, qualFactor: 1 },
-  { label: "85", progDiv: 12.5, progFactor: 1, qualDiv: 10.9, qualFactor: 1 },
-  { label: "84", progDiv: 12.4, progFactor: 1, qualDiv: 10.8, qualFactor: 1 },
-  { label: "83", progDiv: 12.3, progFactor: 1, qualDiv: 10.7, qualFactor: 1 },
-  { label: "82", progDiv: 12.2, progFactor: 1, qualDiv: 10.6, qualFactor: 1 },
-  { label: "81", progDiv: 12.1, progFactor: 1, qualDiv: 10.5, qualFactor: 1 },
-  { label: "80◆", progDiv: 14, progFactor: 1, qualDiv: 13, qualFactor: 1 },
-  { label: "80★〜★★★★", progDiv: 11, progFactor: 1, qualDiv: 9, qualFactor: 1 },
-  { label: "80", progDiv: 11, progFactor: 1, qualDiv: 9, qualFactor: 1 },
-  { label: "79", progDiv: 10.9, progFactor: 1, qualDiv: 8.9, qualFactor: 1 },
-  { label: "78", progDiv: 10.8, progFactor: 1, qualDiv: 8.8, qualFactor: 1 },
-  { label: "77", progDiv: 10.7, progFactor: 1, qualDiv: 8.7, qualFactor: 1 },
-  { label: "76", progDiv: 10.6, progFactor: 1, qualDiv: 8.6, qualFactor: 1 },
-  { label: "75", progDiv: 10.5, progFactor: 1, qualDiv: 8.5, qualFactor: 1 },
-  { label: "74", progDiv: 10.4, progFactor: 1, qualDiv: 8.4, qualFactor: 1 },
-  { label: "73", progDiv: 10.3, progFactor: 1, qualDiv: 8.3, qualFactor: 1 },
-  { label: "72", progDiv: 10.2, progFactor: 1, qualDiv: 8.2, qualFactor: 1 },
-  { label: "71", progDiv: 10.1, progFactor: 1, qualDiv: 8.1, qualFactor: 1 },
-  { label: "70★〜★★★★", progDiv: 9, progFactor: 1, qualDiv: 7, qualFactor: 1 },
-  { label: "70", progDiv: 9, progFactor: 1, qualDiv: 7, qualFactor: 1 },
-  { label: "69", progDiv: 8.9, progFactor: 1, qualDiv: 6.8, qualFactor: 1 },
-  { label: "68", progDiv: 8.8, progFactor: 1, qualDiv: 6.8, qualFactor: 1 },
-  { label: "67", progDiv: 8.7, progFactor: 1, qualDiv: 6.8, qualFactor: 1 },
-  { label: "66", progDiv: 8.6, progFactor: 1, qualDiv: 6.6, qualFactor: 1 },
-  { label: "65", progDiv: 8.5, progFactor: 1, qualDiv: 6.6, qualFactor: 1 },
-  { label: "64", progDiv: 8.4, progFactor: 1, qualDiv: 6.5, qualFactor: 1 },
-  { label: "63", progDiv: 8.3, progFactor: 1, qualDiv: 6.4, qualFactor: 1 },
-  { label: "62", progDiv: 8.2, progFactor: 1, qualDiv: 6.1, qualFactor: 1 },
-  { label: "61", progDiv: 8.1, progFactor: 1, qualDiv: 5.8, qualFactor: 1 },
-  { label: "60", progDiv: 7, progFactor: 1, qualDiv: 5, qualFactor: 1 },
-  { label: "59", progDiv: 6.9, progFactor: 1, qualDiv: 4.9, qualFactor: 1 },
-  { label: "58", progDiv: 6.8, progFactor: 1, qualDiv: 4.8, qualFactor: 1 },
-  { label: "57", progDiv: 6.7, progFactor: 1, qualDiv: 4.7, qualFactor: 1 },
-  { label: "56", progDiv: 6.6, progFactor: 1, qualDiv: 4.6, qualFactor: 1 },
-  { label: "55", progDiv: 6.5, progFactor: 1, qualDiv: 4.5, qualFactor: 1 },
-  { label: "54", progDiv: 6.4, progFactor: 1, qualDiv: 4.4, qualFactor: 1 },
-  { label: "53", progDiv: 6.3, progFactor: 1, qualDiv: 4.3, qualFactor: 1 },
-  { label: "52", progDiv: 6.2, progFactor: 1, qualDiv: 4.3, qualFactor: 1 },
-  { label: "51", progDiv: 6.1, progFactor: 1, qualDiv: 3.9, qualFactor: 1 },
-  { label: "50★〜★★★★", progDiv: 5, progFactor: 1, qualDiv: 3, qualFactor: 1 },
-  { label: "50以下", progDiv: 5, progFactor: 1, qualDiv: 3, qualFactor: 1 },
+  { label: "100★★★★◆", progDiv: 17, progFactor: 1, qualDiv: 15, qualFactor: 1, level: 100 },
+  { label: "100◆", progDiv: 18, progFactor: 1, qualDiv: 18, qualFactor: 1, level: 100 },
+  { label: "100★〜★★★★", progDiv: 17, progFactor: 0.9, qualDiv: 15, qualFactor: 0.75, level: 100 },
+  { label: "100", progDiv: 17, progFactor: 0.9, qualDiv: 15, qualFactor: 0.75, level: 100 },
+  { label: "99", progDiv: 16.7, progFactor: 1, qualDiv: 14.7, qualFactor: 1, level: 99 },
+  { label: "98", progDiv: 16.4, progFactor: 1, qualDiv: 14.4, qualFactor: 1, level: 98 },
+  { label: "97", progDiv: 16.1, progFactor: 1, qualDiv: 14.1, qualFactor: 1, level: 97 },
+  { label: "96", progDiv: 15.8, progFactor: 1, qualDiv: 13.8, qualFactor: 1, level: 96 },
+  { label: "95", progDiv: 15.5, progFactor: 1, qualDiv: 13.5, qualFactor: 1, level: 95 },
+  { label: "94", progDiv: 15.2, progFactor: 1, qualDiv: 13.2, qualFactor: 1, level: 94 },
+  { label: "93", progDiv: 14.9, progFactor: 1, qualDiv: 12.9, qualFactor: 1, level: 93 },
+  { label: "92", progDiv: 14.6, progFactor: 1, qualDiv: 12.6, qualFactor: 1, level: 92 },
+  { label: "91", progDiv: 14.3, progFactor: 1, qualDiv: 12.3, qualFactor: 1, level: 91 },
+  { label: "90◆", progDiv: 18, progFactor: 1, qualDiv: 18, qualFactor: 1, level: 90 },
+  { label: "90★★〜★★★★", progDiv: 13, progFactor: 0.8, qualDiv: 11.5, qualFactor: 0.7, level: 90 },
+  { label: "90★", progDiv: 13, progFactor: 0.9, qualDiv: 11.5, qualFactor: 0.8, level: 90 },
+  { label: "90", progDiv: 13, progFactor: 0.9, qualDiv: 11.5, qualFactor: 0.8, level: 90 },
+  { label: "89", progDiv: 12.9, progFactor: 1, qualDiv: 11.3, qualFactor: 1, level: 89 },
+  { label: "88", progDiv: 12.8, progFactor: 1, qualDiv: 11.2, qualFactor: 1, level: 88 },
+  { label: "87", progDiv: 12.7, progFactor: 1, qualDiv: 11.1, qualFactor: 1, level: 87 },
+  { label: "86", progDiv: 12.6, progFactor: 1, qualDiv: 11, qualFactor: 1, level: 86 },
+  { label: "85", progDiv: 12.5, progFactor: 1, qualDiv: 10.9, qualFactor: 1, level: 85 },
+  { label: "84", progDiv: 12.4, progFactor: 1, qualDiv: 10.8, qualFactor: 1, level: 84 },
+  { label: "83", progDiv: 12.3, progFactor: 1, qualDiv: 10.7, qualFactor: 1, level: 83 },
+  { label: "82", progDiv: 12.2, progFactor: 1, qualDiv: 10.6, qualFactor: 1, level: 82 },
+  { label: "81", progDiv: 12.1, progFactor: 1, qualDiv: 10.5, qualFactor: 1, level: 81 },
+  { label: "80◆", progDiv: 14, progFactor: 1, qualDiv: 13, qualFactor: 1, level: 80 },
+  { label: "80★★〜★★★★", progDiv: 11, progFactor: 0.8, qualDiv: 9, qualFactor: 0.7, level: 80 },
+  { label: "80★", progDiv: 11, progFactor: 1, qualDiv: 9, qualFactor: 1, level: 80 },
+  { label: "80", progDiv: 11, progFactor: 1, qualDiv: 9, qualFactor: 1, level: 80 },
+  { label: "79", progDiv: 10.9, progFactor: 1, qualDiv: 8.9, qualFactor: 1, level: 79 },
+  { label: "78", progDiv: 10.8, progFactor: 1, qualDiv: 8.8, qualFactor: 1, level: 78 },
+  { label: "77", progDiv: 10.7, progFactor: 1, qualDiv: 8.7, qualFactor: 1, level: 77 },
+  { label: "76", progDiv: 10.6, progFactor: 1, qualDiv: 8.6, qualFactor: 1, level: 76 },
+  { label: "75", progDiv: 10.5, progFactor: 1, qualDiv: 8.5, qualFactor: 1, level: 75 },
+  { label: "74", progDiv: 10.4, progFactor: 1, qualDiv: 8.4, qualFactor: 1, level: 74 },
+  { label: "73", progDiv: 10.3, progFactor: 1, qualDiv: 8.3, qualFactor: 1, level: 73 },
+  { label: "72", progDiv: 10.2, progFactor: 1, qualDiv: 8.2, qualFactor: 1, level: 72 },
+  { label: "71", progDiv: 10.1, progFactor: 1, qualDiv: 8.1, qualFactor: 1, level: 71 },
+  { label: "70★★〜★★★★", progDiv: 9, progFactor: 0.8, qualDiv: 7, qualFactor: 0.7, level: 70 },
+  { label: "70★", progDiv: 9, progFactor: 1, qualDiv: 7, qualFactor: 1, level: 70 },
+  { label: "70", progDiv: 9, progFactor: 1, qualDiv: 7, qualFactor: 1, level: 70 },
+  { label: "69", progDiv: 8.9, progFactor: 1, qualDiv: 6.8, qualFactor: 1, level: 69 },
+  { label: "68", progDiv: 8.8, progFactor: 1, qualDiv: 6.8, qualFactor: 1, level: 68 },
+  { label: "67", progDiv: 8.7, progFactor: 1, qualDiv: 6.8, qualFactor: 1, level: 67 },
+  { label: "66", progDiv: 8.6, progFactor: 1, qualDiv: 6.6, qualFactor: 1, level: 66 },
+  { label: "65", progDiv: 8.5, progFactor: 1, qualDiv: 6.6, qualFactor: 1, level: 65 },
+  { label: "64", progDiv: 8.4, progFactor: 1, qualDiv: 6.5, qualFactor: 1, level: 64 },
+  { label: "63", progDiv: 8.3, progFactor: 1, qualDiv: 6.4, qualFactor: 1, level: 63 },
+  { label: "62", progDiv: 8.2, progFactor: 1, qualDiv: 6.1, qualFactor: 1, level: 62 },
+  { label: "61", progDiv: 8.1, progFactor: 1, qualDiv: 5.8, qualFactor: 1, level: 61 },
+  { label: "60★★〜★★★★", progDiv: 7, progFactor: 0.8, qualDiv: 5, qualFactor: 0.7, level: 60 },
+  { label: "60★", progDiv: 7, progFactor: 1, qualDiv: 5, qualFactor: 1, level: 60 },
+  { label: "60", progDiv: 7, progFactor: 1, qualDiv: 5, qualFactor: 1, level: 60 },
+  { label: "59", progDiv: 6.9, progFactor: 1, qualDiv: 4.9, qualFactor: 1, level: 59 },
+  { label: "58", progDiv: 6.8, progFactor: 1, qualDiv: 4.8, qualFactor: 1, level: 58 },
+  { label: "57", progDiv: 6.7, progFactor: 1, qualDiv: 4.7, qualFactor: 1, level: 57 },
+  { label: "56", progDiv: 6.6, progFactor: 1, qualDiv: 4.6, qualFactor: 1, level: 56 },
+  { label: "55", progDiv: 6.5, progFactor: 1, qualDiv: 4.5, qualFactor: 1, level: 55 },
+  { label: "54", progDiv: 6.4, progFactor: 1, qualDiv: 4.4, qualFactor: 1, level: 54 },
+  { label: "53", progDiv: 6.3, progFactor: 1, qualDiv: 4.3, qualFactor: 1, level: 53 },
+  { label: "52", progDiv: 6.2, progFactor: 1, qualDiv: 4.3, qualFactor: 1, level: 52 },
+  { label: "51", progDiv: 6.1, progFactor: 1, qualDiv: 3.9, qualFactor: 1, level: 51 },
+  { label: "50★★〜★★★★", progDiv: 5, progFactor: 0.8, qualDiv: 3, qualFactor: 0.7, level: 50 },
+  { label: "50★", progDiv: 5, progFactor: 1, qualDiv: 3, qualFactor: 1, level: 50 },
+  { label: "50以下", progDiv: 5, progFactor: 1, qualDiv: 3, qualFactor: 1, level: 50 },
 ];
 
 // Stat profile defaults: base stats start blank (0 = not entered yet;
@@ -177,6 +201,7 @@ export const DEFAULT_PROFILE: Profile = {
   baseCp: 0,
   baseCraftsmanship: 0,
   baseControl: 0,
+  classLevel: 100,
   food: {
     name: "アリペブレHQ",
     cpPercent: 26,

@@ -38,6 +38,10 @@ export interface ShareSnapshot {
   cp: number | null;
   craftsmanship: number | null;
   control: number | null;
+  /** Crafter class level for the difficulty factor rule. Null in
+   *  links written before the field existed: read as the level cap
+   *  (100), which reproduces the pre-field behaviour. */
+  classLevel: number | null;
   durabilityMax: number | null;
   requiredProgress: number | null;
   requiredQuality: number | null;
@@ -138,7 +142,7 @@ function snapshotToPayload(s: ShareSnapshot): Record<string, unknown> {
     v: 1,
     n: s.name,
     r: s.recipeLevel,
-    s: [s.cp, s.craftsmanship, s.control],
+    s: [s.cp, s.craftsmanship, s.control, s.classLevel],
     d: s.durabilityMax,
     p: s.requiredProgress,
     q: s.requiredQuality,
@@ -216,6 +220,7 @@ function payloadToSnapshot(payload: unknown): DecodedShare | null {
       cp: clampInt(stats[0], 0, 9999),
       craftsmanship: clampInt(stats[1], 0, 99999),
       control: clampInt(stats[2], 0, 99999),
+      classLevel: clampInt(stats[3], 1, 100),
       durabilityMax: clampInt(o.d, 0, 999),
       requiredProgress: clampInt(o.p, 0, 999999),
       requiredQuality: clampInt(o.q, 0, 999999),

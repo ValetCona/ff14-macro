@@ -225,6 +225,7 @@ export interface AutoBuildProps {
     cp: number | null;
     craftsmanship: number | null;
     control: number | null;
+    classLevel: number;
   };
   foodOn: boolean;
   medicineOn: boolean;
@@ -232,6 +233,7 @@ export interface AutoBuildProps {
     cp: number;
     craftsmanship: number;
     control: number;
+    classLevel: number;
     foodOn: boolean;
     medicineOn: boolean;
   }) => void;
@@ -724,6 +726,8 @@ export function AutoBuild({
         loadedSet.craftsmanship !== (baseStats.craftsmanship ?? 0)) ||
       (loadedSet.control !== null &&
         loadedSet.control !== (baseStats.control ?? 0)) ||
+      (loadedSet.classLevel !== null &&
+        loadedSet.classLevel !== baseStats.classLevel) ||
       (loadedSet.foodOn !== null && loadedSet.foodOn !== foodOn) ||
       (loadedSet.medicineOn !== null &&
         loadedSet.medicineOn !== medicineOn));
@@ -812,6 +816,8 @@ export function AutoBuild({
         loadedSet.craftsmanship !== (baseStats.craftsmanship ?? 0)) ||
       (loadedSet.control !== null &&
         loadedSet.control !== (baseStats.control ?? 0)) ||
+      (loadedSet.classLevel !== null &&
+        loadedSet.classLevel !== baseStats.classLevel) ||
       (loadedSet.foodOn !== null && loadedSet.foodOn !== foodOn) ||
       (loadedSet.medicineOn !== null &&
         loadedSet.medicineOn !== medicineOn);
@@ -844,6 +850,9 @@ export function AutoBuild({
         cp: set.cp,
         craftsmanship: set.craftsmanship,
         control: set.control,
+        // Sets saved before class levels were recorded keep the
+        // current value instead of resetting it.
+        classLevel: set.classLevel ?? baseStats.classLevel,
         foodOn: set.foodOn,
         medicineOn: set.medicineOn,
       });
@@ -896,6 +905,7 @@ export function AutoBuild({
       cp: number;
       craftsmanship: number;
       control: number;
+      classLevel: number;
       foodOn: boolean;
       medicineOn: boolean;
       items: RecipeSet["items"];
@@ -909,6 +919,7 @@ export function AutoBuild({
         cp: vars.cp,
         craftsmanship: vars.craftsmanship,
         control: vars.control,
+        classLevel: vars.classLevel,
         foodOn: vars.foodOn,
         medicineOn: vars.medicineOn,
         items: vars.items,
@@ -929,6 +940,7 @@ export function AutoBuild({
           cp: vars.cp,
           craftsmanship: vars.craftsmanship,
           control: vars.control,
+          classLevel: vars.classLevel,
           foodOn: vars.foodOn,
           medicineOn: vars.medicineOn,
           items: vars.items,
@@ -1039,6 +1051,7 @@ export function AutoBuild({
       cp: Math.trunc(baseStats.cp ?? 0) || 0,
       craftsmanship: Math.trunc(baseStats.craftsmanship ?? 0) || 0,
       control: Math.trunc(baseStats.control ?? 0) || 0,
+      classLevel: baseStats.classLevel,
       foodOn,
       medicineOn,
       items: rows.map((r) => ({

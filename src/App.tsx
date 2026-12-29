@@ -10,6 +10,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { FIELDS } from "./fields";
 import {
+effectiveDifficulty,
 reverseRequirements,
 simulate,
 type BuffState,
@@ -73,6 +74,7 @@ interface ProfileDraft {
   baseCp: number;
   baseCraftsmanship: number;
   baseControl: number;
+  classLevel: number;
   food: EffectDraft;
   medicine: EffectDraft;
   foodOn: boolean;
@@ -107,6 +109,7 @@ function toProfileDraft(p: Profile): ProfileDraft {
     baseCp: p.baseCp,
     baseCraftsmanship: p.baseCraftsmanship,
     baseControl: p.baseControl,
+    classLevel: p.classLevel ?? 100,
     food: { ...p.food },
     medicine: { ...p.medicine },
     foodOn: p.foodOn,
@@ -143,6 +146,7 @@ function fromProfileDraft(p: ProfileDraft): Profile {
     baseCp: Math.trunc(p.baseCp),
     baseCraftsmanship: Math.trunc(p.baseCraftsmanship),
     baseControl: Math.trunc(p.baseControl),
+    classLevel: Math.min(100, Math.max(1, Math.trunc(p.classLevel) || 100)),
     food: effectFromDraft(p.food),
     medicine: effectFromDraft(p.medicine),
     foodOn: p.foodOn,
@@ -222,6 +226,8 @@ interface Draft {
   cp: number | null;
   craftsmanship: number | null;
   control: number | null;
+  /** Crafter class level (drives the difficulty factor rule). */
+  classLevel: number;
   durabilityMax: number | null;
   requiredProgress: number | null;
   requiredQuality: number | null;
@@ -250,6 +256,7 @@ function blankDraft(profile?: Profile): Draft {
     cp: profile?.baseCp || null,
     craftsmanship: profile?.baseCraftsmanship || null,
     control: profile?.baseControl || null,
+    classLevel: profile?.classLevel ?? 100,
     durabilityMax: null,
     requiredProgress: null,
     requiredQuality: null,
@@ -271,6 +278,7 @@ function toDraft(m: Macro): Draft {
     cp: m.cp || null,
     craftsmanship: m.craftsmanship || null,
     control: m.control || null,
+    classLevel: m.classLevel ?? 100,
     durabilityMax: m.durabilityMax || null,
     requiredProgress: m.requiredProgress,
     requiredQuality: m.requiredQuality,
@@ -292,6 +300,7 @@ function macroSaveValues(d: Draft) {
     cp: Math.trunc(d.cp ?? 0) || 0,
     craftsmanship: Math.trunc(d.craftsmanship ?? 0) || 0,
     control: Math.trunc(d.control ?? 0) || 0,
+    classLevel: Math.min(100, Math.max(1, Math.trunc(d.classLevel) || 100)),
     durabilityMax: Math.max(0, Math.trunc(d.durabilityMax ?? 0) || 0),
     requiredProgress: d.requiredProgress,
     requiredQuality: d.requiredQuality,
@@ -327,6 +336,7 @@ function draftFromShare(
     cp: snapshot.cp,
     craftsmanship: snapshot.craftsmanship,
     control: snapshot.control,
+    classLevel: snapshot.classLevel ?? 100,
     durabilityMax: snapshot.durabilityMax,
     requiredProgress: snapshot.requiredProgress,
     requiredQuality: snapshot.requiredQuality,
@@ -356,6 +366,7 @@ function snapshotFromDraft(
     cp: draft.cp,
     craftsmanship: draft.craftsmanship,
     control: draft.control,
+    classLevel: draft.classLevel,
     durabilityMax: draft.durabilityMax,
     requiredProgress: draft.requiredProgress,
     requiredQuality: draft.requiredQuality,
@@ -563,6 +574,7 @@ export function App() {
     cp: number | null;
     craftsmanship: number | null;
     control: number | null;
+    classLevel: number;
     foodOn: boolean;
     medicineOn: boolean;
   } | null>(null);
@@ -573,6 +585,7 @@ export function App() {
             cp: 600,
             craftsmanship: 5500,
             control: 5000,
+            classLevel: 100,
             foodOn: true,
             medicineOn: true,
           })
@@ -970,7 +983,9 @@ export function App() {
   // visit / new macro starts from the same stats. Opening an existing
   // macro does not touch the profile.
   const updateBaseStat = (
-    patch: Partial<Pick<Draft, "cp" | "craftsmanship" | "control">>,
+    patch: Partial<
+      Pick<Draft, "cp" | "craftsmanship" | "control" | "classLevel">
+    >,
   ) => {
     update(patch);
     const profilePatch: Partial<ProfileDraft> = {};
@@ -979,6 +994,11 @@ export function App() {
       profilePatch.baseCraftsmanship = Math.trunc(patch.craftsmanship ?? 0);
     if ("control" in patch)
       profilePatch.baseControl = Math.trunc(patch.control ?? 0);
+    if ("classLevel" in patch)
+      profilePatch.classLevel = Math.min(
+        100,
+        Math.max(1, Math.trunc(patch.classLevel ?? 100) || 100),
+      );
     if (Object.keys(profilePatch).length > 0) updateProfile(profilePatch);
   };
 
@@ -1005,7 +1025,9 @@ export function App() {
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
   };
   const autoUpdateBaseStat = (
-    patch: Partial<Pick<Draft, "cp" | "craftsmanship" | "control">>,
+    patch: Partial<
+      Pick<Draft, "cp" | "craftsmanship" | "control" | "classLevel">
+    >,
   ) => {
     syncDraft(patch);
     const profilePatch: Partial<ProfileDraft> = {};
@@ -1014,6 +1036,11 @@ export function App() {
       profilePatch.baseCraftsmanship = Math.trunc(patch.craftsmanship ?? 0);
     if ("control" in patch)
       profilePatch.baseControl = Math.trunc(patch.control ?? 0);
+    if ("classLevel" in patch)
+      profilePatch.classLevel = Math.min(
+        100,
+        Math.max(1, Math.trunc(patch.classLevel ?? 100) || 100),
+      );
     if (Object.keys(profilePatch).length > 0) updateProfile(profilePatch);
   };
   const autoUpdateFoodOn = (on: boolean) => {
@@ -1035,6 +1062,7 @@ export function App() {
     cp: number;
     craftsmanship: number;
     control: number;
+    classLevel: number;
     foodOn: boolean;
     medicineOn: boolean;
   }) => {
@@ -1043,6 +1071,7 @@ export function App() {
       baseCp: values.cp,
       baseCraftsmanship: values.craftsmanship,
       baseControl: values.control,
+      classLevel: values.classLevel,
       foodOn: values.foodOn,
       medicineOn: values.medicineOn,
     });
@@ -1069,9 +1098,25 @@ export function App() {
     if (Object.keys(rest).length > 0) updateProfile(rest);
   };
 
-  const difficulty = useMemo(
-    () => data?.difficulties.find((d) => d.label === draft?.recipeLevel),
-    [data, draft?.recipeLevel],
+  const difficulty = useMemo(() => {
+    const found = data?.difficulties.find(
+      (d) => d.label === draft?.recipeLevel,
+    );
+    return found
+      ? effectiveDifficulty(found, draft?.classLevel ?? 100)
+      : found;
+  }, [data, draft?.recipeLevel, draft?.classLevel]);
+
+  // The auto tab calculates with the same working stats as the
+  // manual tab (the draft's base stats, kept in sync with the
+  // profile), so its difficulties are adjusted by the draft's
+  // class level.
+  const autoDifficulties = useMemo(
+    () =>
+      (data?.difficulties ?? []).map((d) =>
+        effectiveDifficulty(d, draft?.classLevel ?? 100),
+      ),
+    [data, draft?.classLevel],
   );
 
   // Effective stats = base stats + food/medicine bonuses (when on).
@@ -1223,6 +1268,7 @@ export function App() {
       cp: 400,
       craftsmanship: 4500,
       control: 4000,
+      classLevel: 100,
       durabilityMax: 80,
       requiredProgress: 1080,
       requiredQuality: 3600,
@@ -2071,6 +2117,7 @@ export function App() {
                   cp={draft.cp}
                   craftsmanship={draft.craftsmanship}
                   control={draft.control}
+                  classLevel={draft.classLevel}
                   foodOn={draft.foodOn}
                   medicineOn={draft.medicineOn}
                   profileDraft={displayProfileDraft}
@@ -2790,7 +2837,7 @@ export function App() {
             <div hidden={tab !== "auto"}>
               <AutoBuild
                 key={autoBuildKey}
-                difficulties={data.difficulties}
+                difficulties={autoDifficulties}
                 skills={data.skills}
                 stats={guideTrialStats ? trialEffStats : effStats}
                 recipeSets={data.recipeSets}
@@ -2823,6 +2870,11 @@ export function App() {
                 }
                 control={
                   guideTrialStats ? guideTrialStats.control : draft.control
+                }
+                classLevel={
+                  guideTrialStats
+                    ? guideTrialStats.classLevel
+                    : draft.classLevel
                 }
                 foodOn={guideTrialStats ? guideTrialStats.foodOn : draft.foodOn}
                 medicineOn={
@@ -2890,6 +2942,7 @@ export function App() {
                   cp: draft.cp,
                   craftsmanship: draft.craftsmanship,
                   control: draft.control,
+                  classLevel: draft.classLevel,
                 }}
                 foodOn={draft.foodOn}
                 medicineOn={draft.medicineOn}
@@ -2947,6 +3000,7 @@ export function App() {
                         cp: draft.cp,
                         craftsmanship: draft.craftsmanship,
                         control: draft.control,
+                        classLevel: draft.classLevel,
                         foodOn: draft.foodOn,
                         medicineOn: draft.medicineOn,
                         food: effectFromDraft(foodEffectDraft),
@@ -3001,6 +3055,7 @@ function StatsSection({
   cp,
   craftsmanship,
   control,
+  classLevel,
   foodOn,
   medicineOn,
   profileDraft,
@@ -3020,6 +3075,7 @@ function StatsSection({
   cp: number | null;
   craftsmanship: number | null;
   control: number | null;
+  classLevel: number;
   foodOn: boolean;
   medicineOn: boolean;
   profileDraft: ProfileDraft | null;
@@ -3029,7 +3085,9 @@ function StatsSection({
   showEffective?: boolean;
   profileStatus: string;
   onBaseStat: (
-    patch: Partial<Pick<Draft, "cp" | "craftsmanship" | "control">>,
+    patch: Partial<
+      Pick<Draft, "cp" | "craftsmanship" | "control" | "classLevel">
+    >,
   ) => void;
   /** Leaving any field in the section saves the profile right away. */
   onStatsBlur: () => void;
@@ -3051,7 +3109,7 @@ function StatsSection({
           food/medicine area below is step 2's own target. */}
       <div
         data-guide={`${idPrefix}-stats`}
-        className="grid grid-cols-3 gap-2 sm:gap-3"
+        className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3"
       >
         <NumField
           id={`${idPrefix}-cp`}
@@ -3076,6 +3134,14 @@ function StatsSection({
           placeholder="例：5000"
           field={FIELDS.saveMacro.control}
           onChange={(v) => onBaseStat({ control: v })}
+        />
+        <NumField
+          id={`${idPrefix}-class-level`}
+          label="クラスレベル"
+          value={classLevel}
+          placeholder="例：100"
+          field={FIELDS.saveMacro.classLevel}
+          onChange={(v) => onBaseStat({ classLevel: v ?? 100 })}
         />
       </div>
       {(cp === null || craftsmanship === null || control === null) && (
