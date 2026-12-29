@@ -26,7 +26,6 @@ import {
   ProductionPlan,
 } from "./MacroText";
 import { copyText } from "./clipboard";
-import { Note } from "./Note";
 import { Dropdown } from "./Dropdown";
 import { BackupSection } from "./Backup";
 import {
@@ -34,7 +33,7 @@ import {
   MEDICINE_PRESETS,
   type EffectPreset,
 } from "./presets";
-import { ShareLinkButton, ShareLinkNote } from "./ShareLink";
+import { ShareLinkButton } from "./ShareLink";
 import {
   decodeShareToken,
   shareTokenFromHash,
@@ -1168,7 +1167,6 @@ export function App() {
     return simulate(params, difficulty, data.skills, draft.steps);
   }, [data, draft, params, difficulty]);
 
-
   const requiredDurability = sim?.requiredDurability ?? null;
   const completingStep = sim?.steps.find((s) => s.completedHere) ?? null;
   // Completion is judged before the durability cost, so the completing
@@ -2159,9 +2157,6 @@ export function App() {
                         「手動構築レシピから追加」 still carries it
                         to the auto tab, where the field exists. */}
                   </div>
-                  <Note label="製作難易度の選び方（Lv100）" className="mt-1">
-                    ゲーム内の製作レベルに合わせて選択します。「高難易度レシピ」は「100◆」、コスモEX+高難易度は「100★★★★◆」を選択してください。ただし、マスターシップミッションの係数は「100★〜★★★★」を使用します。
-                  </Note>
                   {draft.recipeLevel !== "" &&
                     !data.difficulties.some(
                       (d) => d.label === draft.recipeLevel,
@@ -2190,12 +2185,6 @@ export function App() {
                       <label htmlFor="cosmic-steady-hand" className="font-bold">
                         コスモステディハンド使用可
                       </label>
-                      <Note label="コスモステディハンドの仕様">
-                        コスモエクスプローラーでコンテンツアクション2が使えるレシピの場合にオン。
-                        CP消費なし・ターン経過あり・1製作1回までで、3ターンの間アクションが確実に成功します
-                        （ヘイスティタッチ／デアリングタッチ／突貫作業が確定成功になります）。
-                        ミラクルマテリアルは計算に含めていません。
-                      </Note>
                     </div>
                   </div>
                     </div>
@@ -2318,13 +2307,23 @@ export function App() {
                           const cosmicBlocked =
                             s.name === "コスモステディハンド" &&
                             !draft.cosmicSteadyHandAllowed;
+                          // While the manual guide waits for 「真価」
+                          // on its add-a-skill step, that one button
+                          // pulses so it can be found in the palette
+                          // without hunting (user, 2026-12-29). The
+                          // pulse stops as soon as it is added.
+                          const guideTarget =
+                            manualGuideOnAddStep &&
+                            !manualGuideFirstAdded &&
+                            s.name === "真価";
                           return (
                             <button
                               key={s.id}
                               type="button"
                               aria-label={`${s.name}を末尾に追加`}
                               disabled={cosmicBlocked}
-                              className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm hover:bg-[var(--surface-alt)] disabled:opacity-40 disabled:hover:bg-[var(--surface)]"
+                              data-guide-pulse={guideTarget || undefined}
+                              className={`rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm hover:bg-[var(--surface-alt)] disabled:opacity-40 disabled:hover:bg-[var(--surface)] ${guideTarget ? "guide-pulse" : ""}`}
                               onClick={() => update({ steps: [...draft.steps, s.name] })}
                             >
                               {s.name}
@@ -2617,7 +2616,6 @@ export function App() {
                       : null
                   }
                 />
-                <ShareLinkNote />
               </div>
 
               <ProductionPlan steps={draft.steps} skills={data.skills} />
@@ -2775,9 +2773,6 @@ export function App() {
                 </details>
               </section>
 
-              <Note label="計算仕様の注釈" className="mt-6">
-                判定の順序は「工数・品質の上昇→完成判定→耐久の消費→失敗判定→バフ処理」です。完成する手は耐久が0を割り込んでも失敗になりません。詳しい仕様は「計算ロジック解説」タブにあります。スキル名・効果の確認には公式の<a className="text-[var(--accent)] underline" href="https://jp.finalfantasyxiv.com/crafting_gathering_guide/goldsmith/" target="_blank" rel="noreferrer">クラフター・ギャザラーガイド「彫金師」</a>が使えます（リンク先は例として彫金師のページです）。
-              </Note>
               {manualGuideStep !== null && (
                 <GuideOverlay
                   steps={manualGuideSteps}
@@ -3138,10 +3133,6 @@ function StatsSection({
               <strong>加工精度 {effStats.control}</strong>
             </p>
           )}
-          <Note label="保存仕様の注釈" className="mt-1">
-            素ステータスと食事・薬品の設定はこのブラウザに保存され、新規マクロにも引き継がれます。
-            食事・薬品の有無はマクロごとに保存されます。
-          </Note>
           <details className="mt-3 rounded-[var(--radius-md)] bg-[var(--surface-alt)]">
             <summary className="cursor-pointer px-3 py-2 text-sm font-bold">
               食事・薬品のアイテム選択・効果量編集

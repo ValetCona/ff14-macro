@@ -8,7 +8,6 @@
 import { useRef, useState, type Ref } from "react";
 import type { SkillDef } from "./calc";
 import { copyText } from "./clipboard";
-import { Note } from "./Note";
 import { Dropdown } from "./Dropdown";
 
 const inputCls =
@@ -159,11 +158,6 @@ export function MacroTextSection({
       {sourceLabel && chunks.length > 0 && (
         <p className="mb-1 text-sm text-[var(--dim)]">{sourceLabel}</p>
       )}
-      <Note label="マクロ分割SE（効果音）の仕様" className="mb-2">
-        オンにすると、各マクロの末尾に効果音を鳴らす「/echo 次へ
-        &lt;se.7&gt;」（最後のマクロは「/echo 終了
-        &lt;se.7&gt;」）を追加し、効果音の行を含めて15行以内になるよう分割します。設定は保存され、手動構築・自動構築で共通です。
-      </Note>
       {chunks.length === 0 && (
         <p className="text-sm text-[var(--dim)]">{emptyText}</p>
       )}

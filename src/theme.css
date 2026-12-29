@@ -289,3 +289,31 @@ textarea:focus-visible {
     animation: none;
   }
 }
+
+/* Guide target pulse: while a guide step waits for one specific
+   button (the manual guide's 「真価」 palette button), that button
+   keeps emitting an accent ring so it can be found in a crowded
+   palette without hunting. Reduced motion gets a static ring
+   instead — still findable, never animated. */
+.guide-pulse {
+  border-color: var(--accent);
+  font-weight: 700;
+  animation: guide-pulse 1.4s ease-out infinite;
+}
+@keyframes guide-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 8px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .guide-pulse {
+    animation: none;
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+}

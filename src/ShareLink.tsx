@@ -21,7 +21,6 @@ import {
   type SkillDef,
 } from "./calc";
 import { copyText } from "./clipboard";
-import { Note } from "./Note";
 import { buildShareUrl, type ShareSnapshot } from "./share";
 
 const btnCls =
@@ -311,15 +310,3 @@ export function ShareLinkButton({
   );
 }
 
-export function ShareLinkNote() {
-  return (
-    <Note label="共有リンクの仕様">
-      ステータス・食事／薬品・レシピ条件・手順を圧縮してリンク末尾（#以降）に埋め込みます。
-      サーバーには保存されず、開いた側では手動構築タブに未保存の新規マクロとして表示されます
-      （保存済みマクロや自分のステータス設定は上書きされません）。
-      黒い「Post」ボタンは、マクロ名・レシピ条件・必要能力値（逆算。逆算できない場合は
-      食事・薬品込みの実効ステータス）と共有リンクを入力済みにしたXの投稿画面を
-      新しいタブで開きます。文字数がはみ出す場合は投稿画面で削ってください。
-    </Note>
-  );
-}

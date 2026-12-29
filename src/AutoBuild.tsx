@@ -34,10 +34,9 @@ import {
   ProductionPlan,
   formatSeconds,
 } from "./MacroText";
-import { ShareLinkButton, ShareLinkNote } from "./ShareLink";
+import { ShareLinkButton } from "./ShareLink";
 import type { ShareSnapshot } from "./share";
 import { GuideOverlay, type GuideStep } from "./Guide";
-import { Note } from "./Note";
 import { Dropdown } from "./Dropdown";
 import { FOOD_PRESETS, MEDICINE_PRESETS } from "./presets";
 import {
@@ -2255,9 +2254,6 @@ export function AutoBuild({
         className="mt-8 border-t border-[var(--border-subtle)] pt-6"
       >
         <h2 className="mb-1 text-base font-bold">レシピ</h2>
-        <Note label="自動構築の仕様・注意" className="mb-2">
-              条件を満たすスキル手順をビームサーチで探します。最適な手順が必ず見つかる保証はなく、見つからなくても存在しないことの証明にはなりません。条件によっては数十秒〜数分かかることがあります（途中で中止できます）。遅い場合は「探索の強さ」で深掘りモード・積極評価を切ってください。詳しい仕様は「計算ロジック解説」タブにあります。
-            </Note>
         <ol className="mt-3 space-y-3">
           {rows.map((row, i) => {
             const expanded = row.key === effectiveExpandedRowKey;
@@ -2471,9 +2467,6 @@ export function AutoBuild({
             );
           })}
         </ol>
-        <Note label="製作難易度の選び方（Lv100）" className="mt-1">
-          ゲーム内の製作レベルに合わせて選択します。「高難易度レシピ」は「100◆」、コスモEX+高難易度は「100★★★★◆」を選択してください。ただし、マスターシップミッションの係数は「100★〜★★★★」を使用します。
-        </Note>
 
         <div className="mt-2 flex flex-wrap gap-2">
           <button
@@ -2555,10 +2548,6 @@ export function AutoBuild({
               <label htmlFor="auto-cosmic" className="font-bold">
                 コスモステディハンド使用可
               </label>
-              <Note label="コスモステディハンドとは・複数レシピでの扱い">
-                コンテンツアクション2が使えるレシピの場合にオンにします。CP消費なし・1製作1回までで、続く3ターンのアクションが確実に成功するため、効果中に限りヘイスティタッチ／デアリングタッチ／突貫作業も候補に含めます。
-                設定はレシピセット全体で共通です。全レシピで使える場合のみオンにし、混在する場合はオフにしてください。セットと一緒に保存されます。
-              </Note>
             </div>
           </div>
         </div>
@@ -2675,9 +2664,6 @@ export function AutoBuild({
                   />
                   回まで
                 </span>
-                <Note label="末尾はみ出しとは">
-                  既定では全レシピが同じ最終手で完成する共用マクロだけを探します。オンにすると、品質に届いた後の作業アクション連打の途中で先に完成し、残りの行が「現在の状態では使用できません」の空振りになる形も認めます。数値条件のばらつきを吸収できるため、まとめられる組み合わせが増えることがあります。品質に届く前に完成する形は、オンでも認めません。
-                </Note>
               </div>
             </div>
           )}
@@ -2712,12 +2698,6 @@ export function AutoBuild({
                   />
                   手まで
                 </span>
-                <Note label="手数差の制限の仕様">
-                  共用マクロは、レシピごとに単独で探した個別マクロ（手数最小）より手数が増えることがあります。オンにすると、どれか1レシピでも「共用マクロの手数
-                  −
-                  個別マクロの手数」が指定値を超えた共用案は採用せず、より小さい組み合わせを試します。判定は平均ではなく、最も増えたレシピの手数差で行います（例：＋3手までに制限すると、1レシピだけ＋7手になる4レシピ共用は採用されず、そのレシピを外した組み合わせや、＋3手以内に収まる2件の組み合わせが候補になります）。
-                  採用しなかった共用案は結果の下部に畳んで表示します。個別マクロの手数も自動構築の結果のため、本当に最短とは限りません。
-                </Note>
               </div>
             </div>
           )}
@@ -2762,9 +2742,6 @@ export function AutoBuild({
                   </label>
                 ))}
               </div>
-              <Note label="グループ分け方式の仕様">
-              「中規模優先」（既定）は組み合わせの大きさを登録レシピ数の半分程度までに絞って試します。「大規模優先」は全レシピ共用から大きい順に試します。「両方」は2方式を実行してグループ数が少ない方を採用しますが、探索時間は増えます。
-            </Note>
             </div>
           )}
 
@@ -2843,11 +2820,6 @@ export function AutoBuild({
               <span className="mt-0.5 block text-xs text-[var(--dim)]">
                 探索の途中で残す候補を大幅に増やし、より短い手順を見つけやすくします（単一・個別・共用すべてに適用）。
               </span>
-              <Note label="深掘りモードの仕様・所要時間">
-                途中で残す候補の上限を、進み具合の似た候補同士の枠あたり7件から200件に広げるため、深掘りオフ時には途中で候補から外れてしまう手順も残り、より短いマクロが見つかることがあります。
-                代わりに自動構築時間はおおむね10倍前後になり、単一レシピでも数秒〜十数秒、共用マクロで組み合わせを多く試す場合は数分かかることがあります（途中で中止できます）。深掘り時は深掘りオフ時の自動構築も実行して良い方を採用するため、結果が悪くなることはありません。
-                なお単一レシピでは、深掘りの代わりに、見つかった手順より1手短い目標手数での再探索と改善パスを自動で行います。
-              </Note>
             </div>
           </div>
           <div className="mt-2 flex items-start gap-2">
@@ -2866,9 +2838,6 @@ export function AutoBuild({
               <span className="mt-0.5 block text-xs text-[var(--dim)]">
                 手数最小（共用マクロ含む）では、通常の評価に加えて「手数を減らすことを優先し、CPの消費をあまり気にしない」評価と、インナークワイエットの価値を比例で見る「線形評価」でも探索し、最も短い方を採用します。探索時間は増えます。
               </span>
-              <Note label="積極評価の仕様・所要時間">
-              手数の少なさを重視した評価でも探索し、通常の評価と良い方を採用します。オフにすると速くなりますが、CPに余裕がある条件で手数が増えることがあります。既定はオンです。
-            </Note>
             </div>
           </div>
           <div className="mt-3 flex items-start gap-2">
@@ -2890,9 +2859,6 @@ export function AutoBuild({
                   ? `現在の環境では上限${parallelWorkerCapWithoutBoost}件 → ${parallelWorkerCapWithBoost}件で、メモリ予算も引き上げられます。`
                   : `現在の環境では上限${parallelWorkerCapWithoutBoost}件のままですが、メモリ予算は引き上げられます。`}
               </span>
-              <Note label="並列実行数引き上げの仕様・注意">
-              結果は変わらず、探索が速くなります。代わりにCPUとメモリを多く使います。既定はオフです。CPUやメモリに余裕がある場合にオンにしてください。並列実行が使えない環境では、オンでも自動的に1つずつ順に実行します。
-            </Note>
             </div>
           </div>
           <div className="mt-3 flex items-start gap-2">
@@ -3449,7 +3415,6 @@ singleResultLabel(entry.snapshot),
                 : null
             }
           />
-          <ShareLinkNote />
         </div>
       )}
       {copyArea && (
@@ -3500,7 +3465,6 @@ function groupLabel(
     ? `共用：${setName}（${names.join("＋")}）`
     : `共用マクロ（${names.join("＋")}）`;
 }
-
 
 /** 必要能力値（逆算） for the macro in the copy-paste area, in the
  *  same format as the manual tab. For a shared macro the range is
