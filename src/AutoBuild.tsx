@@ -1110,7 +1110,7 @@ export function AutoBuild({
       const label =
         multi && !singleTarget ? r.name.trim() || `レシピ${i + 1}` : "レシピ";
       if (!difficulties.some((d) => d.label === r.recipeLevel)) {
-        problems.push(`${label}の製作難易度`);
+        problems.push(`${label}の製作Lv`);
       }
       if (!r.durabilityMax) problems.push(`${label}の耐久`);
       if (!r.requiredProgress) problems.push(`${label}の必要工数`);
@@ -1479,7 +1479,7 @@ export function AutoBuild({
   const guideSteps: GuideStep[] = [
     {
       target: '[data-guide="auto-stats"]',
-      title: "ステータス（素）",
+      title: "ステータス",
       body: (
         <>
           <p>ゲーム内のステータス画面の値を入れる欄です。</p>
@@ -1511,7 +1511,7 @@ export function AutoBuild({
         <>
           <p>ゲーム内のレシピ画面の値を入れる欄です。</p>
           <p className="mt-1">
-            製作難易度はレシピのレベルと★の数（「高難易度レシピ」の表記があれば「◆」付き）で選び、耐久・必要工数・最大品質を写します。初期品質はHQ素材で付く分です（使わない場合は0）。
+            製作Lvはレシピのレベルと★の数（「高難易度レシピ」の表記があれば「◆」付き）で選び、耐久・必要工数・最大品質を写します。初期品質はHQ素材で付く分です（使わない場合は0）。
           </p>
           <p className="mt-1">
             ガイド中はお試しレシピ（IL770新式装備、耐久70・必要工数10040・最大品質21200・初期品質10600）が入っています。
@@ -2236,7 +2236,7 @@ export function AutoBuild({
                 )
               }
               options={[
-                { value: "difficulty", label: "製作難易度順" },
+                { value: "difficulty", label: "製作Lv順" },
                 { value: "name", label: "名前順" },
                 { value: "durability", label: "耐久順" },
                 { value: "progress", label: "必要工数順" },
@@ -2341,7 +2341,7 @@ export function AutoBuild({
                 </span>
                 {!expanded && (
                   <span className="num mt-1 block truncate pl-6 text-[13px] text-[var(--dim)]">
-                    {row.recipeLevel || "製作難易度 未選択"}
+                    {row.recipeLevel || "製作Lv 未選択"}
                     {`／耐久 ${row.durabilityMax ?? "—"}／必要工数 ${row.requiredProgress ?? "—"}／最大品質 ${row.requiredQuality ?? "—"}／初期品質 ${row.initialQuality ?? 0}`}
                   </span>
                 )}
@@ -2398,11 +2398,11 @@ export function AutoBuild({
                     htmlFor={`auto-diff-${row.key}`}
                     className="mb-1 block text-xs text-[var(--dim)]"
                   >
-                    製作難易度
+                    製作Lv
                   </label>
                   <Dropdown
                     id={`auto-diff-${row.key}`}
-                    ariaLabel={`レシピ${i + 1} 製作難易度`}
+                    ariaLabel={`レシピ${i + 1} 製作Lv`}
                     fieldClassName="num px-2 py-1.5 text-base"
                     value={row.recipeLevel}
                     onChange={(v) =>
@@ -2921,7 +2921,7 @@ export function AutoBuild({
           )}
           {statsMissing && (
             <p role="status" className="mt-2 text-sm text-[var(--warn)]">
-              まず上の「ステータス」に最大CP・作業精度・加工精度（素）を入力してください。
+              まず上の「ステータス」に最大CP・作業精度・加工精度を入力してください。
             </p>
           )}
         </div>
@@ -3643,7 +3643,7 @@ function CopyAreaReverse({
     ? `${craft.min}${craft.max !== null && !craftImpossible ? `～${craft.max}` : ""}`
     : "";
   const specLine = (r: (typeof recipes)[number]) =>
-    `${r.name} 初期耐久 ${r.durabilityMax ?? "未入力"}／必要工数 ${r.requiredProgress ?? "未入力"}／最大品質 ${r.requiredQuality ?? "未入力"}／初期品質 ${r.initialQuality ?? 0}`;
+    `${r.name} 耐久 ${r.durabilityMax ?? "未入力"}／必要工数 ${r.requiredProgress ?? "未入力"}／最大品質 ${r.requiredQuality ?? "未入力"}／初期品質 ${r.initialQuality ?? 0}`;
   const lodestoneLines = [
     `[size=18][b]${copyArea.name.trim() || "無題マクロ"}[/b][/size]`,
     "",

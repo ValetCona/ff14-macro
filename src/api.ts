@@ -112,6 +112,9 @@ const macroSchema = z.object({
   requiredQuality: z.number().nullable(),
   initialQuality: z.number().nullable(),
   cosmicSteadyHandAllowed: z.boolean(),
+  // Added after macros already existed; older stored macros and
+  // backups read as Meister skills not allowed.
+  meisterAllowed: z.boolean().default(false),
   foodOn: z.boolean(),
   medicineOn: z.boolean(),
   steps: z.array(z.string()),
@@ -207,6 +210,7 @@ const macroInputSchema = z.object({
   requiredQuality: z.number().int().min(0).max(999999).nullable(),
   initialQuality: z.number().int().min(0).max(999999).nullable(),
   cosmicSteadyHandAllowed: z.boolean(),
+  meisterAllowed: z.boolean().default(false),
   foodOn: z.boolean(),
   medicineOn: z.boolean(),
   steps: z.array(z.string().max(40)).max(60),

@@ -241,7 +241,7 @@ const NO_TURN = new Set([
 ]);
 
 /** Meister-only actions (need クラフターの製図用紙). */
-const MEISTER = new Set(["クイックイノベーション", "一心不乱", "設計変更"]);
+export const MEISTER_SKILLS = new Set(["クイックイノベーション", "一心不乱", "設計変更"]);
 
 /** Normally usable only in 高品質 condition; 一心不乱 lifts the condition. */
 const GOOD_ONLY = new Set(["秘訣", "集中加工", "集中作業"]);
@@ -312,7 +312,7 @@ function simulateCore(
     const noTurn = NO_TURN.has(skillName);
     const warnings: string[] = [];
 
-    if (MEISTER.has(skillName)) usesMeister = true;
+    if (MEISTER_SKILLS.has(skillName)) usesMeister = true;
 
     // Usage-condition warnings.
     // 匠の早業 is excluded from condition checks: recipes it can be used

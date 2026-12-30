@@ -11,6 +11,7 @@ import { api, type ApiResponse } from "./api";
 import { FIELDS } from "./fields";
 import {
 effectiveDifficulty,
+MEISTER_SKILLS,
 reverseRequirements,
 simulate,
 type BuffState,
@@ -233,6 +234,7 @@ interface Draft {
   requiredQuality: number | null;
   initialQuality: number | null;
   cosmicSteadyHandAllowed: boolean;
+  meisterAllowed: boolean;
   // cp / craftsmanship / control are base (素) stats; food/medicine
   // bonuses are added for calculation when these are on.
   foodOn: boolean;
@@ -262,6 +264,7 @@ function blankDraft(profile?: Profile): Draft {
     requiredQuality: null,
     initialQuality: null,
     cosmicSteadyHandAllowed: false,
+    meisterAllowed: false,
     foodOn: profile?.foodOn ?? false,
     medicineOn: profile?.medicineOn ?? false,
     steps: [],
@@ -284,6 +287,7 @@ function toDraft(m: Macro): Draft {
     requiredQuality: m.requiredQuality,
     initialQuality: m.initialQuality,
     cosmicSteadyHandAllowed: m.cosmicSteadyHandAllowed,
+    meisterAllowed: m.meisterAllowed,
     foodOn: m.foodOn,
     medicineOn: m.medicineOn,
     steps: [...m.steps],
@@ -306,6 +310,7 @@ function macroSaveValues(d: Draft) {
     requiredQuality: d.requiredQuality,
     initialQuality: d.initialQuality,
     cosmicSteadyHandAllowed: d.cosmicSteadyHandAllowed,
+    meisterAllowed: d.meisterAllowed,
     foodOn: d.foodOn,
     medicineOn: d.medicineOn,
     steps: [...d.steps],
@@ -342,6 +347,7 @@ function draftFromShare(
     requiredQuality: snapshot.requiredQuality,
     initialQuality: snapshot.initialQuality,
     cosmicSteadyHandAllowed: snapshot.cosmicSteadyHandAllowed,
+    meisterAllowed: snapshot.meisterAllowed ?? false,
     foodOn: snapshot.foodOn,
     medicineOn: snapshot.medicineOn,
     steps: [...snapshot.steps],
@@ -372,6 +378,7 @@ function snapshotFromDraft(
     requiredQuality: draft.requiredQuality,
     initialQuality: draft.initialQuality,
     cosmicSteadyHandAllowed: draft.cosmicSteadyHandAllowed,
+    meisterAllowed: draft.meisterAllowed,
     foodOn: draft.foodOn,
     medicineOn: draft.medicineOn,
     food: effectFromDraft(food),
@@ -525,7 +532,7 @@ function shareLoadedNotice(
   const label = decoded.snapshot.recipeLevel;
   if (label !== "" && !difficulties.some((d) => d.label === label)) {
     parts.push(
-      `製作難易度「${label}」は現在の製作難易度一覧にありません。アクション効率は表示されず、工数・品質は0として計算します。`,
+      `製作Lv「${label}」は現在の製作Lv一覧にありません。アクション効率は表示されず、工数・品質は0として計算します。`,
     );
   }
   return parts.join("");
@@ -1212,7 +1219,6 @@ export function App() {
     return simulate(params, difficulty, data.skills, draft.steps);
   }, [data, draft, params, difficulty]);
 
-  const requiredDurability = sim?.requiredDurability ?? null;
   const completingStep = sim?.steps.find((s) => s.completedHere) ?? null;
   // Completion is judged before the durability cost, so the completing
   // action may take remaining durability to 0 or below without failing.
@@ -1274,6 +1280,7 @@ export function App() {
       requiredQuality: 3600,
       initialQuality: 0,
       cosmicSteadyHandAllowed: false,
+      meisterAllowed: false,
       foodOn: false,
       medicineOn: false,
       steps: [],
@@ -1332,7 +1339,7 @@ export function App() {
     },
     {
       target: '[data-guide="manual-stats"]',
-      title: "ステータス（素）",
+      title: "ステータス",
       body: (
         <>
           <p>ゲーム内のステータス画面の値を入れる欄です（自動構築と共通）。</p>
@@ -1361,7 +1368,7 @@ export function App() {
         <>
           <p>ゲーム内のレシピ画面の値を入れる欄です。</p>
           <p className="mt-1">
-            ガイド中はお試しレシピ（スーパーエーテル：製作難易度「70」、耐久80・必要工数1080・最大品質3600）が入っています。
+            ガイド中はお試しレシピ（スーパーエーテル：製作Lv「70」、耐久80・必要工数1080・最大品質3600）が入っています。
           </p>
         </>
       ),
@@ -1379,7 +1386,7 @@ export function App() {
             「スキル一覧から追加」で開く一覧から、「加工」の「真価」をクリックして、1手だけ追加してください。
           </p>
           <p className="mt-1">
-            追加すると、手順の上にある「現在の状態」がその場で変わります。残りCPが394（使用6）になり、品質が1818に増え、残り耐久が70に減って、「最終手の後」にインナークワイエット2が付きます。
+            追加すると、手順の上にある「現在の状態」がその場で変わります。残りCPが394（使用6）になり、品質が1818に増え、残り耐久が70に減って、「バフ」にインナークワイエット2が付きます。
           </p>
           <p className="mt-1">
             残りのスキルは次のステップでガイドが自動で追加します。続く下地加工では品質がさらに1454増えて3272になり、インナークワイエットも4に増えます。スキルを1手入れるごとに状態がどう変わるかを確認するのが、手動構築の基本です。
@@ -1480,6 +1487,19 @@ export function App() {
   const resultByIndex = new Map<number, StepResult>(
     (sim?.steps ?? []).map((s) => [s.index, s]),
   );
+  // Buff state at the END of each step's turn — what the next step
+  // starts with: the following step's buffsBefore, or the sim's
+  // final buffs for the last step. Step rows show this end-of-turn
+  // state as badges (2026-12-31, user).
+  const endBuffsByIndex = new Map<number, BuffState>();
+  if (sim) {
+    sim.steps.forEach((s, k) => {
+      endBuffsByIndex.set(
+        s.index,
+        sim.steps[k + 1]?.buffsBefore ?? sim.finalBuffs,
+      );
+    });
+  }
 
   // The macro currently loaded in the editor, if any. The initial
   // blank state and the state after 「新規」 are an unsaved new macro:
@@ -1596,6 +1616,7 @@ export function App() {
       requiredQuality: payload.recipe.requiredQuality,
       initialQuality: payload.recipe.initialQuality,
       cosmicSteadyHandAllowed: payload.cosmicSteadyHandAllowed,
+      meisterAllowed: false,
       steps: [...payload.steps],
     });
     setTab("manual");
@@ -1669,40 +1690,9 @@ export function App() {
           : "以上"
       }`
     : "";
-  // Only the over-limit bound is noted (on its own line below the
-  // range): the 末尾はみ出し span inside the range needs no label,
-  // and the current-value status below still calls it out with the
-  // wasted-step count when it applies.
-  const craftRangeNote =
-    craftRev && !craftImpossible && craftRev.max !== null
-      ? `${craftRev.max + 1}以上は品質作業の途中で完成`
-      : "";
-  const craftStatus: { text: string; className: string } | null =
-    craftRev && draft?.craftsmanship !== null && draft?.craftsmanship !== undefined
-      ? effStats.craftsmanship < craftRev.min
-        ? {
-            text: `現在（実効）${effStats.craftsmanship} は下限未満`,
-            className: "ml-2 font-bold text-[var(--bad)]",
-          }
-        : craftRev.max !== null && effStats.craftsmanship > craftRev.max
-          ? {
-              text: `現在（実効）${effStats.craftsmanship} は上限超過（品質作業の途中で完成）`,
-              className: "ml-2 font-bold text-[var(--bad)]",
-            }
-          : craftRev.exactMax !== null &&
-              effStats.craftsmanship > craftRev.exactMax
-            ? {
-                text:
-                  craftRev.currentWastedSteps !== null
-                    ? `現在（実効）${effStats.craftsmanship} は末尾はみ出しで完成（空振り${craftRev.currentWastedSteps}回）`
-                    : `現在（実効）${effStats.craftsmanship} は末尾はみ出しの範囲内`,
-                className: "ml-2 font-bold text-[var(--warn)]",
-              }
-            : {
-                text: `現在（実効）${effStats.craftsmanship} は範囲内`,
-                className: "ml-2 text-[var(--good)]",
-              }
-      : null;
+  // The per-stat sufficiency notes and the range note were
+  // removed 2026-12-31 (user): the reverse-calculation list
+  // shows the required values only.
 
   // In-page links from the share-loaded notice to sections near the
   // bottom of the manual tab （必要能力値（逆算） and the copy-paste
@@ -2146,7 +2136,7 @@ export function App() {
                   <div className="flex flex-wrap items-start gap-3">
                     <div className="w-52 max-w-full shrink-0">
                       <label id="recipe-level-label" htmlFor="recipe-level" className="mb-1 block text-xs text-[var(--dim)]">
-                        製作難易度
+                        製作Lv
                       </label>
                       <Dropdown
                         id="recipe-level"
@@ -2171,7 +2161,7 @@ export function App() {
                     </div>
                     <NumField
                       id="durability-max"
-                      label="初期耐久（最大値）"
+                      label="耐久"
                       value={draft.durabilityMax}
                       widthCls="w-28"
                       onChange={(v) => update({ durabilityMax: v })}
@@ -2211,7 +2201,7 @@ export function App() {
                         role="status"
                         className="mt-1 text-xs font-bold text-[var(--warn)]"
                       >
-                        製作難易度「{draft.recipeLevel}」は現在の製作難易度一覧にありません（共有リンク等で受け取った値）。アクション効率は表示されず、工数・品質は0として計算します。
+                        製作Lv「{draft.recipeLevel}」は現在の製作Lv一覧にありません（共有リンク等で受け取った値）。アクション効率は表示されず、工数・品質は0として計算します。
                       </p>
                     )}
                   <div className="mt-4 border-t border-[var(--border-subtle)] pt-3">
@@ -2233,6 +2223,31 @@ export function App() {
                       </label>
                     </div>
                   </div>
+                  <div className="mt-2 flex items-start gap-2">
+                    <input
+                      id="meister-allowed"
+                      type="checkbox"
+                      className="mt-1"
+                      checked={draft.meisterAllowed}
+                      onChange={(e) =>
+                        update({ meisterAllowed: e.target.checked })
+                      }
+                    />
+                    <div className="text-sm">
+                      <label htmlFor="meister-allowed" className="font-bold">
+                        マイスター専用スキルを許可
+                      </label>
+                    </div>
+                  </div>
+                  {!draft.meisterAllowed &&
+                    draft.steps.some((s) => MEISTER_SKILLS.has(s)) && (
+                      <p
+                        role="status"
+                        className="mt-2 text-xs font-bold text-[var(--warn)]"
+                      >
+                        手順にマイスター専用スキルが含まれています
+                      </p>
+                    )}
                     </div>
                   </div>
                 </section>
@@ -2280,7 +2295,7 @@ export function App() {
                         </>
                       ) : (
                         <span className="text-[var(--dim)]">
-                          製作難易度を選択するとアクション効率が表示されます
+                          製作Lvを選択するとアクション効率が表示されます
                         </span>
                       )}
                     </div>
@@ -2317,7 +2332,7 @@ export function App() {
               <div data-guide="manual-steps">
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold">
-                  手順（{draft.steps.filter((s) => s !== "").length}手）
+                  手順
                 </h2>
                 <button
                   type="button"
@@ -2353,6 +2368,12 @@ export function App() {
                           const cosmicBlocked =
                             s.name === "コスモステディハンド" &&
                             !draft.cosmicSteadyHandAllowed;
+                          // Meister skills likewise stay visible but
+                          // cannot be added while not allowed (mirrors
+                          // the auto-build tab's permission).
+                          const meisterBlocked =
+                            MEISTER_SKILLS.has(s.name) &&
+                            !draft.meisterAllowed;
                           // While the manual guide waits for 「真価」
                           // on its add-a-skill step, that one button
                           // pulses so it can be found in the palette
@@ -2367,7 +2388,7 @@ export function App() {
                               key={s.id}
                               type="button"
                               aria-label={`${s.name}を末尾に追加`}
-                              disabled={cosmicBlocked}
+                              disabled={cosmicBlocked || meisterBlocked}
                               data-guide-pulse={guideTarget || undefined}
                               className={`rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm hover:bg-[var(--surface-alt)] disabled:opacity-40 disabled:hover:bg-[var(--surface)] ${guideTarget ? "guide-pulse" : ""}`}
                               onClick={() => update({ steps: [...draft.steps, s.name] })}
@@ -2385,6 +2406,21 @@ export function App() {
               <ol className="mt-2">
                 {draft.steps.map((stepName, i) => {
                   const r = resultByIndex.get(i);
+                  // Row figures show totals with only the changed
+                  // parts as signed diffs (2026-12-31, user spec):
+                  // no action efficiency, no cumulative consumption.
+                  const endChips = r
+                    ? buffChips(endBuffsByIndex.get(i) ?? sim.finalBuffs)
+                    : [];
+                  const durNet = r ? -r.durabilityCost + r.manipulationTick : 0;
+                  const durDiff =
+                    r &&
+                    r.durabilityAfter !== null &&
+                    r.durabilityBefore !== null
+                      ? r.durabilityAfter - r.durabilityBefore
+                      : null;
+                  const signedDiff = (v: number) =>
+                    v > 0 ? `+${fmt(v)}` : `-${fmt(-v)}`;
                   return (
                     <li
                       key={i}
@@ -2435,8 +2471,10 @@ export function App() {
                                   // but not selectable while the
                                   // recipe does not allow it.
                                   disabled:
-                                    s.name === "コスモステディハンド" &&
-                                    !draft.cosmicSteadyHandAllowed,
+                                    (s.name === "コスモステディハンド" &&
+                                      !draft.cosmicSteadyHandAllowed) ||
+                                    (MEISTER_SKILLS.has(s.name) &&
+                                      !draft.meisterAllowed),
                                 })),
                               }),
                             ),
@@ -2496,120 +2534,124 @@ export function App() {
                         </div>
                       </div>
                       {r && (
-                        <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 pl-9 text-sm">
-                          <span className="num">
-                            <span className="text-[var(--dim)]">残CP </span>
-                            <strong className={r.cpRemaining < 0 ? "text-[var(--bad)]" : ""}>
-                              {r.cpRemaining}
-                            </strong>
-                            <span className="text-[var(--dim)]">
-                              {r.cpCost < 0
-                                ? `（+${-r.cpCost}回復）`
-                                : `（-${r.cpCost}）`}
-                            </span>
-                          </span>
-                          <span className="num">
-                            <span className="text-[var(--dim)]">工数 </span>
-                            <strong>{r.progressTotal}</strong>
-                            {r.progressGain > 0 && (
-                              <span className="text-[var(--dim)]">
-                                （+{r.progressGain}／効率{fmt(r.progressEff)}）
-                              </span>
-                            )}
-                          </span>
-                          <span className="num">
-                            <span className="text-[var(--dim)]">品質 </span>
-                            <strong>{r.qualityTotal}</strong>
-                            {r.qualityGain > 0 && (
-                              <span className="text-[var(--dim)]">
-                                （+{r.qualityGain}／効率{fmt(r.qualityEff)}）
-                              </span>
-                            )}
-                          </span>
-                          <span className="num">
-                            <span className="text-[var(--dim)]">耐久 </span>
-                            {r.durabilityAfter === null ||
-                            r.durabilityBefore === null ||
-                            r.durabilityAfterCost === null ? (
-                              <span className="text-[var(--dim)]">
-                                累計消費{fmt(r.cumulativeAfterCost)}
-                                {r.manipulationTick > 0 &&
-                                  `（マニピュレーション+${fmt(r.manipulationTick)}）`}
-                              </span>
-                            ) : (
-                              <>
-                                <strong className={r.failed ? "text-[var(--bad)]" : ""}>
-                                  {fmt(r.durabilityAfter)}
-                                </strong>
-                                <span className="text-[var(--dim)]">
-                                  （{fmt(r.durabilityBefore)}→
-                                  {fmt(r.durabilityAfterCost)}
-                                  {r.manipulationTick > 0 &&
-                                    ` マニピュレーション+${fmt(r.manipulationTick)}`}
-                                  ／累計消費{fmt(r.cumulativeAfterCost)}）
-                                </span>
-                              </>
-                            )}
-                          </span>
-                          {(r.innerBefore > 0 || r.innerAfter > 0) && (
+                        <>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 pl-9 text-sm">
                             <span className="num">
-                              <span className="text-[var(--dim)]">インナークワイエット </span>
-                              <strong>{r.innerBefore}</strong>
-                              {r.innerAfter !== r.innerBefore && (
-                                <span className="text-[var(--dim)]">→{r.innerAfter}</span>
+                              <span className="text-[var(--dim)]">残りCP </span>
+                              <strong className={r.cpRemaining < 0 ? "text-[var(--bad)]" : ""}>
+                                {r.cpRemaining}
+                              </strong>
+                              {r.cpCost !== 0 && (
+                                <span className="text-[var(--dim)]">
+                                  {r.cpCost > 0
+                                    ? `（-${r.cpCost}）`
+                                    : `（+${-r.cpCost}）`}
+                                </span>
                               )}
                             </span>
+                            <span className="num">
+                              <span className="text-[var(--dim)]">工数 </span>
+                              <strong>{r.progressTotal}</strong>
+                              {r.progressGain > 0 && (
+                                <span className="text-[var(--dim)]">
+                                  （+{r.progressGain}）
+                                </span>
+                              )}
+                            </span>
+                            <span className="num">
+                              <span className="text-[var(--dim)]">品質 </span>
+                              <strong>{r.qualityTotal}</strong>
+                              {r.qualityGain > 0 && (
+                                <span className="text-[var(--dim)]">
+                                  （+{r.qualityGain}）
+                                </span>
+                              )}
+                            </span>
+                            <span className="num">
+                              <span className="text-[var(--dim)]">耐久 </span>
+                              {r.durabilityAfter === null ||
+                              r.durabilityBefore === null ? (
+                                durNet !== 0 ? (
+                                  <span className="text-[var(--dim)]">
+                                    （{signedDiff(durNet)}）
+                                  </span>
+                                ) : null
+                              ) : (
+                                <>
+                                  <strong className={r.failed ? "text-[var(--bad)]" : ""}>
+                                    {fmt(r.durabilityAfter)}
+                                  </strong>
+                                  {durDiff !== null && durDiff !== 0 && (
+                                    <span className="text-[var(--dim)]">
+                                      （{signedDiff(durDiff)}）
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </span>
+                            {r.failed && (
+                              <span className="font-bold text-[var(--bad)]">
+                                消費直後に耐久0：製作失敗
+                              </span>
+                            )}
+                            {r.completedHere && (
+                              <span className="font-bold text-[var(--good)]">
+                                必要工数到達
+                                {r.durabilityAfterCost !== null &&
+                                r.durabilityAfterCost <= 0
+                                  ? "（耐久0以下でも完成のため失敗にならない）"
+                                  : r.cumulativeAfterCost >
+                                      sim.maxCumulativeConsumption
+                                    ? "（この手の耐久消費は必要耐久値に含めない）"
+                                    : ""}
+                              </span>
+                            )}
+                            {r.groundworkHalved && (
+                              <span className="rounded-full bg-[var(--warn-bg)] px-2 py-0.5 text-xs font-bold text-[var(--warn)]">
+                                下地作業：残り耐久が耐久消費に満たないため効率半減
+                              </span>
+                            )}
+                            {r.finalAppraisalCapped && (
+                              <span className="font-bold text-[var(--buff)]">
+                                最終確認で必要工数-1に制限
+                              </span>
+                            )}
+                            {r.warnings.map((w) => (
+                              <span
+                                key={w}
+                                className="rounded-full bg-[var(--warn-bg)] px-2 py-0.5 text-xs font-bold text-[var(--warn)]"
+                              >
+                                警告：{w}
+                              </span>
+                            ))}
+                            {!r.known && (
+                              <span className="font-bold text-[var(--warn)]">
+                                スキル一覧に無いスキル（0として計算）
+                              </span>
+                            )}
+                          </div>
+                          {(r.innerAfter > 0 || endChips.length > 0) && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1 pl-9">
+                              {r.innerAfter > 0 && (
+                                <span
+                                  title="インナークワイエットのスタック数"
+                                  className="num rounded-full bg-[var(--buff-bg)] px-2 py-0.5 text-xs font-bold text-[var(--buff)]"
+                                >
+                                  インナークワイエット{r.innerAfter}
+                                </span>
+                              )}
+                              {endChips.map((chip) => (
+                                <span
+                                  key={chip.label}
+                                  title={chip.title}
+                                  className="num rounded-full bg-[var(--buff-bg)] px-2 py-0.5 text-xs font-bold text-[var(--buff)]"
+                                >
+                                  {chip.label}
+                                </span>
+                              ))}
+                            </div>
                           )}
-                          {buffChips(r.buffsBefore).map((chip) => (
-                            <span
-                              key={chip.label}
-                              title={chip.title}
-                              className="rounded-full bg-[var(--buff-bg)] px-2 py-0.5 text-xs font-bold text-[var(--buff)]"
-                            >
-                              {chip.label}
-                            </span>
-                          ))}
-                          {r.failed && (
-                            <span className="font-bold text-[var(--bad)]">
-                              消費直後に耐久0：製作失敗
-                            </span>
-                          )}
-                          {r.completedHere && (
-                            <span className="font-bold text-[var(--good)]">
-                              必要工数到達
-                              {r.durabilityAfterCost !== null &&
-                              r.durabilityAfterCost <= 0
-                                ? "（耐久0以下でも完成のため失敗にならない）"
-                                : r.cumulativeAfterCost >
-                                    sim.maxCumulativeConsumption
-                                  ? "（この手の耐久消費は必要耐久値に含めない）"
-                                  : ""}
-                            </span>
-                          )}
-                          {r.groundworkHalved && (
-                            <span className="rounded-full bg-[var(--warn-bg)] px-2 py-0.5 text-xs font-bold text-[var(--warn)]">
-                              下地作業：残り耐久が耐久消費に満たないため効率半減
-                            </span>
-                          )}
-                          {r.finalAppraisalCapped && (
-                            <span className="font-bold text-[var(--buff)]">
-                              最終確認で必要工数-1に制限
-                            </span>
-                          )}
-                          {r.warnings.map((w) => (
-                            <span
-                              key={w}
-                              className="rounded-full bg-[var(--warn-bg)] px-2 py-0.5 text-xs font-bold text-[var(--warn)]"
-                            >
-                              警告：{w}
-                            </span>
-                          ))}
-                          {!r.known && (
-                            <span className="font-bold text-[var(--warn)]">
-                              スキル一覧に無いスキル（0として計算）
-                            </span>
-                          )}
-                        </div>
+                        </>
                       )}
                     </li>
                   );
@@ -2687,41 +2729,20 @@ export function App() {
                         <dt className="text-[var(--dim)]">CP</dt>
                         <dd>
                           <strong>{reverse.cpRequired}</strong>
-                          {draft.cp !== null &&
-                            (effStats.cp >= reverse.cpRequired ? (
-                              <span className="ml-2 text-[var(--good)]">
-                                現在のCP（実効）{effStats.cp} で足ります
-                              </span>
-                            ) : (
-                              <span className="ml-2 font-bold text-[var(--bad)]">
-                                現在のCP（実効）{effStats.cp} では不足
-                              </span>
-                            ))}
                         </dd>
                         <dt className="text-[var(--dim)]">作業精度</dt>
                         <dd>
                           {reverse.craftsmanship ? (
                             <>
                               <strong>{craftRangeLabel}</strong>
-                              （作業アクション効率：100 → 工数：
-                              {reverse.craftsmanship.unitAtMin}進む）
-                              {craftStatus && (
-                                <span className={craftStatus.className}>
-                                  {craftStatus.text}
-                                </span>
-                              )}
-                              {craftRangeNote && (
-                                <>
-                                  <br />
-                                  <span className="text-[var(--dim)]">
-                                    （{craftRangeNote}）
-                                  </span>
-                                </>
-                              )}
+                              <br />
+                              <span className="text-[13px]">
+                                （作業アクション効率：100 → 工数：{reverse.craftsmanship.unitAtMin}進む）
+                              </span>
                             </>
                           ) : (
                             <span className="text-[var(--dim)]">
-                              製作難易度と必要工数を入力すると逆算します
+                              製作Lvと必要工数を入力すると逆算します
                             </span>
                           )}
                         </dd>
@@ -2730,22 +2751,14 @@ export function App() {
                           {reverse.control ? (
                             <>
                               <strong>{reverse.control.min}</strong>
-                              （加工アクション効率：100 → 品質：
-                              {reverse.control.unitAtMin}上昇）
-                              {draft.control !== null &&
-                                (effStats.control >= reverse.control.min ? (
-                                  <span className="ml-2 text-[var(--good)]">
-                                    現在（実効）{effStats.control} で足ります
-                                  </span>
-                                ) : (
-                                  <span className="ml-2 font-bold text-[var(--warn)]">
-                                    現在（実効）{effStats.control} では不足
-                                  </span>
-                                ))}
+                              <br />
+                              <span className="text-[13px]">
+                                （加工アクション効率：100 → 品質：{reverse.control.unitAtMin}上昇）
+                              </span>
                             </>
                           ) : (
                             <span className="text-[var(--dim)]">
-                              製作難易度と最大品質を入力すると逆算します
+                              製作Lvと最大品質を入力すると逆算します
                             </span>
                           )}
                         </dd>
@@ -2757,23 +2770,7 @@ export function App() {
                             </dd>
                           </>
                         )}
-                        {requiredDurability !== null && (
-                          <>
-                            <dt className="text-[var(--dim)]">必要耐久値</dt>
-                            <dd>
-                              <strong>{requiredDurability}</strong>
-                            </dd>
-                          </>
-                        )}
                       </dl>
-                      {reverse.warnings.map((w) => (
-                        <p
-                          key={w}
-                          className="mt-2 rounded-md bg-[var(--warn-bg)] px-3 py-1 text-sm font-bold text-[var(--warn)]"
-                        >
-                          {w}
-                        </p>
-                      ))}
                       <div className="mt-3">
                         <div className="mb-1 flex items-center gap-2">
                           <span className="text-sm font-bold">
@@ -3113,7 +3110,7 @@ function StatsSection({
       >
         <NumField
           id={`${idPrefix}-cp`}
-          label="最大CP（素）"
+          label="最大CP"
           value={cp}
           placeholder="例：600"
           field={FIELDS.saveMacro.cp}
@@ -3121,7 +3118,7 @@ function StatsSection({
         />
         <NumField
           id={`${idPrefix}-craftsmanship`}
-          label="作業精度（素）"
+          label="作業精度"
           value={craftsmanship}
           placeholder="例：5500"
           field={FIELDS.saveMacro.craftsmanship}
@@ -3129,7 +3126,7 @@ function StatsSection({
         />
         <NumField
           id={`${idPrefix}-control`}
-          label="加工精度（素）"
+          label="加工精度"
           value={control}
           placeholder="例：5000"
           field={FIELDS.saveMacro.control}
@@ -3146,7 +3143,7 @@ function StatsSection({
       </div>
       {(cp === null || craftsmanship === null || control === null) && (
         <p role="status" className="mt-2 text-xs text-[var(--warn)]">
-          最大CP・作業精度・加工精度（素）を入力してください。
+          最大CP・作業精度・加工精度を入力してください。
         </p>
       )}
       {profileDraft && (
@@ -3546,7 +3543,7 @@ function ManualStatusBar({
   const badges: { text: string; cls: string }[] = [];
   if (difficultyMissing) {
     badges.push({
-      text: "製作難易度未入力",
+      text: "製作Lv未入力",
       cls: "bg-[var(--warn-bg)] text-[var(--warn)]",
     });
   }
@@ -3615,7 +3612,7 @@ function ManualStatusBar({
   return (
     <section
       id="manual-status-bar"
-      aria-label="現在の状態（合計・判定・最終手の後のバフ状態）"
+      aria-label="現在の状態（合計・判定・バフ）"
       className="sticky top-2 z-30 mt-3 rounded-[var(--radius-md)] bg-[var(--surface)] p-2 shadow-md sm:mt-4 sm:p-2.5"
     >
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
@@ -3703,11 +3700,11 @@ function ManualStatusBar({
             // the value above already shows 「残り / 初期」. The other
             // branches stay — they carry information the value lacks.
             durabilityGoal === null
-              ? `初期未入力・累計消費${fmt(cumulative)}`
+              ? `耐久未入力・累計消費${fmt(cumulative)}`
               : sim.failStep !== null
-                ? `初期${durabilityGoal}では不足`
+                ? `耐久${durabilityGoal}では不足`
                 : completedBelowZero
-                  ? `初期${durabilityGoal}・0以下でも完成`
+                  ? `耐久${durabilityGoal}・0以下でも完成`
                   : ""
           }
           percent={
@@ -3747,14 +3744,16 @@ function ManualStatusBar({
       )}
       <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)] pt-1.5 sm:mt-2 sm:gap-1.5 sm:pt-2">
         <span className="text-[11px] font-bold leading-tight text-[var(--dim)] sm:text-xs sm:leading-4">
-          最終手の後
+          バフ
         </span>
-        <span
-          title="インナークワイエットのスタック数"
-          className="num rounded-full bg-[var(--buff-bg)] px-1.5 py-px text-[11px] font-bold leading-tight text-[var(--buff)] sm:px-2 sm:py-0.5 sm:text-xs sm:leading-4"
-        >
-          インナークワイエット{sim.finalInner}
-        </span>
+        {sim.finalInner > 0 && (
+          <span
+            title="インナークワイエットのスタック数"
+            className="num rounded-full bg-[var(--buff-bg)] px-1.5 py-px text-[11px] font-bold leading-tight text-[var(--buff)] sm:px-2 sm:py-0.5 sm:text-xs sm:leading-4"
+          >
+            インナークワイエット{sim.finalInner}
+          </span>
+        )}
         {finalChips.map((chip) => (
           <span
             key={chip.label}

@@ -8,7 +8,6 @@
 import { useRef, useState, type Ref } from "react";
 import type { SkillDef } from "./calc";
 import { copyText } from "./clipboard";
-import { Dropdown } from "./Dropdown";
 
 const inputCls =
   "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]";
@@ -217,104 +216,98 @@ export function ProductionPlan({
 }) {
   const [count, setCount] = useState("10");
   const [overhead, setOverhead] = useState("4");
-  const [extension, setExtension] = useState("0");
-  const [refill, setRefill] = useState(false);
+  const [minutes, setMinutes] = useState("30");
   const byName = new Map(skills.map((sk) => [sk.name, sk]));
   const macroSeconds = steps.reduce(
     (sum, name) => sum + (byName.get(name)?.waitSeconds ?? 2),
     0,
   );
-  const overheadSeconds = Math.max(0, Number(overhead) || 0);
-  const cycleSeconds = macroSeconds + overheadSeconds;
+  const intervalSeconds = Math.max(0, Number(overhead) || 0);
   const n = Math.max(0, Math.floor(Number(count) || 0));
-  const totalSeconds = n * cycleSeconds;
-  const foodMinutes = (30 + Number(extension)) * (refill ? 2 : 1);
-  const perFood = Math.floor((foodMinutes * 60) / cycleSeconds);
-  const perMedicine = Math.floor((15 * 60) / cycleSeconds);
+  // Total time for n crafts: the interval falls BETWEEN crafts, so
+  // it is paid n-1 times, not n (2026-12-31, user).
+  const totalFor = (k: number) =>
+    k <= 0 ? 0 : k * macroSeconds + (k - 1) * intervalSeconds;
+  const totalSeconds = totalFor(n);
+  // How many crafts fit in the given minutes under the same formula.
+  const budgetSeconds = Math.max(0, Number(minutes) || 0) * 60;
+  const fits =
+    macroSeconds > 0
+      ? Math.floor(
+          (budgetSeconds + intervalSeconds) / (macroSeconds + intervalSeconds),
+        )
+      : 0;
   const fmtDuration = (seconds: number) => {
     const m = Math.floor(seconds / 60);
     const sec = Math.round(seconds % 60);
     return m > 0 ? `約${m}分${sec}秒` : `約${sec}秒`;
   };
+  const rowCls =
+    "flex items-baseline justify-between gap-3 border-t border-[var(--border-subtle)] py-1.5";
   return (
     <section aria-label="製作計画" className="mt-6">
       <details>
         <summary className="cursor-pointer text-[13px] font-bold text-[var(--dim)]">
           製作計画
         </summary>
-        <div className="num mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-          <label className="flex items-center gap-1">
-            回数
-            <input
-              type="number"
-              min={0}
-              className={`${inputCls} w-20`}
-              value={count}
-              onChange={(e) => setCount(e.target.value)}
-            />
-          </label>
-          <label className="flex items-center gap-1">
-            製作間インターバル（秒）
-            <input
-              type="number"
-              min={0}
-              step="0.5"
-              className={`${inputCls} w-20`}
-              value={overhead}
-              onChange={(e) => setOverhead(e.target.value)}
-            />
-          </label>
-          <span className="flex items-center gap-1">
-            食事効果時間延長
-            <Dropdown
-              ariaLabel="食事効果時間延長"
-              fieldClassName="px-2 py-1 text-sm"
-              listSize="sm"
-              value={extension}
-              onChange={setExtension}
-              options={[
-                { value: "0", label: "なし" },
-                { value: "5", label: "Ⅰ（+5分）" },
-                { value: "10", label: "Ⅱ（+10分）" },
-                { value: "15", label: "Ⅲ（+15分）" },
-              ]}
-            />
-          </span>
-          <label className="flex items-center gap-1">
-            <input
-              type="checkbox"
-              checked={refill}
-              onChange={(e) => setRefill(e.target.checked)}
-            />
-            食事を継ぎ足す（2倍）
-          </label>
-        </div>
-        {/* Results as label / value rows divided by hairlines, so
-            the figures scan instead of running together as plain
-            text (2026-12-26, user request). Same facts, same
-            order as the plain list this replaces. */}
+        {/* Inputs live inside the table itself (2026-12-31, user):
+            one glance shows what each figure means and which input
+            drives it. The old food-duration extension / refill
+            controls are gone — the minutes row covers them (type 35
+            / 40 / 45 or 60 for a refilled food). */}
         <dl className="num mt-2 text-sm">
-          <div className="flex items-baseline justify-between gap-3 border-t border-[var(--border-subtle)] py-1.5">
-            <dt className="shrink-0 text-[var(--dim)]">1回あたり</dt>
+          <div className={rowCls}>
+            <dt className="shrink-0 text-[var(--dim)]">製作1回あたり</dt>
             <dd className="text-right">
-              <strong>{formatSeconds(cycleSeconds)}秒</strong>
-              <span className="text-[var(--dim)]">
-                （マクロ実行 {formatSeconds(macroSeconds)}秒＋インターバル{" "}
-                {formatSeconds(overheadSeconds)}秒）
-              </span>
+              <strong>{formatSeconds(macroSeconds)}秒</strong>
             </dd>
           </div>
-          <div className="flex items-baseline justify-between gap-3 border-t border-[var(--border-subtle)] py-1.5">
-            <dt className="shrink-0 text-[var(--dim)]">{n}回</dt>
+          <div className={rowCls}>
+            <dt className="flex shrink-0 items-baseline gap-1 text-[var(--dim)]">
+              製作
+              <input
+                type="number"
+                min={0}
+                aria-label="製作回数"
+                className={`${inputCls} w-14 py-0.5 text-right`}
+                value={count}
+                onChange={(e) => setCount(e.target.value)}
+              />
+              回
+            </dt>
             <dd className="text-right">
               <strong>{fmtDuration(totalSeconds)}</strong>
             </dd>
           </div>
-          <div className="flex items-baseline justify-between gap-3 border-t border-[var(--border-subtle)] py-1.5">
-            <dt className="shrink-0 text-[var(--dim)]">食事・薬品</dt>
+          <div className={rowCls}>
+            <dt className="flex shrink-0 items-baseline gap-1 text-[var(--dim)]">
+              <input
+                type="number"
+                min={0}
+                aria-label="分"
+                className={`${inputCls} w-14 py-0.5 text-right`}
+                value={minutes}
+                onChange={(e) => setMinutes(e.target.value)}
+              />
+              分あたり
+            </dt>
             <dd className="text-right">
-              食事1回分（{foodMinutes}分）で <strong>{perFood}回</strong>
-              ／薬品1回分（15分）で <strong>{perMedicine}回</strong>
+              <strong>{macroSeconds > 0 ? `${fits}回` : "—"}</strong>
+            </dd>
+          </div>
+          <div className={rowCls}>
+            <dt className="shrink-0 text-[var(--dim)]">設定：インターバル</dt>
+            <dd className="flex items-baseline gap-1 text-right">
+              <input
+                type="number"
+                min={0}
+                step="0.5"
+                aria-label="製作間インターバル（秒）"
+                className={`${inputCls} w-14 py-0.5 text-right`}
+                value={overhead}
+                onChange={(e) => setOverhead(e.target.value)}
+              />
+              秒
             </dd>
           </div>
         </dl>

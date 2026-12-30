@@ -47,6 +47,8 @@ export interface ShareSnapshot {
   requiredQuality: number | null;
   initialQuality: number | null;
   cosmicSteadyHandAllowed: boolean;
+  // Optional: the auto-build share base does not carry it.
+  meisterAllowed?: boolean;
   foodOn: boolean;
   medicineOn: boolean;
   food: ShareEffect;
@@ -148,6 +150,7 @@ function snapshotToPayload(s: ShareSnapshot): Record<string, unknown> {
     q: s.requiredQuality,
     i: s.initialQuality,
     cos: s.cosmicSteadyHandAllowed ? 1 : 0,
+    mei: s.meisterAllowed ? 1 : 0,
     f: s.foodOn ? 1 : 0,
     m: s.medicineOn ? 1 : 0,
     food: effectToArray(s.food),
@@ -226,6 +229,7 @@ function payloadToSnapshot(payload: unknown): DecodedShare | null {
       requiredQuality: clampInt(o.q, 0, 999999),
       initialQuality: clampInt(o.i, 0, 999999),
       cosmicSteadyHandAllowed: o.cos === 1,
+      meisterAllowed: o.mei === 1,
       foodOn: o.f === 1,
       medicineOn: o.m === 1,
       food: effectFromArray(o.food),

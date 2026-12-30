@@ -42,6 +42,7 @@ function buildExport(data: State): ImportPayload & {
       requiredQuality: m.requiredQuality,
       initialQuality: m.initialQuality,
       cosmicSteadyHandAllowed: m.cosmicSteadyHandAllowed,
+      meisterAllowed: m.meisterAllowed,
       foodOn: m.foodOn,
       medicineOn: m.medicineOn,
       steps: m.steps,
@@ -200,7 +201,7 @@ export function BackupSection({
             {pending.payload.recipeSets.length}
             件とステータス設定が読み込まれ、現在の保存データは上書きされます。
             {pending.payload.schemaVersion === 1 &&
-              "（旧形式のファイルのため、スキル・製作難易度の数値は読み込まれません）"}
+              "（旧形式のファイルのため、スキル・製作Lvの数値は読み込まれません）"}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             <button
