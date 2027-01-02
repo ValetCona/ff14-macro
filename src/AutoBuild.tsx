@@ -1033,6 +1033,12 @@ export function AutoBuild({
   // stay disabled and the guidance below them says what to fill in.
   // (During the guide the trial stats fill these in.)
   const statsMissing = !stats.cp || !stats.craftsmanship || !stats.control;
+  const rowComplete = (r: RowDraft) =>
+    difficulties.some((d) => d.label === r.recipeLevel) &&
+    !!r.durabilityMax &&
+    !!r.requiredProgress &&
+    !!r.requiredQuality;
+  const runReady = !statsMissing && rows.every(rowComplete);
 
   const runSearch = async (targetRowKey?: number) => {
     if (searching) return;
@@ -2378,7 +2384,7 @@ export function AutoBuild({
                   type="button"
                   className={smallBtnCls}
                   aria-label={`レシピ${i + 1}だけ自動構築`}
-                  disabled={searching || statsMissing}
+                  disabled={searching || statsMissing || !rowComplete(row)}
                   onClick={() => void runSearch(row.key)}
                 >
                   {searchingRowKey === row.key
@@ -2819,7 +2825,7 @@ export function AutoBuild({
             <button
               type="button"
               className="w-full rounded-md bg-[var(--accent)] px-4 py-3 text-base font-bold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] active:bg-[var(--accent-active)] disabled:opacity-50"
-              disabled={statsMissing}
+              disabled={!runReady}
               onClick={() => void runSearch()}
             >
               {sharedSearch
@@ -2970,6 +2976,96 @@ export function AutoBuild({
           </p>
         )}
 
+        {/* Completion summaries sit in the same slot as the
+            progress block above: directly under the run button. */}
+        {individualResults &&
+          individualResults.entries.length > 0 &&
+          individualResults.total > 1 && (
+            <>
+
+                <p
+                  className={`mt-4 text-sm font-bold ${
+                    individualResults.entries.every(
+                      (e) => e.result.found && !e.verifyFailed,
+                    ) &&
+                    individualResults.entries.length ===
+                      individualResults.total
+                      ? "text-[var(--good)]"
+                      : "text-[var(--warn)]"
+                  }`}
+                >
+                  個別マクロの自動構築（手数最小）：
+                  {individualResults.total}件中
+                  {
+                    individualResults.entries.filter(
+                      (e) => e.result.found && !e.verifyFailed,
+                    ).length
+                  }
+                  件でマクロが見つかりました。
+                </p>
+                <p className="num mt-1 text-xs text-[var(--dim)]">
+                  合計
+                  {individualResults.entries
+                    .reduce((sum, e) => sum + e.result.explored, 0)
+                    .toLocaleString()}
+                  通りを評価／
+                  {(individualResults.elapsedSec ?? 0).toFixed(1)}
+                  秒
+                  {individualResults.parallelWorkers &&
+                  individualResults.parallelWorkers > 1
+                    ? `（並列${individualResults.parallelWorkers}件）`
+                    : ""}
+                  。
+                </p>
+            </>
+          )}
+        {sharedResult && (
+          <>
+            <p
+              className={`mt-4 text-sm font-bold ${
+                sharedResult.fullSetCovered
+                  ? "text-[var(--good)]"
+                  : "text-[var(--warn)]"
+              }`}
+            >
+              {sharedResult.fullSetCovered
+                ? `全${sharedRecipes.length}レシピを1つのマクロで共用できます。`
+                : sharedResult.allCovered &&
+                    sharedResult.rejectedGroups.length > 0
+                  ? `個別マクロとの手数差の制限（+${sharedResult.maxStepDiff}手まで）を超える共用案を採用せず、全${sharedRecipes.length}レシピを分割案（${sharedResult.groups.length}グループ）で対応します。`
+                  : sharedResult.allCovered
+                    ? `全${sharedRecipes.length}レシピを1つのマクロにはまとめられませんでした。分割案（${sharedResult.groups.length}グループ）を提示します。`
+                    : "一部のレシピは単独でも条件を満たすマクロが見つかりませんでした（存在しないことの証明ではありません）。"}
+            </p>
+            <p className="num mt-1 text-xs text-[var(--dim)]">
+              合計{sharedResult.explored.toLocaleString()}通りを評価／
+              {(sharedResult.elapsedMs / 1000).toFixed(1)}秒
+              {sharedResult.parallelWorkers > 1
+                ? `（並列${sharedResult.parallelWorkers}件）`
+                : "（並列探索なし）"}
+。
+            </p>
+            {sharedResult.strategyComparison.length > 1 && (
+              <p className="num mt-1 text-xs text-[var(--dim)]">
+                グループ分けの比較：
+                {sharedResult.strategyComparison
+                  .map(
+                    (entry) =>
+                      `${entry.strategy === "legacy" ? "大規模優先" : "中規模優先"} ${entry.groupCount}グループ（手数差合計${
+                        entry.stepDiffTotal >= 0 ? "+" : ""
+                      }${entry.stepDiffTotal}手）`,
+                  )
+                  .join("／")}
+                →{" "}
+                {sharedResult.groupingStrategyUsed === "legacy"
+                  ? "大規模優先"
+                  : "中規模優先"}
+                を採用
+              </p>
+            )}
+          </>
+        )}
+
         {/* The one per-recipe list (see statusItems above): live
             progress during a run, the result index after it. It
             sits between the progress block and the result detail,
@@ -3005,44 +3101,6 @@ export function AutoBuild({
 
         {individualResults && individualResults.entries.length > 0 && (
           <div>
-            {individualResults.total > 1 && (
-              <>
-                <p
-                  className={`mt-4 text-sm font-bold ${
-                    individualResults.entries.every(
-                      (e) => e.result.found && !e.verifyFailed,
-                    ) &&
-                    individualResults.entries.length ===
-                      individualResults.total
-                      ? "text-[var(--good)]"
-                      : "text-[var(--warn)]"
-                  }`}
-                >
-                  個別マクロの自動構築（手数最小）：
-                  {individualResults.total}件中
-                  {
-                    individualResults.entries.filter(
-                      (e) => e.result.found && !e.verifyFailed,
-                    ).length
-                  }
-                  件でマクロが見つかりました。
-                </p>
-                <p className="num mt-1 text-xs text-[var(--dim)]">
-                  合計
-                  {individualResults.entries
-                    .reduce((sum, e) => sum + e.result.explored, 0)
-                    .toLocaleString()}
-                  通りを評価／
-                  {(individualResults.elapsedSec ?? 0).toFixed(1)}
-                  秒
-                  {individualResults.parallelWorkers &&
-                  individualResults.parallelWorkers > 1
-                    ? `（並列${individualResults.parallelWorkers}件）`
-                    : ""}
-                  。
-                </p>
-              </>
-            )}
             {/* The selected entry's detail (DESIGN.md §9.3); the
                 per-recipe list that selects it is the unified
                 status list above; a single result keeps its one
@@ -3088,48 +3146,6 @@ export function AutoBuild({
 
         {sharedResult && (
           <div className="mt-3">
-            <p
-              className={`text-sm font-bold ${
-                sharedResult.fullSetCovered
-                  ? "text-[var(--good)]"
-                  : "text-[var(--warn)]"
-              }`}
-            >
-              {sharedResult.fullSetCovered
-                ? `全${sharedRecipes.length}レシピを1つのマクロで共用できます。`
-                : sharedResult.allCovered &&
-                    sharedResult.rejectedGroups.length > 0
-                  ? `個別マクロとの手数差の制限（+${sharedResult.maxStepDiff}手まで）を超える共用案を採用せず、全${sharedRecipes.length}レシピを分割案（${sharedResult.groups.length}グループ）で対応します。`
-                  : sharedResult.allCovered
-                    ? `全${sharedRecipes.length}レシピを1つのマクロにはまとめられませんでした。分割案（${sharedResult.groups.length}グループ）を提示します。`
-                    : "一部のレシピは単独でも条件を満たすマクロが見つかりませんでした（存在しないことの証明ではありません）。"}
-            </p>
-            <p className="num mt-1 text-xs text-[var(--dim)]">
-              合計{sharedResult.explored.toLocaleString()}通りを評価／
-              {(sharedResult.elapsedMs / 1000).toFixed(1)}秒
-              {sharedResult.parallelWorkers > 1
-                ? `（並列${sharedResult.parallelWorkers}件）`
-                : "（並列探索なし）"}
-。
-            </p>
-            {sharedResult.strategyComparison.length > 1 && (
-              <p className="num mt-1 text-xs text-[var(--dim)]">
-                グループ分けの比較：
-                {sharedResult.strategyComparison
-                  .map(
-                    (entry) =>
-                      `${entry.strategy === "legacy" ? "大規模優先" : "中規模優先"} ${entry.groupCount}グループ（手数差合計${
-                        entry.stepDiffTotal >= 0 ? "+" : ""
-                      }${entry.stepDiffTotal}手）`,
-                  )
-                  .join("／")}
-                →{" "}
-                {sharedResult.groupingStrategyUsed === "legacy"
-                  ? "大規模優先"
-                  : "中規模優先"}
-                を採用
-              </p>
-            )}
             {sharedResult.rejectedGroups.length > 0 && (
               <details className="mt-3 rounded-md bg-[var(--warn-bg)] px-3 py-2">
                 <summary className="cursor-pointer py-1 text-sm font-bold text-[var(--warn)]">
@@ -3553,52 +3569,11 @@ function CopyAreaReverse({
           <dt className="text-[var(--dim)]">CP</dt>
           <dd>
             <strong>{reverse.cpRequired}</strong>
-            {stats.cp > 0 && (stats.cp >= reverse.cpRequired ? (
-              <span className="ml-2 text-[var(--good)]">
-                現在のCP（実効）{stats.cp} で足ります
-              </span>
-            ) : (
-              <span className="ml-2 font-bold text-[var(--bad)]">
-                現在のCP（実効）{stats.cp} では不足
-              </span>
-            ))}
           </dd>
           <dt className="text-[var(--dim)]">作業精度</dt>
           <dd>
             {craft ? (
-              <>
-                <strong>{craftRange}</strong>
-                {!multi && craft.max !== null && !craftImpossible && (
-                  <>
-                    <br />
-                    <span className="text-xs text-[var(--dim)]">
-                      （{craft.max + 1}以上は品質作業の途中で完成）
-                    </span>
-                  </>
-                )}
-                {stats.craftsmanship > 0 && (stats.craftsmanship < craft.min ? (
-                  <span className="ml-2 font-bold text-[var(--bad)]">
-                    現在（実効）{stats.craftsmanship} は下限未満
-                  </span>
-                ) : craft.max !== null && stats.craftsmanship > craft.max ? (
-                  <span className="ml-2 font-bold text-[var(--bad)]">
-                    現在（実効）{stats.craftsmanship}{" "}
-                    は上限超過（品質作業の途中で完成）
-                  </span>
-                ) : craft.wasted.length > 0 ? (
-                  <span className="ml-2 font-bold text-[var(--warn)]">
-                    現在（実効）{stats.craftsmanship} は末尾はみ出しで完成（
-                    {craft.wasted
-                      .map((w) => `${w.name} 空振り${w.steps}回`)
-                      .join("／")}
-                    ）
-                  </span>
-                ) : (
-                  <span className="ml-2 text-[var(--good)]">
-                    現在（実効）{stats.craftsmanship} は範囲内
-                  </span>
-                ))}
-              </>
+              <strong>{craftRange}</strong>
             ) : (
               <span className="text-[var(--dim)]">逆算できませんでした</span>
             )}
@@ -3606,18 +3581,7 @@ function CopyAreaReverse({
           <dt className="text-[var(--dim)]">加工精度</dt>
           <dd>
             {reverse.control ? (
-              <>
-                <strong>{reverse.control.min}</strong>
-                {stats.control > 0 && (stats.control >= reverse.control.min ? (
-                  <span className="ml-2 text-[var(--good)]">
-                    現在（実効）{stats.control} で足ります
-                  </span>
-                ) : (
-                  <span className="ml-2 font-bold text-[var(--warn)]">
-                    現在（実効）{stats.control} では不足
-                  </span>
-                ))}
-              </>
+              <strong>{reverse.control.min}</strong>
             ) : (
               <span className="text-[var(--dim)]">逆算できませんでした</span>
             )}
@@ -3630,24 +3594,7 @@ function CopyAreaReverse({
               </dd>
             </>
           )}
-          <dt className="text-[var(--dim)]">必要耐久値</dt>
-          <dd>
-            {reverse.perRecipe
-              .map(
-                (pr) =>
-                  `${multi ? `${pr.name} ` : ""}${pr.requiredDurability ?? "—"}${pr.durabilityMax !== null ? `／最大${pr.durabilityMax}` : ""}`,
-              )
-              .join("、")}
-          </dd>
         </dl>
-        {reverse.warnings.map((w) => (
-          <p
-            key={w}
-            className="mt-2 rounded-md bg-[var(--warn-bg)] px-3 py-1 text-sm font-bold text-[var(--warn)]"
-          >
-            {w}
-          </p>
-        ))}
         <FoodMedicineCombos
           baseStats={baseStats}
           cpRequired={reverse.cpRequired}

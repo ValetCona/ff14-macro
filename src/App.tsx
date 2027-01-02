@@ -2737,13 +2737,7 @@ export function App() {
                         <dt className="text-[var(--dim)]">作業精度</dt>
                         <dd>
                           {reverse.craftsmanship ? (
-                            <>
-                              <strong>{craftRangeLabel}</strong>
-                              <br />
-                              <span className="text-xs text-[var(--dim)]">
-                                （作業アクション効率：100 → 工数：{reverse.craftsmanship.unitAtMin}進む）
-                              </span>
-                            </>
+                            <strong>{craftRangeLabel}</strong>
                           ) : (
                             <span className="text-[var(--dim)]">
                               製作Lvと必要工数を入力すると逆算します
@@ -2753,13 +2747,7 @@ export function App() {
                         <dt className="text-[var(--dim)]">加工精度</dt>
                         <dd>
                           {reverse.control ? (
-                            <>
-                              <strong>{reverse.control.min}</strong>
-                              <br />
-                              <span className="text-xs text-[var(--dim)]">
-                                （加工アクション効率：100 → 品質：{reverse.control.unitAtMin}上昇）
-                              </span>
-                            </>
+                            <strong>{reverse.control.min}</strong>
                           ) : (
                             <span className="text-[var(--dim)]">
                               製作Lvと最大品質を入力すると逆算します
