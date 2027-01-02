@@ -47,6 +47,7 @@ import {
   type ShareSnapshot,
 } from "./share";
 import fcLogo from "./assets/fc-logo.svg";
+import logo from "./assets/macrobuilder-lockup.svg";
 
 // Display-only annotations for the difficulty dropdown. Lv100 normal
 // recipes pick 100 / 100 ★〜★★★★ as marked (one shared coefficient,
@@ -1788,8 +1789,12 @@ export function App() {
             body's white canvas instead of --bg. */}
         <div className="relative rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)]">
         <header className="flex items-end justify-between gap-2 px-4 pb-1 pt-4 sm:px-6">
-          <h1 className="text-xl font-bold tracking-wide sm:text-2xl">
-            FF14マクロ構築ツール
+          <h1>
+            <img
+              src={logo}
+              alt="MacroBuilder for Crafter"
+              className="h-11 w-auto max-w-[62vw] sm:h-16"
+            />
           </h1>
           {/* The logic doc is demoted out of the tab row (DESIGN.md
               §9.5): a tertiary link at the header's right end — visible
