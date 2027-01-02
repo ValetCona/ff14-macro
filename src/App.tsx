@@ -1793,7 +1793,7 @@ export function App() {
             <img
               src={logo}
               alt="MacroBuilder for Crafter"
-              className="h-11 w-auto max-w-[62vw] sm:h-12"
+              className="h-11 w-auto max-w-[62vw] sm:h-16"
             />
           </h1>
           {/* The logic doc is demoted out of the tab row (DESIGN.md
