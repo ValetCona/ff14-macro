@@ -1,5 +1,8 @@
 # FF14マクロ構築ツール
 
+[![Deploy (develop)](https://github.com/ValetCona/ff14-macro/actions/workflows/deploy.yml/badge.svg?branch=develop)](https://github.com/ValetCona/ff14-macro/actions/workflows/deploy.yml)
+[![Deploy (main)](https://github.com/ValetCona/ff14-macro/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/ValetCona/ff14-macro/actions/workflows/deploy.yml)
+
 ファイナルファンタジーXIVのクラフター向け製作マクロを、ブラウザ上で組み立て・自動構築できるツールです。
 
 **本番環境: https://ff14.vcona.net/macro/**
