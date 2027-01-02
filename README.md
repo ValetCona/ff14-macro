@@ -1,4 +1,4 @@
-# MacroBuilder for Crafter（FF14マクロ構築ツール）
+# FF14マクロ構築ツール
 
 [![Deploy (develop)](https://github.com/ValetCona/ff14-macro/actions/workflows/deploy.yml/badge.svg?branch=develop)](https://github.com/ValetCona/ff14-macro/actions/workflows/deploy.yml)
 [![Deploy (main)](https://github.com/ValetCona/ff14-macro/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/ValetCona/ff14-macro/actions/workflows/deploy.yml)
