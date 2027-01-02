@@ -160,7 +160,21 @@ export function GuideOverlay({
           : "smooth",
       });
     }
+    // Settle correction: a target inside a container that opens a
+    // beat later (the auto tab's 詳細設定 drawer on the 最大手数 /
+    // 探索の強さ steps) is not in the DOM yet at step change — the
+    // drawer renders from a passive effect in the parent, after
+    // this layout effect — or shifts once it opens. The highlight
+    // follows anyway (re-measured every frame) but the scroll did
+    // not (2027-01-02, user). While the layout settles, scroll to
+    // the target when it appears outside the viewport, and
+    // re-center when its document position moves. The user's own
+    // scrolling never moves the document position, so this does
+    // not fight them.
     let raf = 0;
+    const settleDeadline = performance.now() + 1200;
+    let lastDocTop: number | null = null;
+    let appearedLate = el === null;
     const measure = () => {
       // Re-query each frame: the target node can be replaced by a
       // re-render (e.g. recipe rows) while the guide is open.
@@ -169,6 +183,26 @@ export function GuideOverlay({
         setRect((prev) => (prev === null ? prev : null));
       } else {
         const r = node.getBoundingClientRect();
+        const targetDocTop = r.top + window.scrollY;
+        if (lastDocTop === null) {
+          lastDocTop = targetDocTop;
+          if (
+            appearedLate &&
+            performance.now() < settleDeadline &&
+            (r.top < 0 || r.bottom > window.innerHeight)
+          ) {
+            node.scrollIntoView({ block: "center", behavior: "auto" });
+          }
+          appearedLate = false;
+        } else if (
+          performance.now() < settleDeadline &&
+          Math.abs(targetDocTop - lastDocTop) > 1
+        ) {
+          lastDocTop = targetDocTop;
+          if (r.top < 0 || r.bottom > window.innerHeight) {
+            node.scrollIntoView({ block: "center", behavior: "auto" });
+          }
+        }
         const style = getComputedStyle(node);
         // Sections separated by a top border carry padding above
         // their content; including that strip makes the spotlight

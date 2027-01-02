@@ -4212,44 +4212,6 @@ function GroupResult({
   }
 
   const analysis = group.analysis;
-  // Bottlenecks and waste, for judging 「1つで十分／無駄が多い／分割すべき」.
-  const tightestQuality = analysis.reduce((a, b) =>
-    b.qualityOver < a.qualityOver ? b : a,
-  );
-  const widestQuality = analysis.reduce((a, b) =>
-    b.qualityOver > a.qualityOver ? b : a,
-  );
-  const tightestWindow = analysis.reduce((a, b) =>
-    b.headroomBeforeFinal < a.headroomBeforeFinal ? b : a,
-  );
-  const tightestDurability = analysis.reduce((a, b) =>
-    (b.durabilitySlack ?? Infinity) < (a.durabilitySlack ?? Infinity) ? b : a,
-  );
-  const widestDurability = analysis.reduce((a, b) =>
-    (b.durabilitySlack ?? -Infinity) > (a.durabilitySlack ?? -Infinity)
-      ? b
-      : a,
-  );
-  const maxWasted = Math.max(0, ...analysis.map((a) => a.wastedSteps ?? 0));
-  const widestWasted = analysis.reduce((a, b) =>
-    (b.wastedSteps ?? 0) > (a.wastedSteps ?? 0) ? b : a,
-  );
-  // Step cost of sharing versus each recipe's own macro, for judging
-  // whether this group is worth sharing at all.
-  const stepDiffs = analysis.flatMap((a, k) => {
-    const individual = individualSteps[group.recipeIndices[k] ?? -1] ?? null;
-    return individual === null
-      ? []
-      : [{ name: a.name, diff: group.steps.length - individual }];
-  });
-  const maxStepDiff = stepDiffs.reduce<(typeof stepDiffs)[number] | null>(
-    (a, b) => (a === null || b.diff > a.diff ? b : a),
-    null,
-  );
-  const minStepDiff = stepDiffs.reduce<(typeof stepDiffs)[number] | null>(
-    (a, b) => (a === null || b.diff < a.diff ? b : a),
-    null,
-  );
   // The manual tab simulates one recipe; carry the group's first recipe.
   const firstRecipe = recipes[group.recipeIndices[0] ?? -1];
 
@@ -4312,31 +4274,6 @@ function GroupResult({
               <span className="text-[var(--dim)]">
                 （{recipe?.difficulty.label}）
               </span>
-              <span className="block sm:inline">
-                {" "}
-                工数 {a.reachedProgress}／必要 {a.requiredProgress}
-                （+{a.progressOver}、完成手直前の余裕 {a.headroomBeforeFinal}）
-              </span>
-              {(analysis.length > 1 || (a.wastedSteps ?? 0) > 0) && (
-                <span className="block sm:inline">
-                  {" "}
-                  完成 {a.completeStep ?? "—"}手目／{group.steps.length}手
-                  （空振り {a.wastedSteps ?? "—"}回）
-                </span>
-              )}
-              <span className="block sm:inline">
-                {" "}
-                品質 {a.reachedQuality}／必要 {a.requiredQuality}
-                （+{a.qualityOver}
-                {(recipe?.initialQuality ?? 0) > 0 &&
-                  `、初期品質 ${recipe?.initialQuality} 込み`}
-                ）
-              </span>
-              <span className="block sm:inline">
-                {" "}
-                耐久 必要 {a.requiredDurability ?? "—"}／最大 {a.durabilityMax}
-                （余り {a.durabilitySlack ?? "—"}）
-              </span>
               <span className="block">
                 {analysis.length === 1 ? (
                   <>
@@ -4357,34 +4294,6 @@ function GroupResult({
           );
         })}
       </div>
-
-      {analysis.length > 1 && (
-        <ul className="num mt-2 list-disc space-y-0.5 pl-5 text-sm">
-          <li>
-            品質の余裕が最も小さいレシピ：{tightestQuality.name}（余裕 +{tightestQuality.qualityOver}）
-            ／品質の超過が最大なのは{widestQuality.name}（+{widestQuality.qualityOver}）
-          </li>
-          <li>
-            完成手直前の工数の余裕が最も小さいレシピ：{tightestWindow.name}
-            （完成手直前で必要工数まで残り {tightestWindow.headroomBeforeFinal}）
-            {maxWasted > 0 &&
-              `／末尾はみ出し：空振りの最大は${widestWasted.name}（${widestWasted.wastedSteps}回、${widestWasted.completeStep}手目で完成）`}
-          </li>
-          <li>
-            耐久の余りが最も小さいレシピ：{tightestDurability.name}
-            （余り {tightestDurability.durabilitySlack ?? "—"}）
-            ／耐久の余りの最大は{widestDurability.name}
-            （{widestDurability.durabilitySlack ?? "—"}）
-          </li>
-          {maxStepDiff && minStepDiff && (
-            <li>
-              個別マクロとの手数差：最大は{maxStepDiff.name}（
-              {formatStepDiff(maxStepDiff.diff)}）／最小は{minStepDiff.name}（
-              {formatStepDiff(minStepDiff.diff)}）
-            </li>
-          )}
-        </ul>
-      )}
 
     </div>
   );
