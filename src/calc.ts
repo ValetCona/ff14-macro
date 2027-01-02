@@ -85,9 +85,30 @@ export interface SkillDef {
 export interface DifficultyDef {
   label: string;
   progDiv: number;
+  /** Base factor: applies only while classLevel <= level. */
   progFactor: number;
   qualDiv: number;
+  /** Base factor: applies only while classLevel <= level. */
   qualFactor: number;
+  /** The recipe's 製作Lv, for the class-level factor rule. */
+  level: number;
+}
+
+/** The difficulty as it applies to a crafter of the given class
+ *  level: the base factors (progFactor / qualFactor) count only
+ *  while the class level is at or below the recipe's level; a
+ *  crafter above the recipe's level band calculates with factor 1.
+ *  Dividers never depend on class level. Returns the input object
+ *  unchanged when the base factors apply (or are already 1). */
+export function effectiveDifficulty<T extends DifficultyDef>(
+  difficulty: T,
+  classLevel: number,
+): T {
+  if (classLevel <= difficulty.level) return difficulty;
+  if (difficulty.progFactor === 1 && difficulty.qualFactor === 1) {
+    return difficulty;
+  }
+  return { ...difficulty, progFactor: 1, qualFactor: 1 };
 }
 
 export interface MacroParams {
@@ -220,7 +241,7 @@ const NO_TURN = new Set([
 ]);
 
 /** Meister-only actions (need クラフターの製図用紙). */
-const MEISTER = new Set(["クイックイノベーション", "一心不乱", "設計変更"]);
+export const MEISTER_SKILLS = new Set(["クイックイノベーション", "一心不乱", "設計変更"]);
 
 /** Normally usable only in 高品質 condition; 一心不乱 lifts the condition. */
 const GOOD_ONLY = new Set(["秘訣", "集中加工", "集中作業"]);
@@ -278,8 +299,6 @@ function simulateCore(
   let prevSkillName = "";
   const useCounts = new Map<string, number>();
   let usesMeister = false;
-  let usesFinalAppraisal = false;
-  let usesGroundwork = false;
 
   const steps: StepResult[] = [];
 
@@ -293,9 +312,7 @@ function simulateCore(
     const noTurn = NO_TURN.has(skillName);
     const warnings: string[] = [];
 
-    if (MEISTER.has(skillName)) usesMeister = true;
-    if (skillName === "最終確認") usesFinalAppraisal = true;
-    if (skillName === "下地作業") usesGroundwork = true;
+    if (MEISTER_SKILLS.has(skillName)) usesMeister = true;
 
     // Usage-condition warnings.
     // 匠の早業 is excluded from condition checks: recipes it can be used
@@ -587,43 +604,12 @@ function simulateCore(
     }
   });
 
+  // The only macro-level warning left (2026-12-27, user): the
+  // un-entered-field warnings were all dropped — the gauges already
+  // say 未入力, and the badge row stays judgment-only.
   const warnings: string[] = [];
   if (usesMeister) {
-    warnings.push("マイスター専用スキルを含みます");
-  }
-  if (usesGroundwork && maxDur === null) {
-    warnings.push(
-      "初期耐久が未入力のため下地作業の効率半減を判定できません（表示は半減なし、必要耐久値は半減を考慮）",
-    );
-  }
-  if (
-    usesFinalAppraisal &&
-    (params.requiredProgress === null || params.requiredProgress <= 0)
-  ) {
-    warnings.push("最終確認を使っていますが、必要工数が未入力のため工数の制限を計算できません");
-  }
-  // Without the required progress, completion cannot be judged, so the
-  // last progress action gets no durability-failure exemption. Flag it
-  // when that action is the one setting the durability requirement (or
-  // failing): entering the required progress may clear the failure and
-  // lower the required durability value.
-  if (params.requiredProgress === null || params.requiredProgress <= 0) {
-    const lastStep = steps[steps.length - 1];
-    const prevMaxCumulative = steps
-      .slice(0, -1)
-      .filter((s) => !s.afterEnd)
-      .reduce((m, s) => Math.max(m, s.cumulativeAfterCost), 0);
-    if (
-      lastStep &&
-      !lastStep.afterEnd &&
-      lastStep.progressEff > 0 &&
-      lastStep.durabilityCost > 0 &&
-      (lastStep.failed || lastStep.cumulativeAfterCost > prevMaxCumulative)
-    ) {
-      warnings.push(
-        "必要工数が未入力のため、完成する手で耐久が0以下になっても失敗にならないかどうかを判定できません",
-      );
-    }
+    warnings.push("マイスター専用");
   }
 
   return {

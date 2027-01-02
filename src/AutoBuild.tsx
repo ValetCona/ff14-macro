@@ -34,10 +34,10 @@ import {
   ProductionPlan,
   formatSeconds,
 } from "./MacroText";
-import { ShareLinkButton, ShareLinkNote } from "./ShareLink";
+import { ShareLinkButton } from "./ShareLink";
 import type { ShareSnapshot } from "./share";
 import { GuideOverlay, type GuideStep } from "./Guide";
-import { Note } from "./Note";
+import { Dropdown } from "./Dropdown";
 import { FOOD_PRESETS, MEDICINE_PRESETS } from "./presets";
 import {
   CERTIFY_RUN_NODE_BUDGET,
@@ -67,13 +67,11 @@ type RecipeSet = State["recipeSets"][number];
 const MAX_RECIPE_SET_ITEMS = 30;
 
 const inputCls =
-  "w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)] num";
+  "w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)] num";
 const btnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] disabled:opacity-50";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-50";
 const smallBtnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] disabled:opacity-40";
-const accentBtnCls =
-  "rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] disabled:opacity-50";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-40";
 
 /** Numeric count input that can be emptied while editing (e.g. 8 -> ""
  *  -> 4). Empty/invalid text stays a local draft; a valid number is
@@ -119,8 +117,8 @@ function CountInput(props: {
 
 // Same display-only difficulty annotations as the manual recipe form.
 const DIFFICULTY_NOTES: Record<string, string> = {
-  "100◆": "高難易度レシピ",
-  "100★★★★◆": "コスモエクスプローラーEX+高難易度",
+  "100 ◆": "高難易度レシピ",
+  "100 ★★★★◆": "コスモエクスプローラーEX+高難易度",
 };
 
 interface RowDraft {
@@ -211,6 +209,10 @@ export interface AutoBuildProps {
      *  auto tab only by 「手動構築レシピから追加」. */
     cosmicSteadyHandAllowed: boolean;
   };
+  /** Manual tab's non-empty step count. 「手動構築レシピから追加」
+   *  has nothing to carry over while it is 0, so the button is
+   *  disabled then (2026-12-26). */
+  manualStepCount: number;
   /** コスモステディハンド使用可 for the auto tab, independent of the
    *  manual tab. Saved with the recipe set; loading a set restores it. */
   cosmic: boolean;
@@ -221,6 +223,7 @@ export interface AutoBuildProps {
     cp: number | null;
     craftsmanship: number | null;
     control: number | null;
+    classLevel: number;
   };
   foodOn: boolean;
   medicineOn: boolean;
@@ -228,6 +231,7 @@ export interface AutoBuildProps {
     cp: number;
     craftsmanship: number;
     control: number;
+    classLevel: number;
     foodOn: boolean;
     medicineOn: boolean;
   }) => void;
@@ -323,6 +327,7 @@ export function AutoBuild({
   guideButton,
   statsSection,
   currentRecipe,
+  manualStepCount,
   cosmic,
   onCosmicChange,
   baseStats,
@@ -408,9 +413,6 @@ export function AutoBuild({
   // persisted, so this initial value is the only default. With a single
   // row both modes run the same single-recipe search.
   const [mode, setMode] = useState<"shared" | "individual">("individual");
-  const [sortCriterion, setSortCriterion] = useState<
-    "difficulty" | "name" | "durability" | "progress" | "quality"
-  >("difficulty");
   const [allowMeister, setAllowMeister] = useState(false);
   // 末尾はみ出し許容 (shared search only): recipes may complete at
   // different points of the final progress-action run, wasting up to
@@ -464,12 +466,30 @@ export function AutoBuild({
     null,
   );
   const [sharedRecipes, setSharedRecipes] = useState<SharedRecipeInput[]>([]);
-  // 探索の強さ starts folded; the guide force-opens it on its
-  // 探索の強さ step (see strengthOpenEffective below).
-  const [strengthOpen, setStrengthOpen] = useState(false);
+  // 詳細設定 lives in a non-modal drawer (DESIGN.md §9.2); the
+  // guide force-opens it on its 最大手数 / 探索の強さ steps (see
+  // guideOnDrawerStep below).
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  // Recipe rows: only the selected row expands its inputs (DESIGN.md
+  // §9.3); the rest are name + summary rows. Null falls back to the
+  // first row, so a replaced row list (set load, guide trial) always
+  // has a selection.
+  const [selectedRowKey, setSelectedRowKey] = useState<number | null>(null);
+  // Accordion toggle (DESIGN.md §9.3): true after the user clicked
+  // the open row's header to collapse it, leaving every row closed.
+  // Collapsing never touches the selection (selectedRowKey and the
+  // result detail linked to it stay as they are); any selection
+  // change or row-list replacement clears the flag, reopening the
+  // selected row.
+  const [collapsedAll, setCollapsedAll] = useState(false);
+  // Result list selection in the side pane, linked with the recipe
+  // row selection (DESIGN.md §9.3).
+  const [selectedEntryIndex, setSelectedEntryIndex] = useState(0);
+  const [selectedGroupIndex, setSelectedGroupIndex] = useState(0);
   const [error, setError] = useState("");
-  // Copy-paste area at the bottom of the tab: the last found sequence
-  // (or the one picked with 「コピペ欄に反映」).
+  // Copy-paste area in the side pane: the sequence of the currently
+  // selected result (row / result-list selection drives it; a run
+  // selects its first found result).
   const [copyArea, setCopyArea] = useState<
     (CopyAreaPayload & { shareBase: AutoBuildProps["shareBase"] }) | null
   >(null);
@@ -501,7 +521,7 @@ export function AutoBuild({
     selectedSetId: number | null;
     setName: string;
     dirty: boolean;
-    strengthOpen: boolean;
+    drawerOpen: boolean;
   } | null>(null);
   const guideActive = guideStep !== null;
   const effectiveDeepSearchOn = guideActive ? false : deepSearchOn;
@@ -524,14 +544,14 @@ export function AutoBuild({
       selectedSetId,
       setName,
       dirty,
-      strengthOpen,
+      drawerOpen,
     };
     // The trial recipe is a practical one (IL770新式装備） rather than
     // a made-up easy case, so the guide's search behaves like a real
     // run. The pre-guide rows are in the snapshot and come back when
     // the guide ends.
     const trialRow: RowDraft = {
-      ...blankRow("100★〜★★★★"),
+      ...blankRow("100 ★〜★★★★"),
       name: "お試しレシピ（IL770新式装備）",
       durabilityMax: 70,
       requiredProgress: 10040,
@@ -539,6 +559,7 @@ export function AutoBuild({
       initialQuality: 10600,
     };
     setRows([trialRow]);
+    setCollapsedAll(false);
     setMode("individual");
     setAllowMeister(false);
     if (cosmic) onCosmicChange(false);
@@ -563,7 +584,7 @@ export function AutoBuild({
     setSelectedSetId(snapshot.selectedSetId);
     setSetName(snapshot.setName);
     setDirty(snapshot.dirty);
-    setStrengthOpen(snapshot.strengthOpen);
+    setDrawerOpen(snapshot.drawerOpen);
   };
 
   // Hand the guide starter to App's tab-top button. Re-registered on
@@ -699,6 +720,8 @@ export function AutoBuild({
         loadedSet.craftsmanship !== (baseStats.craftsmanship ?? 0)) ||
       (loadedSet.control !== null &&
         loadedSet.control !== (baseStats.control ?? 0)) ||
+      (loadedSet.classLevel !== null &&
+        loadedSet.classLevel !== baseStats.classLevel) ||
       (loadedSet.foodOn !== null && loadedSet.foodOn !== foodOn) ||
       (loadedSet.medicineOn !== null &&
         loadedSet.medicineOn !== medicineOn));
@@ -707,70 +730,6 @@ export function AutoBuild({
     editRevisionRef.current += 1;
     setDirty(true);
     setSaveStatus("");
-  };
-
-  const sortRows = () => {
-    const difficultyRank = (label: string) => {
-      const index = difficulties.findIndex((d) => d.label === label);
-      // The difficulty list runs high to low; sorting is low to high.
-      return index < 0 ? Number.POSITIVE_INFINITY : difficulties.length - index;
-    };
-    const numberRank = (value: number | null) =>
-      value === null ? Number.POSITIVE_INFINITY : value;
-    const compareRank = (a: number, b: number) =>
-      a === b ? 0 : a < b ? -1 : 1;
-    const compareName = (a: RowDraft, b: RowDraft) =>
-      a.name.localeCompare(b.name, "ja");
-    const sorted = [...rows].sort((a, b) => {
-      let primary = 0;
-      if (sortCriterion === "difficulty") {
-        primary = compareRank(
-          difficultyRank(a.recipeLevel),
-          difficultyRank(b.recipeLevel),
-        );
-      } else if (sortCriterion === "name") {
-        primary = compareName(a, b);
-      } else if (sortCriterion === "durability") {
-        primary = compareRank(
-          numberRank(a.durabilityMax),
-          numberRank(b.durabilityMax),
-        );
-      } else if (sortCriterion === "progress") {
-        primary = compareRank(
-          numberRank(a.requiredProgress),
-          numberRank(b.requiredProgress),
-        );
-      } else {
-        primary = compareRank(
-          numberRank(a.requiredQuality),
-          numberRank(b.requiredQuality),
-        );
-      }
-      if (primary !== 0) return primary;
-      // Stable, predictable tie-breaks: difficulty, durability,
-      // progress, quality, then name. This keeps e.g. Lv93中間素材
-      // (durability 40) before Lv93完成品 (durability 80).
-      return (
-        compareRank(
-          difficultyRank(a.recipeLevel),
-          difficultyRank(b.recipeLevel),
-        ) ||
-        compareRank(numberRank(a.durabilityMax), numberRank(b.durabilityMax)) ||
-        compareRank(
-          numberRank(a.requiredProgress),
-          numberRank(b.requiredProgress),
-        ) ||
-        compareRank(
-          numberRank(a.requiredQuality),
-          numberRank(b.requiredQuality),
-        ) ||
-        compareName(a, b)
-      );
-    });
-    if (sorted.some((row, i) => row.key !== rows[i]?.key)) {
-      markDirty();
-      setRows(sorted);
-    }
   };
 
   // Base stats and food/medicine toggles are part of the set, but
@@ -787,6 +746,8 @@ export function AutoBuild({
         loadedSet.craftsmanship !== (baseStats.craftsmanship ?? 0)) ||
       (loadedSet.control !== null &&
         loadedSet.control !== (baseStats.control ?? 0)) ||
+      (loadedSet.classLevel !== null &&
+        loadedSet.classLevel !== baseStats.classLevel) ||
       (loadedSet.foodOn !== null && loadedSet.foodOn !== foodOn) ||
       (loadedSet.medicineOn !== null &&
         loadedSet.medicineOn !== medicineOn);
@@ -801,6 +762,18 @@ export function AutoBuild({
     setRows((prev) =>
       prev.map((r) => (r.key === key ? { ...r, ...patch } : r)),
     );
+  };
+
+  const moveRow = (index: number, delta: number) => {
+    const target = index + delta;
+    if (target < 0 || target >= rows.length) return;
+    markDirty();
+    setRows((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      if (moved !== undefined) next.splice(target, 0, moved);
+      return next;
+    });
   };
 
   const loadSet = (set: RecipeSet) => {
@@ -819,6 +792,9 @@ export function AutoBuild({
         cp: set.cp,
         craftsmanship: set.craftsmanship,
         control: set.control,
+        // Sets saved before class levels were recorded keep the
+        // current value instead of resetting it.
+        classLevel: set.classLevel ?? baseStats.classLevel,
         foodOn: set.foodOn,
         medicineOn: set.medicineOn,
       });
@@ -837,6 +813,8 @@ export function AutoBuild({
     setSaveStatus("");
     setConfirmDelete(false);
     setConfirmNewSet(false);
+    setSelectedRowKey(null);
+    setCollapsedAll(false);
     setIndividualResults(null);
     setSharedResult(null);
     setError("");
@@ -851,6 +829,8 @@ export function AutoBuild({
     setSaveStatus("");
     setConfirmDelete(false);
     setConfirmNewSet(false);
+    setSelectedRowKey(null);
+    setCollapsedAll(false);
     setIndividualResults(null);
     setSharedResult(null);
     setError("");
@@ -867,6 +847,7 @@ export function AutoBuild({
       cp: number;
       craftsmanship: number;
       control: number;
+      classLevel: number;
       foodOn: boolean;
       medicineOn: boolean;
       items: RecipeSet["items"];
@@ -880,6 +861,7 @@ export function AutoBuild({
         cp: vars.cp,
         craftsmanship: vars.craftsmanship,
         control: vars.control,
+        classLevel: vars.classLevel,
         foodOn: vars.foodOn,
         medicineOn: vars.medicineOn,
         items: vars.items,
@@ -900,6 +882,7 @@ export function AutoBuild({
           cp: vars.cp,
           craftsmanship: vars.craftsmanship,
           control: vars.control,
+          classLevel: vars.classLevel,
           foodOn: vars.foodOn,
           medicineOn: vars.medicineOn,
           items: vars.items,
@@ -1010,6 +993,7 @@ export function AutoBuild({
       cp: Math.trunc(baseStats.cp ?? 0) || 0,
       craftsmanship: Math.trunc(baseStats.craftsmanship ?? 0) || 0,
       control: Math.trunc(baseStats.control ?? 0) || 0,
+      classLevel: baseStats.classLevel,
       foodOn,
       medicineOn,
       items: rows.map((r) => ({
@@ -1049,6 +1033,12 @@ export function AutoBuild({
   // stay disabled and the guidance below them says what to fill in.
   // (During the guide the trial stats fill these in.)
   const statsMissing = !stats.cp || !stats.craftsmanship || !stats.control;
+  const rowComplete = (r: RowDraft) =>
+    difficulties.some((d) => d.label === r.recipeLevel) &&
+    !!r.durabilityMax &&
+    !!r.requiredProgress &&
+    !!r.requiredQuality;
+  const runReady = !statsMissing && rows.every(rowComplete);
 
   const runSearch = async (targetRowKey?: number) => {
     if (searching) return;
@@ -1068,7 +1058,7 @@ export function AutoBuild({
       const label =
         multi && !singleTarget ? r.name.trim() || `レシピ${i + 1}` : "レシピ";
       if (!difficulties.some((d) => d.label === r.recipeLevel)) {
-        problems.push(`${label}の製作難易度`);
+        problems.push(`${label}の製作Lv`);
       }
       if (!r.durabilityMax) problems.push(`${label}の耐久`);
       if (!r.requiredProgress) problems.push(`${label}の必要工数`);
@@ -1081,8 +1071,17 @@ export function AutoBuild({
       return;
     }
     setError("");
-    setIndividualResults(null);
-    setSharedResult(null);
+    if (singleTarget) {
+      // A per-row build merges into the individual results already
+      // on screen (other recipes keep theirs; see the seeding in the
+      // individual branch below). A full run starts fresh.
+      setSharedResult(null);
+    } else {
+      setIndividualResults(null);
+      setSharedResult(null);
+      setSelectedEntryIndex(0);
+      setSelectedGroupIndex(0);
+    }
     setProgressInfo(null);
     setSearching(true);
     setSearchingRowKey(targetRowKey ?? null);
@@ -1121,6 +1120,40 @@ export function AutoBuild({
           number,
           NonNullable<typeof individualResults>["entries"][number]
         >();
+        const orderedEntries = () =>
+          [...entriesByIndex.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([, e]) => e);
+        // Per-row builds （このレシピだけ自動構築） merge into the
+        // individual results already on screen instead of replacing
+        // them: seed the map with the previous entries that still
+        // match a current row, so other recipes keep their results
+        // (and the result list survives). The target row's own stale
+        // entry is dropped; the fresh one replaces it as the search
+        // publishes. Entries whose row was edited no longer match
+        // and fall away here, as they do in the row status chips.
+        const prevElapsedSec = singleTarget
+          ? (individualResults?.elapsedSec ?? 0)
+          : 0;
+        if (singleTarget && individualResults) {
+          const targetIndex = rows.indexOf(targetRows[0]!);
+          for (const prev of individualResults.entries) {
+            const ri = rows.findIndex((r, i) =>
+              entryMatchesRow(prev.snapshot, r, i),
+            );
+            if (ri >= 0 && ri !== targetIndex) entriesByIndex.set(ri, prev);
+          }
+          const seeded = orderedEntries();
+          setIndividualResults(
+            seeded.length > 0
+              ? {
+                  total: seeded.length,
+                  elapsedSec: prevElapsedSec,
+                  entries: seeded,
+                }
+              : null,
+          );
+        }
         let completedRows = 0;
         const rowProgress = new Map<number, SearchRunProgress>();
         const emitRowProgress = () => {
@@ -1190,19 +1223,16 @@ export function AutoBuild({
             );
           };
           const publishEntries = () => {
+            const ordered = orderedEntries();
             setIndividualResults({
-              total: targetRows.length,
-              elapsedSec: (performance.now() - runStartedAt) / 1000,
+              // A full run reports against every target row; a
+              // per-row build merges with the results already shown,
+              // so its total is the number of recipes holding one.
+              total: singleTarget ? ordered.length : targetRows.length,
+              elapsedSec:
+                prevElapsedSec + (performance.now() - runStartedAt) / 1000,
               parallelWorkers: workers,
-              entries: targetRows
-                .map((r) => entriesByIndex.get(rows.indexOf(r)))
-                .filter(
-                  (
-                    e,
-                  ): e is NonNullable<
-                    typeof individualResults
-                  >["entries"][number] => e !== undefined,
-                ),
+              entries: ordered,
             });
           };
           const result = await searchMacro(
@@ -1282,6 +1312,11 @@ export function AutoBuild({
         }
         const firstFound = entries.find((e) => e.result.found && !e.verifyFailed);
         if (firstFound) {
+          // Keep the side pane's selected detail on the same result
+          // the copy area shows (in a merged per-row state the first
+          // found entry is not necessarily at index 0).
+          const fi = orderedEntries().indexOf(firstFound);
+          if (fi >= 0) setSelectedEntryIndex(fi);
           const label = singleResultLabel(firstFound.snapshot);
           showInCopyArea(
             {
@@ -1353,6 +1388,9 @@ export function AutoBuild({
         setSharedResult(outcome);
         const firstFound = outcome.groups.find((g) => g.found);
         if (firstFound) {
+          // Keep the selected group detail on the same group the
+          // copy area shows.
+          setSelectedGroupIndex(outcome.groups.indexOf(firstFound));
           const label = groupLabel(firstFound, recipes, setName.trim());
           const firstRecipe = recipes[firstFound.recipeIndices[0] ?? -1];
           showInCopyArea(
@@ -1389,7 +1427,7 @@ export function AutoBuild({
   const guideSteps: GuideStep[] = [
     {
       target: '[data-guide="auto-stats"]',
-      title: "ステータス（素）",
+      title: "ステータス",
       body: (
         <>
           <p>ゲーム内のステータス画面の値を入れる欄です。</p>
@@ -1421,7 +1459,7 @@ export function AutoBuild({
         <>
           <p>ゲーム内のレシピ画面の値を入れる欄です。</p>
           <p className="mt-1">
-            製作難易度はレシピのレベルと★の数（「高難易度レシピ」の表記があれば「◆」付き）で選び、耐久・必要工数・最大品質を写します。初期品質はHQ素材で付く分です（使わない場合は0）。
+            製作Lvはレシピのレベルと★の数（「高難易度レシピ」の表記があれば「◆」付き）で選び、耐久・必要工数・最大品質を写します。初期品質はHQ素材で付く分です（使わない場合は0）。
           </p>
           <p className="mt-1">
             ガイド中はお試しレシピ（IL770新式装備、耐久70・必要工数10040・最大品質21200・初期品質10600）が入っています。
@@ -1508,7 +1546,7 @@ export function AutoBuild({
         <>
           <p>見つかった手順はこのコピペ欄に表示されます。</p>
           <p className="mt-1">
-            1マクロ15行までに分割されているので、「コピー」してゲーム内のマクロに貼り付けます。自分で手順を調整したい場合は、結果の「手動構築レシピに送る」を使います。「共有リンクをコピー」で、ステータスやレシピ条件ごとこのマクロを開けるリンクも作れます。
+            1マクロ15行までに分割されているので、「コピー」してゲーム内のマクロに貼り付けます。自分で手順を調整したい場合は、「手動構築レシピに送る」を使います。「共有リンクをコピー」で、ステータスやレシピ条件ごとこのマクロを開けるリンクも作れます。
           </p>
           <p className="mt-1">
             手順が見つからなかった場合は、ステータスや食事・薬品、最大手数を見直して再実行してください（「戻る」で自動構築のステップに戻れます）。
@@ -1518,15 +1556,33 @@ export function AutoBuild({
     },
   ];
 
-  // 探索の強さ is folded by default, but the guide's 探索の強さ step
-  // explains these very options, so force it open for that step
+  // 最大手数 and 探索の強さ live in the drawer, but the guide's
+  // steps explain these very options, so the drawer opens for them
   // (the pre-guide open/closed state is restored when the guide
-  // ends, via the snapshot).
-  const guideOnStrengthStep =
+  // ends, via the snapshot). The drawer's content carries
+  // data-guide="strength", and the guide overlay re-measures its
+  // target every frame, so the spotlight lands once the drawer has
+  // mounted.
+  //
+  // While the guide runs, the drawer is open on the drawer steps
+  // only: it closes again as soon as the guide moves off them.
+  // Since step 2.5 the drawer docks inside the app frame, over the
+  // side pane — left open, it would sit on top of the next step's
+  // target (the 自動構築する button heads the side pane, right
+  // where the drawer opens) and block its clicks, stalling the
+  // run step. The guide-end restore is not affected: once
+  // guideStep is null this effect stays out of the way and
+  // endGuide's snapshot value stands.
+  const guideOnDrawerStep =
     guideStep !== null &&
-    guideSteps[guideStep]?.target === '[data-guide="strength"]';
-  const strengthOpenEffective = strengthOpen || guideOnStrengthStep;
+    (guideSteps[guideStep]?.target === '[data-guide="strength"]' ||
+      guideSteps[guideStep]?.target === '[data-guide="objective"]');
+  useEffect(() => {
+    if (guideStep === null) return;
+    setDrawerOpen(guideOnDrawerStep);
+  }, [guideStep, guideOnDrawerStep]);
   const strengthSummary = [
+    `最大手数${maxSteps}手`,
     `深掘り${effectiveDeepSearchOn ? "オン" : "オフ"}`,
     `積極評価${effectiveAggressiveEvalOn ? "オン" : "オフ"}`,
     `並列実行数引き上げ${effectiveParallelBoostOn ? "オン" : "オフ"}`,
@@ -1580,42 +1636,424 @@ export function AutoBuild({
     </>
   );
 
+  // Selection linkage between the recipe rows (main pane) and the
+  // result list (side pane): selecting on one side selects the match
+  // on the other (DESIGN.md §9.3). Result entries carry no row key,
+  // so matching uses the snapshot values the search ran with.
+  const entryMatchesRow = (
+    snapshot: SingleSnapshot,
+    row: RowDraft,
+    rowIndex: number,
+  ): boolean =>
+    (snapshot.name === row.name.trim() ||
+      snapshot.name === `レシピ${rowIndex + 1}`) &&
+    snapshot.recipeLevel === row.recipeLevel &&
+    snapshot.durabilityMax === Math.trunc(row.durabilityMax ?? 0) &&
+    snapshot.requiredProgress === Math.trunc(row.requiredProgress ?? 0) &&
+    snapshot.requiredQuality === Math.trunc(row.requiredQuality ?? 0) &&
+    snapshot.initialQuality ===
+      Math.max(0, Math.trunc(row.initialQuality ?? 0));
+
+  // The copy area follows the same selection: the side pane shows
+  // the selected result's detail *and* its macro text (the
+  // 「表示中」 label), so switching rows or list items switches the
+  // macro too. Results without a usable sequence (not found /
+  // verify failed) leave the copy area as it is.
+  const showEntryInCopyArea = (
+    entry: NonNullable<typeof individualResults>["entries"][number],
+  ) => {
+    if (!entry.result.found || entry.verifyFailed) return;
+    const label = singleResultLabel(entry.snapshot);
+    showInCopyArea(
+      {
+        label,
+        name: entry.snapshot.name || label,
+        recipes: [
+          {
+            name: entry.snapshot.name || label,
+            recipeLevel: entry.snapshot.recipeLevel,
+            durabilityMax: entry.snapshot.durabilityMax,
+            requiredProgress: entry.snapshot.requiredProgress,
+            requiredQuality: entry.snapshot.requiredQuality,
+            initialQuality: entry.snapshot.initialQuality || null,
+          },
+        ],
+        steps: entry.result.steps,
+        cosmicSteadyHandAllowed: cosmic,
+        recipe: {
+          recipeLevel: entry.snapshot.recipeLevel,
+          durabilityMax: entry.snapshot.durabilityMax,
+          requiredProgress: entry.snapshot.requiredProgress,
+          requiredQuality: entry.snapshot.requiredQuality,
+          initialQuality: entry.snapshot.initialQuality || null,
+        },
+      },
+      false,
+    );
+  };
+
+  const showGroupInCopyArea = (group: SharedGroupResult) => {
+    if (!group.found) return;
+    const label = groupLabel(group, sharedRecipes, setName.trim());
+    const firstRecipe = sharedRecipes[group.recipeIndices[0] ?? -1];
+    showInCopyArea(
+      {
+        label,
+        name: label,
+        recipes: group.recipeIndices.map((recipeIndex) => {
+          const r = sharedRecipes[recipeIndex];
+          return {
+            name: r?.name ?? `レシピ${recipeIndex + 1}`,
+            recipeLevel: r?.difficulty.label ?? "",
+            durabilityMax: r?.durabilityMax ?? null,
+            requiredProgress: r?.requiredProgress ?? null,
+            requiredQuality: r?.requiredQuality ?? null,
+            initialQuality: r?.initialQuality || null,
+          };
+        }),
+        steps: group.steps,
+        cosmicSteadyHandAllowed: cosmic,
+        recipe: {
+          recipeLevel: firstRecipe?.difficulty.label ?? "",
+          durabilityMax: firstRecipe?.durabilityMax ?? null,
+          requiredProgress: firstRecipe?.requiredProgress ?? null,
+          requiredQuality: firstRecipe?.requiredQuality ?? null,
+          initialQuality: firstRecipe?.initialQuality || null,
+        },
+      },
+      false,
+    );
+  };
+
+  const selectRow = (row: RowDraft) => {
+    setCollapsedAll(false);
+    setSelectedRowKey(row.key);
+    const rowIndex = rows.indexOf(row);
+    if (individualResults) {
+      const idx = individualResults.entries.findIndex((e) =>
+        entryMatchesRow(e.snapshot, row, rowIndex),
+      );
+      if (idx >= 0) {
+        setSelectedEntryIndex(idx);
+        showEntryInCopyArea(individualResults.entries[idx]!);
+      }
+    }
+    if (sharedResult) {
+      const gi = sharedResult.groups.findIndex((g) =>
+        g.recipeIndices.includes(rowIndex),
+      );
+      if (gi >= 0) {
+        setSelectedGroupIndex(gi);
+        showGroupInCopyArea(sharedResult.groups[gi]!);
+      }
+    }
+  };
+
+  const selectEntry = (index: number) => {
+    setCollapsedAll(false);
+    setSelectedEntryIndex(index);
+    const entry = individualResults?.entries[index];
+    if (!entry) return;
+    showEntryInCopyArea(entry);
+    const ri = rows.findIndex((r, i) => entryMatchesRow(entry.snapshot, r, i));
+    if (ri >= 0) setSelectedRowKey(rows[ri]?.key ?? null);
+  };
+
+  const selectGroup = (index: number) => {
+    setCollapsedAll(false);
+    setSelectedGroupIndex(index);
+    const group = sharedResult?.groups[index];
+    if (group) showGroupInCopyArea(group);
+    const first = group?.recipeIndices[0];
+    if (first !== undefined && rows[first]) {
+      setSelectedRowKey(rows[first].key);
+    }
+  };
+
+  // The row whose inputs are expanded. Falls back to the first row
+  // when the remembered key is gone (set load, guide trial rows).
+  const effectiveSelectedRowKey = rows.some((r) => r.key === selectedRowKey)
+    ? selectedRowKey
+    : (rows[0]?.key ?? null);
+
+  // The row whose inputs are actually expanded: the selected row,
+  // unless the user collapsed the open row (header toggle), in which
+  // case no row is expanded while the selection — and the side
+  // pane's detail — stay exactly where they were.
+  const effectiveExpandedRowKey = collapsedAll
+    ? null
+    : effectiveSelectedRowKey;
+
+  // Row header click (DESIGN.md §9.3): a closed row opens and
+  // selects via selectRow; clicking the open row's header collapses
+  // it, leaving the selection untouched.
+  const toggleRow = (row: RowDraft) => {
+    if (row.key === effectiveExpandedRowKey) {
+      setCollapsedAll(true);
+    } else {
+      selectRow(row);
+    }
+  };
+
+  // Result status for a recipe row's chip (and its summary line).
+  const rowStatus = (
+    row: RowDraft,
+    rowIndex: number,
+  ): { text: string; cls: string } | null => {
+    if (individualResults) {
+      const entry = individualResults.entries.find((e) =>
+        entryMatchesRow(e.snapshot, row, rowIndex),
+      );
+      if (entry) {
+        if (entry.verifyFailed)
+          return {
+            text: "表示できません",
+            cls: "border-[var(--warn)] text-[var(--warn)]",
+          };
+        if (!entry.result.found)
+          return {
+            text: "見つかりませんでした",
+            cls: "border-[var(--warn)] text-[var(--warn)]",
+          };
+        return {
+          text: entry.provisional
+            ? `暫定 ${entry.result.steps.length}手`
+            : `${entry.result.steps.length}手`,
+          cls: "border-[var(--good)] text-[var(--good)]",
+        };
+      }
+    }
+    if (sharedResult) {
+      const group = sharedResult.groups.find((g) =>
+        g.recipeIndices.includes(rowIndex),
+      );
+      if (group) {
+        return group.found
+          ? {
+              text: `共用 ${group.steps.length}手`,
+              cls: "border-[var(--good)] text-[var(--good)]",
+            }
+          : {
+              text: "見つかりませんでした",
+              cls: "border-[var(--warn)] text-[var(--warn)]",
+            };
+      }
+    }
+    return null;
+  };
+
+  // Unified per-recipe status list (2026-12-25): the run's
+  // per-recipe progress (status dot + name + provisional steps)
+  // and the post-run result list (name / steps / status) used to
+  // show the same recipes twice, stacked, while a multi-recipe
+  // individual run was publishing provisional entries. There is
+  // now ONE list, in the design sample's dot form: during an
+  // individual run it is driven by the run's target rows (so
+  // waiting / running recipes have a row from the start and the
+  // list never changes height), afterwards by the result entries
+  // (rows stay in registration order either way, so the switch is
+  // seamless). Clicking a row selects it — the detail below and
+  // the macro in the copy area follow, through the same selectRow
+  // / selectEntry linkage the recipe rows and the old result list
+  // used. A single-recipe run shows the same list with exactly one
+  // row — a full run over one row, or a per-row build （このレシピ
+  // だけ）, whose list holds only its target row — instead of the
+  // old per-worker rows, so single and multi runs read the same
+  // way; the one row stays as the result index after the run, just
+  // like a multi-recipe list does.
+  type StatusItem = {
+    key: string | number;
+    name: string;
+    state:
+      | "found"
+      | "notFound"
+      | "verifyFailed"
+      | "provisional"
+      | "provisionalNone"
+      | "running"
+      | "waiting";
+    steps?: number;
+    selected: boolean;
+    onSelect: () => void;
+  };
+  const clampedEntryIndex =
+    individualResults && individualResults.entries.length > 0
+      ? Math.min(
+          selectedEntryIndex,
+          individualResults.entries.length - 1,
+        )
+      : -1;
+  const runningIndividual = searching && !sharedSearch;
+  let statusItems: StatusItem[] | null = null;
+  if (runningIndividual) {
+    const targetCount =
+      searchingRowKey === null
+        ? rows.length
+        : rows.filter((r) => r.key === searchingRowKey).length;
+    statusItems = rows.flatMap((row, rowIndex): StatusItem[] => {
+      if (searchingRowKey !== null && row.key !== searchingRowKey)
+        return [];
+      const name = row.name.trim() || `レシピ${rowIndex + 1}`;
+      const entry = individualResults?.entries.find((e) =>
+        entryMatchesRow(e.snapshot, row, rowIndex),
+      );
+      const entryIndex = entry
+        ? (individualResults?.entries.indexOf(entry) ?? -1)
+        : -1;
+      // Pool task labels are 「<name>：<pass>」, so match on the
+      // prefix; a lone target row needs no label match at all —
+      // while this list is up, that row IS the run.
+      const active =
+        targetCount <= 1 ||
+        (progressInfo?.activeTasks.some(
+          (t) => t.label === name || t.label.startsWith(`${name}：`),
+        ) ??
+          false);
+      const done = entry !== undefined && !entry.provisional;
+      return [
+        {
+          key: row.key,
+          name,
+          state: done
+            ? entry.verifyFailed
+              ? "verifyFailed"
+              : entry.result.found
+                ? "found"
+                : "notFound"
+            : entry
+              ? entry.result.found
+                ? "provisional"
+                : "provisionalNone"
+              : active
+                ? "running"
+                : "waiting",
+          steps: entry?.result.steps.length,
+          selected: entryIndex >= 0 && entryIndex === clampedEntryIndex,
+          onSelect: () => selectRow(row),
+        },
+      ];
+    });
+  } else if (individualResults && individualResults.entries.length >= 1) {
+    statusItems = individualResults.entries.map((entry, i) => {
+      const rowIndex = rows.findIndex((r, ri) =>
+        entryMatchesRow(entry.snapshot, r, ri),
+      );
+      return {
+        key: rowIndex >= 0 ? rows[rowIndex]!.key : `entry-${i}`,
+        name: entry.snapshot.name || entry.snapshot.recipeLevel,
+        state: entry.verifyFailed
+          ? "verifyFailed"
+          : entry.provisional
+            ? entry.result.found
+              ? "provisional"
+              : "provisionalNone"
+            : entry.result.found
+              ? "found"
+              : "notFound",
+        steps: entry.result.steps.length,
+        selected: i === clampedEntryIndex,
+        onSelect: () => selectEntry(i),
+      };
+    });
+  }
+  const statusDotCls = (state: StatusItem["state"]): string =>
+    state === "found"
+      ? "border-[var(--good)] bg-[var(--good)]"
+      : state === "notFound" || state === "verifyFailed"
+        ? "border-[var(--bad)] bg-[var(--bad)]"
+        : state === "waiting"
+          ? "border-[var(--border-strong)]"
+          : "border-[var(--accent)] bg-[var(--accent)]";
+  const statusMeta = (item: StatusItem): ReactNode => {
+    switch (item.state) {
+      case "found":
+        return (
+          <span className="num flex-none text-sm font-bold">
+            {item.steps}手
+          </span>
+        );
+      case "provisional":
+        return (
+          <span className="flex-none text-xs text-[var(--dim)]">
+            暫定 {item.steps}手
+          </span>
+        );
+      case "provisionalNone":
+        return (
+          <span className="flex-none text-xs text-[var(--dim)]">
+            暫定結果なし
+          </span>
+        );
+      case "notFound":
+        return (
+          <span className="flex-none text-xs text-[var(--dim)]">
+            見つかりませんでした
+          </span>
+        );
+      case "verifyFailed":
+        return (
+          <span className="flex-none text-xs text-[var(--dim)]">
+            表示できません
+          </span>
+        );
+      case "running":
+        return (
+          <span className="flex-none text-xs text-[var(--dim)]">
+            実行中
+          </span>
+        );
+      case "waiting":
+        return (
+          <span className="flex-none text-xs text-[var(--dim)]">―</span>
+        );
+    }
+  };
+
   return (
     <>
+      {/* Supporting pane (DESIGN.md §9.1/§9.3): at lg the inputs
+          (set header, stats, recipes, build settings) stay in the
+          main column and the run / progress / results / copy area
+          move to a sticky side column. Below lg both wrappers are
+          plain blocks, keeping the current reading order. */}
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(320px,360px)] lg:items-start lg:gap-0">
+        <div className="min-w-0 p-4 sm:p-6">
       <div className="mb-4">
         {/* Guide button pinned top-right (float); the set controls
             flow beside it when they fit and wrap below when narrow. */}
         <div className="float-right mb-2 ml-2">{guideButton}</div>
         <div className="flex flex-wrap items-center gap-2 overflow-hidden">
-          <label className="sr-only" htmlFor="recipe-set-select">
+          <label
+            id="recipe-set-select-label"
+            className="sr-only"
+            htmlFor="recipe-set-select"
+          >
             保存済みレシピセット
           </label>
-          <select
+          <Dropdown
             id="recipe-set-select"
-            className="min-w-0 basis-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base sm:max-w-xs sm:flex-1 sm:basis-auto"
+            ariaLabelledBy="recipe-set-select-label"
+            className="min-w-0 basis-full sm:max-w-xs sm:flex-1 sm:basis-auto"
             disabled={setMutationPending}
             value={
               selectedSetId === null || deletedSetIds.has(selectedSetId)
                 ? ""
-                : selectedSetId
+                : String(selectedSetId)
             }
-            onChange={(e) => {
-              const set = visibleRecipeSets.find(
-                (s) => s.id === Number(e.target.value),
-              );
+            onChange={(v) => {
+              const set = visibleRecipeSets.find((s) => s.id === Number(v));
               if (set) loadSet(set);
             }}
-          >
-            {(selectedSetId === null || deletedSetIds.has(selectedSetId)) && (
-              <option value="">（未保存のセット）</option>
-            )}
-            {visibleRecipeSets.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}（{s.items.length}レシピ）
-                {s.id < 0 ? "（保存中…）" : ""}
-              </option>
-            ))}
-          </select>
+            options={[
+              ...(selectedSetId === null || deletedSetIds.has(selectedSetId)
+                ? [{ value: "", label: "（未保存のセット）" }]
+                : []),
+              ...visibleRecipeSets.map((s) => ({
+                value: String(s.id),
+                label: `${s.name}（${s.items.length}レシピ）${s.id < 0 ? "（保存中…）" : ""}`,
+              })),
+            ]}
+          />
           {confirmNewSet && dirty ? (
             <>
               <span className="text-sm text-[var(--bad)]">
@@ -1694,21 +2132,16 @@ export function AutoBuild({
               </button>
             ))}
         </div>
-        <p className="mt-2 clear-both text-xs text-[var(--dim)]">
-            {loadedSet
-              ? dirty
-                ? `読み込み中：「${loadedSet.name}」— 未保存の変更があります（「セットを上書き保存」で反映されます）`
-                : `読み込み中：「${loadedSet.name}」`
-              : "未保存の新規セットです。"}
-            {statsDifferFromSet && (
-              <span
-                className="ml-1 rounded border border-[var(--border)] px-1 py-px"
-                title="作業ステータス（CP・作業精度・加工精度・食事／薬品）がセット保存時の値と異なります"
-              >
-                変更あり
-              </span>
-            )}
-        </p>
+        {statsDifferFromSet && (
+          <p className="mt-2 clear-both text-xs text-[var(--dim)]">
+            <span
+              className="rounded border border-[var(--border)] px-1 py-px"
+              title="作業ステータス（CP・作業精度・加工精度・食事／薬品）がセット保存時の値と異なります"
+            >
+              変更あり
+            </span>
+          </p>
+        )}
 
         <div className="mt-3">
           <label
@@ -1732,40 +2165,6 @@ export function AutoBuild({
 
         <div className="mt-2 flex flex-wrap gap-2">
           {renderSaveButtons()}
-          <span className="flex items-center gap-1">
-            <label htmlFor="auto-sort-criterion" className="text-xs text-[var(--dim)]">
-              並び替え
-            </label>
-            <select
-              id="auto-sort-criterion"
-              className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--text)]"
-              value={sortCriterion}
-              onChange={(e) =>
-                setSortCriterion(
-                  e.target.value as
-                    | "difficulty"
-                    | "name"
-                    | "durability"
-                    | "progress"
-                    | "quality",
-                )
-              }
-            >
-              <option value="difficulty">製作難易度順</option>
-              <option value="name">名前順</option>
-              <option value="durability">耐久順</option>
-              <option value="progress">必要工数順</option>
-              <option value="quality">最大品質順</option>
-            </select>
-            <button
-              type="button"
-              className={btnCls}
-              disabled={rows.length < 2}
-              onClick={sortRows}
-            >
-              並び替え
-            </button>
-          </span>
           {rows.length >= MAX_RECIPE_SET_ITEMS && (
             <span className="self-center text-xs text-[var(--dim)]">
               レシピは最大{MAX_RECIPE_SET_ITEMS}件までです
@@ -1773,26 +2172,117 @@ export function AutoBuild({
           )}
         </div>
       </div>
-      {statsSection}
+      <div className="mt-8 border-t border-[var(--border-subtle)] pt-6">
+        {statsSection}
+      </div>
       <section
         aria-label="レシピ"
-        className="mt-4 rounded-lg border border-[var(--border)] p-3"
+        className="mt-8 border-t border-[var(--border-subtle)] pt-6"
       >
         <h2 className="mb-1 text-base font-bold">レシピ</h2>
-        <Note label="自動構築の仕様・注意" className="mb-2">
-              条件を満たすスキル手順をビームサーチで探します。最適な手順が必ず見つかる保証はなく、見つからなくても存在しないことの証明にはなりません。条件によっては数十秒〜数分かかることがあります（途中で中止できます）。遅い場合は「探索の強さ」で深掘りモード・積極評価を切ってください。詳しい仕様は「計算ロジック解説」タブにあります。
-            </Note>
-        <ol className="mt-3 space-y-2">
-          {rows.map((row, i) => (
+        <ol className="mt-3 space-y-3">
+          {rows.map((row, i) => {
+            const expanded = row.key === effectiveExpandedRowKey;
+            const status = rowStatus(row, i);
+            return (
             <li
               key={row.key}
               data-guide={i === 0 ? "recipe" : undefined}
-              className="rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2"
+              className={`rounded-[var(--radius-md)] border-[1.5px] ${
+                expanded
+                  ? "border-[var(--accent)] bg-[var(--surface-alt)]"
+                  : "border-[var(--border-subtle)] bg-[var(--surface)]"
+              }`}
             >
-              <div className="flex items-center gap-2">
-                <span className="num shrink-0 text-sm font-bold text-[var(--dim)]">
-                  {i + 1}
+              {/* Row header: always visible, and the toggle target
+                  (DESIGN.md §9.3). The row carries no padding of its
+                  own; the button owns the header zone outright, with
+                  an explicit w-full — a <button> at width:auto sizes
+                  to its content instead of filling the row (measured
+                  on the real page at 222×36px over the name only,
+                  even with negative margins — 2026-12-26, user
+                  report), which left most of the frame dead. A
+                  collapsed row's button also wraps the summary line,
+                  so the whole row frame toggles; an expanded row's
+                  button is the header band above the inputs, which
+                  live in the padded block below, outside the button,
+                  so editing them never collapses the row. Clicking a
+                  closed row opens and selects it (with its linked
+                  result); clicking the open row collapses it,
+                  leaving the selection untouched. The button
+                  also opts out of the global 36px min-height
+                  for controls (theme.css @layer base) via
+                  min-h-0: expanded, its natural height is only
+                  32px (12px top padding + the 20px title row),
+                  so the min-height stretched it to 36px and
+                  Chrome centered the contents in the surplus,
+                  dropping the title row 2px below its collapsed
+                  position (title top measured 15px expanded vs
+                  13px collapsed from the row's top border, in
+                  the user's screenshots and in headless Chrome
+                  — 2026-12-26, user report). A full-width row
+                  header needs no tap-target floor; with min-h-0
+                  both states put the title at the same 13px. */}
+              <div className="flex items-start">
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => toggleRow(row)}
+                className={`block min-h-0 min-w-0 flex-1 px-3 pt-3 text-left sm:px-4 ${
+                  expanded ? "" : "pb-3"
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <span className="num shrink-0 text-sm font-bold text-[var(--dim)]">
+                    {i + 1}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sm font-bold">
+                    {row.name.trim() || `レシピ${i + 1}`}
+                  </span>
+                  {status && (
+                    <span
+                      className={`num flex-none rounded-full border px-1.5 py-px text-[11px] font-bold ${status.cls}`}
+                    >
+                      {status.text}
+                    </span>
+                  )}
+                  <span
+                    aria-hidden="true"
+                    className="flex-none text-xs text-[var(--dim)]"
+                  >
+                    {expanded ? "▴" : "▾"}
+                  </span>
                 </span>
+                {!expanded && (
+                  <span className="num mt-1 block truncate pl-6 text-[13px] text-[var(--dim)]">
+                    {`製作Lv ${row.recipeLevel || "未選択"}／耐久 ${row.durabilityMax ?? "—"}／必要工数 ${row.requiredProgress ?? "—"}／最大品質 ${row.requiredQuality ?? "—"}／初期品質 ${row.initialQuality ?? 0}`}
+                  </span>
+                )}
+              </button>
+              <div className="flex shrink-0 gap-1 pr-3 pt-3 sm:pr-4">
+                <button
+                  type="button"
+                  className={smallBtnCls}
+                  aria-label={`レシピ${i + 1}を上へ移動`}
+                  disabled={i === 0}
+                  onClick={() => moveRow(i, -1)}
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  className={smallBtnCls}
+                  aria-label={`レシピ${i + 1}を下へ移動`}
+                  disabled={i === rows.length - 1}
+                  onClick={() => moveRow(i, 1)}
+                >
+                  ↓
+                </button>
+              </div>
+              </div>
+              {expanded && (
+                <div className="px-3 pb-3 sm:px-4">
+              <div className="mt-2 flex items-center gap-2">
                 <label className="sr-only" htmlFor={`auto-name-${row.key}`}>
                   レシピ{i + 1}の名前
                 </label>
@@ -1807,22 +2297,6 @@ export function AutoBuild({
                 <button
                   type="button"
                   className={smallBtnCls}
-                  aria-label={`レシピ${i + 1}を複製`}
-                  disabled={rows.length >= MAX_RECIPE_SET_ITEMS}
-                  onClick={() => {
-                    markDirty();
-                    setRows((prev) => {
-                      const next = [...prev];
-                      next.splice(i + 1, 0, { ...row, key: blankRow().key });
-                      return next;
-                    });
-                  }}
-                >
-                  複製
-                </button>
-                <button
-                  type="button"
-                  className={smallBtnCls}
                   aria-label={`レシピ${i + 1}を削除`}
                   disabled={rows.length <= 1}
                   onClick={() => {
@@ -1833,42 +2307,46 @@ export function AutoBuild({
                   ✕
                 </button>
               </div>
-              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-                <div>
+              {/* Recipe figures on one row, same as the manual tab
+                  (2026-12-26): digit-sized fields in a wrapping
+                  flex row. */}
+              <div className="mt-2 flex flex-wrap items-start gap-2">
+                <div className="w-48 min-w-36 max-w-full shrink">
                   <label
                     htmlFor={`auto-diff-${row.key}`}
                     className="mb-1 block text-xs text-[var(--dim)]"
                   >
-                    製作難易度
+                    製作Lv
                   </label>
-                  <select
+                  <Dropdown
                     id={`auto-diff-${row.key}`}
-                    aria-label={`レシピ${i + 1} 製作難易度`}
-                    className={inputCls}
+                    ariaLabel={`レシピ${i + 1} 製作Lv`}
+                    fieldClassName="num px-2 py-1.5 text-base"
                     value={row.recipeLevel}
-                    onChange={(e) =>
-                      updateRow(row.key, { recipeLevel: e.target.value })
+                    onChange={(v) =>
+                      updateRow(row.key, { recipeLevel: v })
                     }
-                  >
-                    <option value="">（未選択）</option>
-                    {row.recipeLevel !== "" &&
-                      !difficulties.some((d) => d.label === row.recipeLevel) && (
-                        <option value={row.recipeLevel}>{row.recipeLevel}</option>
-                      )}
-                    {difficulties.map((d) => (
-                      <option key={d.id} value={d.label}>
-                        {DIFFICULTY_NOTES[d.label]
+                    options={[
+                      { value: "", label: "（未選択）" },
+                      ...(row.recipeLevel !== "" &&
+                      !difficulties.some((d) => d.label === row.recipeLevel)
+                        ? [{ value: row.recipeLevel, label: row.recipeLevel }]
+                        : []),
+                      ...difficulties.map((d) => ({
+                        value: d.label,
+                        label: DIFFICULTY_NOTES[d.label]
                           ? `${d.label}（${DIFFICULTY_NOTES[d.label]}）`
-                          : d.label}
-                      </option>
-                    ))}
-                  </select>
+                          : d.label,
+                      })),
+                    ]}
+                  />
                 </div>
                 <RowNum
                   id={`auto-dur-${row.key}`}
                   label="耐久"
                   ariaLabel={`レシピ${i + 1} 耐久`}
                   value={row.durabilityMax}
+                  widthCls="w-28"
                   field={FIELDS.saveRecipeSet.items.durabilityMax}
                   onChange={(v) => updateRow(row.key, { durabilityMax: v })}
                 />
@@ -1877,6 +2355,7 @@ export function AutoBuild({
                   label="必要工数"
                   ariaLabel={`レシピ${i + 1} 必要工数`}
                   value={row.requiredProgress}
+                  widthCls="w-28"
                   field={FIELDS.saveRecipeSet.items.requiredProgress}
                   onChange={(v) => updateRow(row.key, { requiredProgress: v })}
                 />
@@ -1885,6 +2364,7 @@ export function AutoBuild({
                   label="最大品質"
                   ariaLabel={`レシピ${i + 1} 最大品質`}
                   value={row.requiredQuality}
+                  widthCls="w-28"
                   field={FIELDS.saveRecipeSet.items.requiredQuality}
                   onChange={(v) => updateRow(row.key, { requiredQuality: v })}
                 />
@@ -1894,6 +2374,7 @@ export function AutoBuild({
                   ariaLabel={`レシピ${i + 1} 初期品質`}
                   value={row.initialQuality}
                   placeholder="0"
+                  widthCls="w-28"
                   field={FIELDS.saveRecipeSet.items.initialQuality}
                   onChange={(v) => updateRow(row.key, { initialQuality: v })}
                 />
@@ -1903,7 +2384,7 @@ export function AutoBuild({
                   type="button"
                   className={smallBtnCls}
                   aria-label={`レシピ${i + 1}だけ自動構築`}
-                  disabled={searching || statsMissing}
+                  disabled={searching || statsMissing || !rowComplete(row)}
                   onClick={() => void runSearch(row.key)}
                 >
                   {searchingRowKey === row.key
@@ -1911,12 +2392,12 @@ export function AutoBuild({
                     : "このレシピだけ自動構築"}
                 </button>
               </div>
+                </div>
+              )}
             </li>
-          ))}
+            );
+          })}
         </ol>
-        <Note label="製作難易度の選び方（Lv100）" className="mt-1">
-          ゲーム内の製作レベルに合わせて選択します。「高難易度レシピ」は「100◆」、コスモEX+高難易度は「100★★★★◆」を選択してください。ただし、マスターシップミッションの係数は「100★〜★★★★」を使用します。
-        </Note>
 
         <div className="mt-2 flex flex-wrap gap-2">
           <button
@@ -1925,7 +2406,10 @@ export function AutoBuild({
             disabled={rows.length >= MAX_RECIPE_SET_ITEMS}
             onClick={() => {
               markDirty();
-              setRows((prev) => [...prev, blankRow(currentRecipe.recipeLevel)]);
+              const added = blankRow(currentRecipe.recipeLevel);
+              setRows((prev) => [...prev, added]);
+              setSelectedRowKey(added.key);
+              setCollapsedAll(false);
             }}
           >
             レシピ行を追加
@@ -1933,21 +2417,23 @@ export function AutoBuild({
           <button
             type="button"
             className={btnCls}
-            disabled={rows.length >= MAX_RECIPE_SET_ITEMS}
+            disabled={
+              rows.length >= MAX_RECIPE_SET_ITEMS || manualStepCount === 0
+            }
             onClick={() => {
               markDirty();
               onCosmicChange(currentRecipe.cosmicSteadyHandAllowed);
-              setRows((prev) => [
-                ...prev,
-                {
-                  ...blankRow(currentRecipe.recipeLevel),
-                  name: currentRecipe.name,
-                  durabilityMax: currentRecipe.durabilityMax,
-                  requiredProgress: currentRecipe.requiredProgress,
-                  requiredQuality: currentRecipe.requiredQuality,
-                  initialQuality: currentRecipe.initialQuality,
-                },
-              ]);
+              const added = {
+                ...blankRow(currentRecipe.recipeLevel),
+                name: currentRecipe.name,
+                durabilityMax: currentRecipe.durabilityMax,
+                requiredProgress: currentRecipe.requiredProgress,
+                requiredQuality: currentRecipe.requiredQuality,
+                initialQuality: currentRecipe.initialQuality,
+              };
+              setRows((prev) => [...prev, added]);
+              setSelectedRowKey(added.key);
+              setCollapsedAll(false);
             }}
           >
             手動構築レシピから追加
@@ -1955,7 +2441,7 @@ export function AutoBuild({
           {renderSaveButtons()}
         </div>
 
-        <div data-guide="skills" className="mt-4 border-t border-[var(--border)] pt-3">
+        <div data-guide="skills" className="mt-4 border-t border-[var(--border-subtle)] pt-3">
           <h3 className="text-sm font-bold">使用できるスキル</h3>
           <div className="mt-2 flex items-start gap-2">
             <input
@@ -1973,9 +2459,6 @@ export function AutoBuild({
               <label htmlFor="auto-meister" className="font-bold">
                 マイスター専用スキルを許可
               </label>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                マイスタークラスで製作する場合にオンにしてください（候補にクイックイノベーション・一心不乱を含めます。設計変更は対象外）。セットと一緒に保存されます。
-              </span>
             </div>
           </div>
           <div className="mt-2 flex items-start gap-2">
@@ -1993,10 +2476,6 @@ export function AutoBuild({
               <label htmlFor="auto-cosmic" className="font-bold">
                 コスモステディハンド使用可
               </label>
-              <Note label="コスモステディハンドとは・複数レシピでの扱い">
-                コンテンツアクション2が使えるレシピの場合にオンにします。CP消費なし・1製作1回までで、続く3ターンのアクションが確実に成功するため、効果中に限りヘイスティタッチ／デアリングタッチ／突貫作業も候補に含めます。
-                設定はレシピセット全体で共通です。全レシピで使える場合のみオンにし、混在する場合はオフにしてください。セットと一緒に保存されます。
-              </Note>
             </div>
           </div>
         </div>
@@ -2006,7 +2485,7 @@ export function AutoBuild({
       <section
         id="auto-build-settings"
         aria-label="構築設定"
-        className="mt-4 rounded-lg border border-[var(--border)] p-3"
+        className="mt-8 border-t border-[var(--border-subtle)] pt-6"
       >
         <h2 className="mb-1 text-base font-bold">構築設定</h2>
         <div data-guide="mode" className="mb-3 flex flex-wrap items-center gap-2">
@@ -2016,7 +2495,7 @@ export function AutoBuild({
           <div
             role="group"
             aria-labelledby="auto-mode-label"
-            className="flex overflow-hidden rounded-md border border-[var(--border)]"
+            className="flex overflow-hidden rounded-md border border-[var(--border-strong)]"
           >
             {(
               [
@@ -2031,14 +2510,16 @@ export function AutoBuild({
                 disabled={searching}
                 className={`px-4 py-1.5 text-sm disabled:opacity-50 ${
                   mode === value
-                    ? "bg-[var(--accent)] font-bold text-[var(--on-accent)]"
-                    : "bg-[var(--surface-alt)] text-[var(--text)]"
+                    ? "bg-[var(--accent)] font-bold text-[var(--on-accent)] hover:bg-[var(--accent-hover)]"
+                    : "bg-[var(--surface-alt)] text-[var(--text)] hover:bg-[var(--bg)]"
                 }`}
                 onClick={() => {
                   if (mode === value) return;
                   setMode(value);
                   setIndividualResults(null);
                   setSharedResult(null);
+                  setSelectedEntryIndex(0);
+                  setSelectedGroupIndex(0);
                   setError("");
                 }}
               >
@@ -2046,38 +2527,9 @@ export function AutoBuild({
               </button>
             ))}
           </div>
-          <span className="text-xs text-[var(--dim)]">
-            {mode === "shared"
-              ? "複数レシピ向け（上級者向け）：全レシピを1つのマクロで完成"
-              : "レシピごとに別々のマクロを自動構築"}
-          </span>
         </div>
 
-        <div data-guide="objective">
-          <h3 className="text-sm font-bold">手数の設定</h3>
-          <div className="mt-2 flex flex-wrap items-end gap-3">
-            <div>
-              <label
-                htmlFor="auto-max-steps"
-                className="mb-1 block text-xs text-[var(--dim)]"
-              >
-                最大手数
-              </label>
-              <CountInput
-                id="auto-max-steps"
-                min={5}
-                max={60}
-                className={`${inputCls} w-24`}
-                value={maxSteps}
-                disabled={searching || guideActive}
-                onCommit={onMaxStepsChange}
-              />
-            </div>
-            <span className="pb-2 text-xs text-[var(--dim)]">
-              既定30手（マクロ2本分）。設定は保存されます
-            </span>
-          </div>
-
+        <div>
           {sharedSearch && (
             <div className="mt-3 flex items-start gap-2">
               <input
@@ -2104,16 +2556,13 @@ export function AutoBuild({
                     id="auto-tail-overrun-count"
                     min={1}
                     max={3}
-                    className="num w-16 shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)]"
+                    className="num w-16 shrink-0 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)]"
                     value={tailOverrunCount}
                     disabled={searching || !tailOverrunOn}
                     onCommit={onTailOverrunCountChange}
                   />
                   回まで
                 </span>
-                <Note label="末尾はみ出しとは">
-                  既定では全レシピが同じ最終手で完成する共用マクロだけを探します。オンにすると、品質に届いた後の作業アクション連打の途中で先に完成し、残りの行が「現在の状態では使用できません」の空振りになる形も認めます。数値条件のばらつきを吸収できるため、まとめられる組み合わせが増えることがあります。品質に届く前に完成する形は、オンでも認めません。
-                </Note>
               </div>
             </div>
           )}
@@ -2141,19 +2590,13 @@ export function AutoBuild({
                     id="auto-max-step-diff"
                     min={0}
                     max={60}
-                    className="num w-16 shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)]"
+                    className="num w-16 shrink-0 rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1.5 text-base text-[var(--text)]"
                     value={maxStepDiffCount}
                     disabled={searching || !maxStepDiffOn}
                     onCommit={onMaxStepDiffCountChange}
                   />
                   手まで
                 </span>
-                <Note label="手数差の制限の仕様">
-                  共用マクロは、レシピごとに単独で探した個別マクロ（手数最小）より手数が増えることがあります。オンにすると、どれか1レシピでも「共用マクロの手数
-                  −
-                  個別マクロの手数」が指定値を超えた共用案は採用せず、より小さい組み合わせを試します。判定は平均ではなく、最も増えたレシピの手数差で行います（例：＋3手までに制限すると、1レシピだけ＋7手になる4レシピ共用は採用されず、そのレシピを外した組み合わせや、＋3手以内に収まる2件の組み合わせが候補になります）。
-                  採用しなかった共用案は結果の下部に畳んで表示します。個別マクロの手数も自動構築の結果のため、本当に最短とは限りません。
-                </Note>
               </div>
             </div>
           )}
@@ -2161,9 +2604,6 @@ export function AutoBuild({
           {sharedSearch && (
             <div className="mt-3 text-sm">
               <p className="font-bold">グループ分け方式</p>
-              <p className="mt-0.5 text-xs text-[var(--dim)]">
-                設定は保存されます。
-              </p>
               <div
                 role="radiogroup"
                 aria-label="グループ分け方式"
@@ -2198,40 +2638,84 @@ export function AutoBuild({
                   </label>
                 ))}
               </div>
-              <Note label="グループ分け方式の仕様">
-              「中規模優先」（既定）は組み合わせの大きさを登録レシピ数の半分程度までに絞って試します。「大規模優先」は全レシピ共用から大きい順に試します。「両方」は2方式を実行してグループ数が少ない方を採用しますが、探索時間は増えます。
-            </Note>
             </div>
           )}
 
         </div>
 
-        <div data-guide="strength" className="mt-4 border-t border-[var(--border)] pt-3">
-          <details
-            open={strengthOpenEffective}
-            onToggle={(e) => {
-              // The guide force-opens this section on its 探索の強さ
-              // step; do not let a toggle there overwrite the saved
-              // open/closed state restored after the guide.
-              if (!guideOnStrengthStep) {
-                setStrengthOpen(e.currentTarget.open);
-              }
-            }}
-          >
-            <summary
-              className="cursor-pointer py-0.5"
-              onClick={(e) => {
-                if (guideOnStrengthStep) e.preventDefault();
-              }}
+        {/* 詳細設定 lives in a non-modal drawer (DESIGN.md §9.2):
+            these settings stay at their defaults in normal use, so
+            they leave the settings flow; the trigger keeps an
+            information scent (what is inside, and the current
+            values as a summary). */}
+        <div className="mt-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-bold">
+              詳細設定
+            </span>
+            <button
+              type="button"
+              className={btnCls}
+              aria-expanded={drawerOpen}
+              onClick={() => setDrawerOpen(true)}
             >
-              <span className="text-sm font-bold">探索の強さ</span>
-              <span className="ml-2 text-xs text-[var(--dim)]">
-                {strengthSummary}
-              </span>
-            </summary>
-            <p className="mt-1 text-xs text-[var(--dim)]">
-              深掘りモードと積極評価は既定でオン、並列実行数引き上げ・失敗時の食事・薬品提案・最小手数保証は既定でオフです。遅い場合は、まず時間のかかる深掘りモードを切り、それでも遅ければ積極評価も切ってください。設定は保存されます。{guideActive && "（ガイド中はお試しのため最軽量設定です。ガイドを終えると元の設定に戻ります）"}
-            </p>
+              詳細設定を開く
+            </button>
+          </div>
+          <p className="num mt-1 text-xs text-[var(--dim)]">
+            現在の設定：{strengthSummary}
+          </p>
+        </div>
+        {drawerOpen && (
+          // Step 2.5: the drawer opens inside the app frame instead
+          // of at the browser window's edge (the design sample's
+          // grammar). The wrapper spans the frame — it positions
+          // against App's relative frame container, since no
+          // ancestor between here and there is positioned — and is
+          // click-through; the panel sticks to the viewport top
+          // while the page scrolls, so it reads as a panel docked
+          // to the frame's right edge at full viewport height.
+          // Still non-modal (DESIGN.md §9.2): the tool stays
+          // usable, and the guide's per-frame re-measured
+          // spotlight keeps tracking the panel.
+          <div className="pointer-events-none absolute inset-0 z-40">
+          <div
+            role="complementary"
+            aria-label="詳細設定"
+            className="drawer-panel pointer-events-auto sticky top-0 ml-auto h-[100dvh] w-[min(360px,92%)] overflow-y-auto rounded-l-[var(--radius-lg)] bg-[var(--surface)] p-5 shadow-2xl"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold">
+                詳細設定
+              </h3>
+              <button
+                type="button"
+                className={smallBtnCls}
+                onClick={() => setDrawerOpen(false)}
+              >
+                閉じる
+              </button>
+            </div>
+            <div data-guide="objective" className="mb-5">
+              <label
+                htmlFor="auto-max-steps"
+                className="text-sm font-bold"
+              >
+                最大手数
+              </label>
+              <div className="mt-1.5">
+                <CountInput
+                  id="auto-max-steps"
+                  min={5}
+                  max={60}
+                  className={`${inputCls} w-24`}
+                  value={maxSteps}
+                  disabled={searching || guideActive}
+                  onCommit={onMaxStepsChange}
+                />
+              </div>
+            </div>
+            <div data-guide="strength">
           <div className="mt-2 flex items-start gap-2">
             <input
               id="auto-deep-search"
@@ -2245,14 +2729,6 @@ export function AutoBuild({
               <label htmlFor="auto-deep-search" className="font-bold">
                 深掘りモード
               </label>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                探索の途中で残す候補を大幅に増やし、より短い手順を見つけやすくします（単一・個別・共用すべてに適用）。
-              </span>
-              <Note label="深掘りモードの仕様・所要時間">
-                途中で残す候補の上限を、進み具合の似た候補同士の枠あたり7件から200件に広げるため、深掘りオフ時には途中で候補から外れてしまう手順も残り、より短いマクロが見つかることがあります。
-                代わりに自動構築時間はおおむね10倍前後になり、単一レシピでも数秒〜十数秒、共用マクロで組み合わせを多く試す場合は数分かかることがあります（途中で中止できます）。深掘り時は深掘りオフ時の自動構築も実行して良い方を採用するため、結果が悪くなることはありません。
-                なお単一レシピでは、深掘りの代わりに、見つかった手順より1手短い目標手数での再探索と改善パスを自動で行います。
-              </Note>
             </div>
           </div>
           <div className="mt-2 flex items-start gap-2">
@@ -2268,12 +2744,6 @@ export function AutoBuild({
               <label htmlFor="auto-aggressive-eval" className="font-bold">
                 積極評価
               </label>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                手数最小（共用マクロ含む）では、通常の評価に加えて「手数を減らすことを優先し、CPの消費をあまり気にしない」評価と、インナークワイエットの価値を比例で見る「線形評価」でも探索し、最も短い方を採用します。探索時間は増えます。
-              </span>
-              <Note label="積極評価の仕様・所要時間">
-              手数の少なさを重視した評価でも探索し、通常の評価と良い方を採用します。オフにすると速くなりますが、CPに余裕がある条件で手数が増えることがあります。既定はオンです。
-            </Note>
             </div>
           </div>
           <div className="mt-3 flex items-start gap-2">
@@ -2289,15 +2759,6 @@ export function AutoBuild({
               <label htmlFor="auto-parallel-boost" className="font-bold">
                 並列実行数引き上げ（高速化）
               </label>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                超ハイスペック向け。マクロの品質は変わらず、探索が速くなります。CPUとメモリを多く使う高負荷な設定です。すべての並列探索に適用されます。
-                {parallelWorkerCapWithBoost > parallelWorkerCapWithoutBoost
-                  ? `現在の環境では上限${parallelWorkerCapWithoutBoost}件 → ${parallelWorkerCapWithBoost}件で、メモリ予算も引き上げられます。`
-                  : `現在の環境では上限${parallelWorkerCapWithoutBoost}件のままですが、メモリ予算は引き上げられます。`}
-              </span>
-              <Note label="並列実行数引き上げの仕様・注意">
-              結果は変わらず、探索が速くなります。代わりにCPUとメモリを多く使います。既定はオフです。CPUやメモリに余裕がある場合にオンにしてください。並列実行が使えない環境では、オンでも自動的に1つずつ順に実行します。
-            </Note>
             </div>
           </div>
           <div className="mt-3 flex items-start gap-2">
@@ -2313,9 +2774,6 @@ export function AutoBuild({
               <label htmlFor="auto-food-proposal" className="font-bold">
                 失敗時の食事・薬品提案
               </label>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                構築できなかった場合に、食事・薬品を変えると通る組み合わせを提案します。探索中に惜しい手順の候補を保持するため、探索が少し重くなります。既定はオフです。
-              </span>
             </div>
           </div>
           <div className="mt-3 flex items-start gap-2">
@@ -2331,26 +2789,31 @@ export function AutoBuild({
               <label htmlFor="auto-certify" className="font-bold">
                 最小手数保証
               </label>
-              <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                見つけた手順より短い手順が存在しないことを大きな探索量で証明します。探索量は1レシピあたり1目標2500万通りまで、対象レシピ全体の合計で1億通りまでで、上限に達したレシピは未認証のまま終わります。条件によっては数分〜数十分かかることがあります。既定はオフです。
-              </span>
             </div>
           </div>
-          </details>
-        </div>
+            </div>
+          </div>
+          </div>
+        )}
 
       </section>
+        </div>
+        {/* Side column: the wash background and the divider live
+            on this full-height outer column (stretched to the grid
+            row), while the sticky / internal-scroll behaviour
+            lives on the inner box. When the sticky box alone
+            carried the background, the wash ended where its content
+            ended and the frame's white surface showed below it
+            whenever the main column was the taller one. */}
+        <div className="min-w-0 border-t border-[var(--border-subtle)] bg-[var(--surface-alt)] lg:self-stretch lg:border-l lg:border-t-0">
+        <div className="min-w-0 p-4 sm:p-6 lg:sticky lg:top-0 lg:max-h-[100dvh] lg:overflow-y-auto lg:px-4 lg:py-6 [&>*:first-child]:mt-0">
 
-      <section
-        aria-label="構築実行"
-        className="mt-4 rounded-lg border border-[var(--border)] p-3"
-      >
-        <h2 className="mb-2 text-base font-bold">構築実行</h2>
-        <div data-guide="run" className="flex flex-wrap items-center gap-3">
+      <section aria-label="構築実行" className="mt-6">
+        <div data-guide="run">
           {searching ? (
             <button
               type="button"
-              className={btnCls}
+              className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-4 py-2.5 text-sm font-bold hover:bg-[var(--surface-alt)]"
               onClick={() => {
                 cancelRef.current = true;
                 cancelSearchPool();
@@ -2361,8 +2824,8 @@ export function AutoBuild({
           ) : (
             <button
               type="button"
-              className={accentBtnCls}
-              disabled={statsMissing}
+              className="w-full rounded-md bg-[var(--accent)] px-4 py-3 text-base font-bold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] active:bg-[var(--accent-active)] disabled:opacity-50"
+              disabled={!runReady}
               onClick={() => void runSearch()}
             >
               {sharedSearch
@@ -2372,18 +2835,13 @@ export function AutoBuild({
                   : "自動構築する"}
             </button>
           )}
-          {statsMissing && (
-            <span role="status" className="text-sm text-[var(--warn)]">
-              まず上の「ステータス」に最大CP・作業精度・加工精度（素）を入力してください。入力した値はこのブラウザに保存されます。
-            </span>
-          )}
         </div>
 
         {searching && (
           <div
             role="status"
             aria-live="polite"
-            className="num mt-3 rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2 text-sm"
+            className="num mt-4 text-sm"
           >
             <div className="flex flex-wrap items-baseline justify-between gap-x-3">
               <span className="font-bold">
@@ -2392,13 +2850,13 @@ export function AutoBuild({
                   ? "（深掘りモード）"
                   : ""}
               </span>
-              <span className="text-[var(--dim)]">
+              <span className="text-xs text-[var(--dim)]">
                 経過 {Math.floor(searchElapsedSec / 60)}:
                 {String(searchElapsedSec % 60).padStart(2, "0")}
               </span>
             </div>
             <div
-              className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--border)]"
+              className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--track)]"
               role="progressbar"
               aria-label="自動構築の進捗"
               aria-valuemin={0}
@@ -2420,27 +2878,33 @@ export function AutoBuild({
                 <div className="h-full w-1/3 animate-pulse rounded-full bg-[var(--accent)]" />
               )}
             </div>
-            <p className="mt-1.5 min-h-[2rem] text-xs text-[var(--dim)]">
-              {progressInfo && progressInfo.total > 0
-                ? `${progressInfo.completed}/${progressInfo.total}件完了`
-                : progressInfo
-                  ? `試行${progressInfo.completed}件完了`
-                  : "探索を開始しています"}
-              {progressInfo
-                ? `／${progressInfo.explored.toLocaleString()}通りを評価／${
-                    progressInfo.workers > 1
-                      ? `並列${progressInfo.workers}件で実行中`
-                      : "並列探索なし"
-                  }`
-                : ""}
-              {progressInfo?.detail ? `／${progressInfo.detail}` : ""}
-              {progressInfo && searchMemoryLimited()
-                ? "／メモリ使用量を抑えるため一部の探索は順番待ち中"
-                : ""}
+            <p className="mt-2 min-h-[2rem] text-[13px] leading-snug">
+              <span className="font-bold">
+                {progressInfo && progressInfo.total > 0
+                  ? `${progressInfo.completed}/${progressInfo.total}件完了`
+                  : progressInfo
+                    ? `試行${progressInfo.completed}件完了`
+                    : "探索を開始しています"}
+              </span>
+              <span className="text-[var(--dim)]">
+                {progressInfo
+                  ? `／${progressInfo.explored.toLocaleString()}通りを評価／${
+                      progressInfo.workers > 1
+                        ? `並列${progressInfo.workers}件で実行中`
+                        : "並列探索なし"
+                    }`
+                  : ""}
+                {progressInfo?.detail ? `／${progressInfo.detail}` : ""}
+                {progressInfo && searchMemoryLimited()
+                  ? "／メモリ使用量を抑えるため一部の探索は順番待ち中"
+                  : ""}
+              </span>
             </p>
-            {progressInfo && progressInfo.workers > 1 && (
+            {progressInfo &&
+              progressInfo.workers > 1 &&
+              sharedSearch && (
               <ul
-                className="mt-2 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3"
+                className="mt-3 space-y-1.5"
                 aria-label="並列探索の状況"
               >
                 {Array.from(
@@ -2458,16 +2922,20 @@ export function AutoBuild({
                   task ? (
                     <li
                       key={i}
-                      className="min-w-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5"
+                      className="flex min-w-0 items-center gap-2 text-[13px]"
                     >
-                      <p
-                        className="truncate text-xs font-bold"
+                      <span
+                        aria-hidden="true"
+                        className="h-[9px] w-[9px] flex-none rounded-full border-2 border-[var(--accent)] bg-[var(--accent)]"
+                      />
+                      <span
+                        className="min-w-0 truncate font-bold"
                         title={task.label}
                       >
                         {task.label}
-                      </p>
-                      <p
-                        className="mt-0.5 truncate text-xs text-[var(--dim)]"
+                      </span>
+                      <span
+                        className="min-w-0 flex-1 truncate text-right text-xs text-[var(--dim)]"
                         title={
                           task.detail ??
                           (task.depth > 0
@@ -2479,15 +2947,19 @@ export function AutoBuild({
                           (task.depth > 0
                             ? `${task.depth}手目まで／候補${task.beamSize.toLocaleString()}件／${task.explored.toLocaleString()}通りを評価`
                             : "探索を開始しています")}
-                      </p>
+                      </span>
                     </li>
                   ) : (
                     <li
                       key={i}
-                      className="min-w-0 rounded-md border border-dashed border-[var(--border)] px-2 py-1.5 text-[var(--dim)]"
+                      className="flex min-w-0 items-center gap-2 text-[13px] text-[var(--dim)]"
                     >
-                      <p className="truncate text-xs font-bold">待機中</p>
-                      <p className="mt-0.5 truncate text-xs">未使用</p>
+                      <span
+                        aria-hidden="true"
+                        className="h-[9px] w-[9px] flex-none rounded-full border-2 border-[var(--border-strong)]"
+                      />
+                      <span className="font-bold">待機中</span>
+                      <span className="text-xs">未使用</span>
                     </li>
                   ),
                 )}
@@ -2504,19 +2976,22 @@ export function AutoBuild({
           </p>
         )}
 
-        {individualResults && individualResults.entries.length > 0 && (
-          <div>
-            {individualResults.total > 1 && (
-              <>
+        {/* Completion summaries sit in the same slot as the
+            progress block above: directly under the run button. */}
+        {individualResults &&
+          individualResults.entries.length > 0 &&
+          individualResults.total > 1 && (
+            <>
+
                 <p
-                  className={`mt-3 rounded-md px-3 py-2 text-sm font-bold ${
+                  className={`mt-4 text-sm font-bold ${
                     individualResults.entries.every(
                       (e) => e.result.found && !e.verifyFailed,
                     ) &&
                     individualResults.entries.length ===
                       individualResults.total
-                      ? "bg-[var(--buff-bg)] text-[var(--good)]"
-                      : "bg-[var(--warn-bg)] text-[var(--warn)]"
+                      ? "text-[var(--good)]"
+                      : "text-[var(--warn)]"
                   }`}
                 >
                   個別マクロの自動構築（手数最小）：
@@ -2542,99 +3017,15 @@ export function AutoBuild({
                     : ""}
                   。
                 </p>
-              </>
-            )}
-            {individualResults.entries.map((entry, i) =>
-              entry.verifyFailed ? (
-                <div
-                  key={i}
-                  className="mt-3 rounded-md bg-[var(--warn-bg)] px-3 py-2"
-                >
-                  <p className="text-sm font-bold text-[var(--warn)]">
-                    {(individualResults.total > 1 || entry.snapshot.name) &&
-                      `${entry.snapshot.name}：`}
-                    自動構築の結果がシミュレーションで条件を満たさなかったため、表示しませんでした。
-                  </p>
-                </div>
-              ) : (
-                <div key={i}>
-                  <SingleResult
-                    provisional={entry.provisional}
-                  key={i}
-                  title={
-                    individualResults.total > 1 || entry.snapshot.name
-                      ? `${entry.snapshot.name}（${entry.snapshot.recipeLevel}）`
-                      : undefined
-                  }
-                  result={entry.result}
-                  snapshot={entry.snapshot}
-                  cpLimit={stats.cp}
-                  stats={stats}
-                  cosmic={cosmic}
-                  allowMeister={allowMeister}
-                  baseStats={baseStats}
-                  foodProposalOn={effectiveFoodProposalOn}
-                  skills={skills}
-                  difficulties={difficulties}
-                  onShowInCopyArea={(steps) => {
-                    const label = singleResultLabel(entry.snapshot);
-                    showInCopyArea({
-                      label,
-                      name: entry.snapshot.name || label,
-                      recipes: [
-                        {
-                          name: entry.snapshot.name || label,
-                          recipeLevel: entry.snapshot.recipeLevel,
-                          durabilityMax: entry.snapshot.durabilityMax,
-                          requiredProgress:
-                            entry.snapshot.requiredProgress,
-                          requiredQuality: entry.snapshot.requiredQuality,
-                          initialQuality:
-                            entry.snapshot.initialQuality || null,
-                        },
-                      ],
-                      steps,
-                      cosmicSteadyHandAllowed: cosmic,
-                      recipe: {
-                        recipeLevel: entry.snapshot.recipeLevel,
-                        durabilityMax: entry.snapshot.durabilityMax,
-                        requiredProgress: entry.snapshot.requiredProgress,
-                        requiredQuality: entry.snapshot.requiredQuality,
-                        initialQuality:
-                          entry.snapshot.initialQuality || null,
-                      },
-                    });
-                  }}
-                  onLoadToManual={() =>
-                    onLoadToManual({
-                      name:
-                        entry.snapshot.name ||
-singleResultLabel(entry.snapshot),
-                      steps: entry.result.steps,
-                      cosmicSteadyHandAllowed: cosmic,
-                      recipe: {
-                        recipeLevel: entry.snapshot.recipeLevel,
-                        durabilityMax: entry.snapshot.durabilityMax,
-                        requiredProgress: entry.snapshot.requiredProgress,
-                        requiredQuality: entry.snapshot.requiredQuality,
-                        initialQuality: entry.snapshot.initialQuality || null,
-                      },
-                    })
-                  }
-                  />
-                </div>
-              ),
-            )}
-          </div>
-        )}
-
+            </>
+          )}
         {sharedResult && (
-          <div className="mt-3">
+          <>
             <p
-              className={`rounded-md px-3 py-2 text-sm font-bold ${
+              className={`mt-4 text-sm font-bold ${
                 sharedResult.fullSetCovered
-                  ? "bg-[var(--buff-bg)] text-[var(--good)]"
-                  : "bg-[var(--warn-bg)] text-[var(--warn)]"
+                  ? "text-[var(--good)]"
+                  : "text-[var(--warn)]"
               }`}
             >
               {sharedResult.fullSetCovered
@@ -2672,6 +3063,89 @@ singleResultLabel(entry.snapshot),
                 を採用
               </p>
             )}
+          </>
+        )}
+
+        {/* The one per-recipe list (see statusItems above): live
+            progress during a run, the result index after it. It
+            sits between the progress block and the result detail,
+            so a row click switches the detail and the copy area
+            below without anything moving. */}
+        {statusItems && (
+          <ul
+            className="mt-3 space-y-0.5"
+            aria-label="レシピごとの進捗と結果"
+          >
+            {statusItems.map((item) => (
+              <StatusListRow
+                key={item.key}
+                name={item.name}
+                dotCls={statusDotCls(item.state)}
+                nameCls={
+                  item.state === "running"
+                    ? "font-bold"
+                    : item.selected
+                      ? "font-semibold"
+                      : item.state === "waiting"
+                        ? "text-[var(--dim)]"
+                        : ""
+                }
+                meta={statusMeta(item)}
+                selected={item.selected}
+                sig={`${item.state}:${item.steps ?? ""}`}
+                onSelect={item.onSelect}
+              />
+            ))}
+          </ul>
+        )}
+
+        {individualResults && individualResults.entries.length > 0 && (
+          <div>
+            {/* The selected entry's detail (DESIGN.md §9.3); the
+                per-recipe list that selects it is the unified
+                status list above; a single result keeps its one
+                list row above the detail. */}
+            {(() => {
+              const i = Math.min(
+                selectedEntryIndex,
+                individualResults.entries.length - 1,
+              );
+              const entry = individualResults.entries[i];
+              if (!entry) return null;
+              return entry.verifyFailed ? (
+                <div className="mt-3 rounded-md bg-[var(--warn-bg)] px-3 py-2">
+                  <p className="text-sm font-bold text-[var(--warn)]">
+                    {(individualResults.total > 1 || entry.snapshot.name) &&
+                      `${entry.snapshot.name}：`}
+                    自動構築の結果がシミュレーションで条件を満たさなかったため、表示しませんでした。
+                  </p>
+                </div>
+              ) : (
+                <SingleResult
+                  provisional={entry.provisional}
+                  title={
+                    individualResults.total > 1 || entry.snapshot.name
+                      ? `${entry.snapshot.name}（${entry.snapshot.recipeLevel}）`
+                      : undefined
+                  }
+                  result={entry.result}
+                  snapshot={entry.snapshot}
+                  cpLimit={stats.cp}
+                  stats={stats}
+                  cosmic={cosmic}
+                  allowMeister={allowMeister}
+                  baseStats={baseStats}
+                  foodProposalOn={effectiveFoodProposalOn}
+                  skills={skills}
+                  difficulties={difficulties}
+                />
+              );
+            })()}
+          </div>
+        )}
+
+        {sharedResult && (
+          <div className="mt-3">
             {sharedResult.rejectedGroups.length > 0 && (
               <details className="mt-3 rounded-md bg-[var(--warn-bg)] px-3 py-2">
                 <summary className="cursor-pointer py-1 text-sm font-bold text-[var(--warn)]">
@@ -2691,25 +3165,73 @@ singleResultLabel(entry.snapshot),
                 ))}
               </details>
             )}
-            {sharedResult.groups.map((group, gi) => (
-              <GroupResult
-                key={gi}
-                group={group}
-                groupNumber={gi + 1}
-                groupCount={sharedResult.groups.length}
-                recipes={sharedRecipes}
-                individualSteps={sharedResult.individualSteps}
-                setName={setName.trim()}
-                cpLimit={stats.cp}
-                stats={stats}
-                baseStats={baseStats}
-                foodProposalOn={effectiveFoodProposalOn}
-                skills={skills}
-                cosmic={cosmic}
-                onShowInCopyArea={(payload) => showInCopyArea(payload)}
-                onLoadToManual={onLoadToManual}
-              />
-            ))}
+            {/* Several groups: list + selected detail, as with the
+                individual results (DESIGN.md §9.3). */}
+            {sharedResult.groups.length > 1 && (
+              <ul className="mt-3 space-y-2" aria-label="共用マクロの結果一覧">
+                {sharedResult.groups.map((group, gi) => {
+                  const sel =
+                    gi ===
+                    Math.min(
+                      selectedGroupIndex,
+                      sharedResult.groups.length - 1,
+                    );
+                  const names = group.recipeIndices.map(
+                    (ri) => sharedRecipes[ri]?.name ?? `レシピ${ri + 1}`,
+                  );
+                  return (
+                    <li key={gi}>
+                      <button
+                        type="button"
+                        aria-pressed={sel}
+                        onClick={() => selectGroup(gi)}
+                        className={`flex w-full items-baseline gap-2 border-[1.5px] px-3 py-2.5 text-left ${
+                          sel
+                            ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                            : "border-[var(--border-subtle)] bg-[var(--surface)] hover:border-[var(--border-strong)]"
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">
+                          マクロ{gi + 1}：{names.join("＋")}
+                        </span>
+                        {group.found && (
+                          <span className="num flex-none text-sm font-bold">
+                            {group.steps.length}手
+                          </span>
+                        )}
+                        <span className="flex-none text-xs text-[var(--dim)]">
+                          {group.found ? "完了" : "見つかりませんでした"}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {(() => {
+              const gi = Math.min(
+                selectedGroupIndex,
+                sharedResult.groups.length - 1,
+              );
+              const group = sharedResult.groups[gi];
+              if (!group) return null;
+              return (
+                <GroupResult
+                  group={group}
+                  groupNumber={gi + 1}
+                  groupCount={sharedResult.groups.length}
+                  recipes={sharedRecipes}
+                  individualSteps={sharedResult.individualSteps}
+                  setName={setName.trim()}
+                  cpLimit={stats.cp}
+                  stats={stats}
+                  baseStats={baseStats}
+                  foodProposalOn={effectiveFoodProposalOn}
+                  skills={skills}
+                  cosmic={cosmic}
+                />
+              );
+            })()}
           </div>
         )}
       </section>
@@ -2722,7 +3244,7 @@ singleResultLabel(entry.snapshot),
         splitSeOn={splitSeOn}
         onSplitSeChange={onSplitSeChange}
         sourceLabel={copyArea ? `表示中：${copyArea.label}` : undefined}
-        emptyText="自動構築の結果がここに表示されます。編集する場合は、結果の「手動構築レシピに送る」を使ってください。"
+        emptyText="自動構築の結果がここに表示されます。"
       />
       {copyArea && (
         <div className="mt-2">
@@ -2745,11 +3267,7 @@ singleResultLabel(entry.snapshot),
                 : null
             }
           />
-          <ShareLinkNote />
         </div>
-      )}
-      {copyArea && (
-        <ProductionPlan steps={copyArea.steps} skills={skills} />
       )}
       {copyArea && (
         <CopyAreaReverse
@@ -2762,6 +3280,23 @@ singleResultLabel(entry.snapshot),
           splitSeOn={splitSeOn}
         />
       )}
+      {copyArea && (
+        <ProductionPlan steps={copyArea.steps} skills={skills} />
+      )}
+      {copyArea && (
+        <div className="mt-4">
+          <button
+            type="button"
+            className={btnCls}
+            onClick={() => onLoadToManual(copyArea)}
+          >
+            手動構築レシピに送る
+          </button>
+        </div>
+      )}
+          </div>
+        </div>
+      </div>
 
       {guideStep !== null && (
         <GuideOverlay
@@ -2793,7 +3328,6 @@ function groupLabel(
     ? `共用：${setName}（${names.join("＋")}）`
     : `共用マクロ（${names.join("＋")}）`;
 }
-
 
 /** 必要能力値（逆算） for the macro in the copy-paste area, in the
  *  same format as the manual tab. For a shared macro the range is
@@ -2901,7 +3435,7 @@ function FoodMedicineCombos({
     controlMin,
   );
   return (
-    <div className="mt-3 border-t border-[var(--border)] pt-2">
+    <div className="mt-3 border-t border-[var(--border-subtle)] pt-2">
       <label className="flex items-center gap-1 text-sm font-bold">
         <input
           type="checkbox"
@@ -2994,7 +3528,7 @@ function CopyAreaReverse({
     ? `${craft.min}${craft.max !== null && !craftImpossible ? `～${craft.max}` : ""}`
     : "";
   const specLine = (r: (typeof recipes)[number]) =>
-    `${r.name} 初期耐久 ${r.durabilityMax ?? "未入力"}／必要工数 ${r.requiredProgress ?? "未入力"}／最大品質 ${r.requiredQuality ?? "未入力"}／初期品質 ${r.initialQuality ?? 0}`;
+    `${r.name} 耐久 ${r.durabilityMax ?? "未入力"}／必要工数 ${r.requiredProgress ?? "未入力"}／最大品質 ${r.requiredQuality ?? "未入力"}／初期品質 ${r.initialQuality ?? 0}`;
   const lodestoneLines = [
     `[size=18][b]${copyArea.name.trim() || "無題マクロ"}[/b][/size]`,
     "",
@@ -3026,64 +3560,20 @@ function CopyAreaReverse({
     }
   };
   return (
-    <section
-      aria-label="必要能力値（逆算）"
-      className="mt-4 rounded-lg border border-[var(--border)] p-3"
-    >
+    <section aria-label="必要能力値（逆算）" className="mt-6">
       <details>
-        <summary className="cursor-pointer text-base font-bold">
+        <summary className="cursor-pointer text-sm font-bold">
           必要能力値（逆算）
         </summary>
         <dl className="num mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
           <dt className="text-[var(--dim)]">CP</dt>
           <dd>
             <strong>{reverse.cpRequired}</strong>
-            {stats.cp > 0 && (stats.cp >= reverse.cpRequired ? (
-              <span className="ml-2 text-[var(--good)]">
-                現在のCP（実効）{stats.cp} で足ります
-              </span>
-            ) : (
-              <span className="ml-2 font-bold text-[var(--bad)]">
-                現在のCP（実効）{stats.cp} では不足
-              </span>
-            ))}
           </dd>
           <dt className="text-[var(--dim)]">作業精度</dt>
           <dd>
             {craft ? (
-              <>
-                <strong>{craftRange}</strong>
-                {!multi && craft.max !== null && !craftImpossible && (
-                  <>
-                    <br />
-                    <span className="text-[var(--dim)]">
-                      （{craft.max + 1}以上は品質作業の途中で完成）
-                    </span>
-                  </>
-                )}
-                {stats.craftsmanship > 0 && (stats.craftsmanship < craft.min ? (
-                  <span className="ml-2 font-bold text-[var(--bad)]">
-                    現在（実効）{stats.craftsmanship} は下限未満
-                  </span>
-                ) : craft.max !== null && stats.craftsmanship > craft.max ? (
-                  <span className="ml-2 font-bold text-[var(--bad)]">
-                    現在（実効）{stats.craftsmanship}{" "}
-                    は上限超過（品質作業の途中で完成）
-                  </span>
-                ) : craft.wasted.length > 0 ? (
-                  <span className="ml-2 font-bold text-[var(--warn)]">
-                    現在（実効）{stats.craftsmanship} は末尾はみ出しで完成（
-                    {craft.wasted
-                      .map((w) => `${w.name} 空振り${w.steps}回`)
-                      .join("／")}
-                    ）
-                  </span>
-                ) : (
-                  <span className="ml-2 text-[var(--good)]">
-                    現在（実効）{stats.craftsmanship} は範囲内
-                  </span>
-                ))}
-              </>
+              <strong>{craftRange}</strong>
             ) : (
               <span className="text-[var(--dim)]">逆算できませんでした</span>
             )}
@@ -3091,18 +3581,7 @@ function CopyAreaReverse({
           <dt className="text-[var(--dim)]">加工精度</dt>
           <dd>
             {reverse.control ? (
-              <>
-                <strong>{reverse.control.min}</strong>
-                {stats.control > 0 && (stats.control >= reverse.control.min ? (
-                  <span className="ml-2 text-[var(--good)]">
-                    現在（実効）{stats.control} で足ります
-                  </span>
-                ) : (
-                  <span className="ml-2 font-bold text-[var(--warn)]">
-                    現在（実効）{stats.control} では不足
-                  </span>
-                ))}
-              </>
+              <strong>{reverse.control.min}</strong>
             ) : (
               <span className="text-[var(--dim)]">逆算できませんでした</span>
             )}
@@ -3115,24 +3594,7 @@ function CopyAreaReverse({
               </dd>
             </>
           )}
-          <dt className="text-[var(--dim)]">必要耐久値</dt>
-          <dd>
-            {reverse.perRecipe
-              .map(
-                (pr) =>
-                  `${multi ? `${pr.name} ` : ""}${pr.requiredDurability ?? "—"}${pr.durabilityMax !== null ? `／最大${pr.durabilityMax}` : ""}`,
-              )
-              .join("、")}
-          </dd>
         </dl>
-        {reverse.warnings.map((w) => (
-          <p
-            key={w}
-            className="mt-2 rounded-md bg-[var(--warn-bg)] px-3 py-1 text-sm font-bold text-[var(--warn)]"
-          >
-            {w}
-          </p>
-        ))}
         <FoodMedicineCombos
           baseStats={baseStats}
           cpRequired={reverse.cpRequired}
@@ -3160,7 +3622,7 @@ function CopyAreaReverse({
             <textarea
               aria-label={label}
               onFocus={(e) => e.currentTarget.select()}
-              className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+              className="w-full rounded-[var(--radius-sm)] border-[1.5px] border-[var(--border-strong)] bg-[var(--surface)] p-3 font-mono text-[12.5px] leading-[1.7] text-[var(--text)]"
               rows={lines.join("\n").split("\n").length}
               readOnly
               value={lines.join("\n")}
@@ -3283,10 +3745,83 @@ function ClosestComboProposal({
           </li>
         ))}
       </ul>
-      <p className="mt-1 text-xs text-[var(--dim)]">
-        再探索はせず、探索中に保持した候補手順の必要能力値を逆算して判定しています。候補外の手順なら通る組み合わせは表示されません。
-      </p>
     </div>
+  );
+}
+
+/** One row of the unified per-recipe status list (progress during
+ *  a run, results after it). Selection is shown by the accent
+ *  frame alone (plus the semibold name), never by a fill: --flash
+ *  and --accent-soft are near-identical tints, so when the first
+ *  finished row was auto-selected its sustained fill read as a
+ *  flash that never ended. With the fill gone, a tinted row
+ *  unambiguously means "this row just updated". The flash is a
+ *  trial (2026-12-25): when the row's progress signature changes
+ *  — a state transition or a better provisional step count — the
+ *  row briefly tints with --flash so an update is felt without
+ *  watching the numbers. Selection is NOT part of the signature,
+ *  so selecting a row never flashes it. It is deliberately
+ *  restrained: at most one flash per row per 800ms, none on
+ *  first appearance, none under reduced-motion, and driven
+ *  through the Web Animations API so a re-render (or the row
+ *  holding keyboard focus) is never disturbed. If it reads as
+ *  noise on the real device it comes back out. */
+function StatusListRow(props: {
+  name: string;
+  dotCls: string;
+  nameCls: string;
+  meta: ReactNode;
+  selected: boolean;
+  sig: string;
+  onSelect: () => void;
+}) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const prevSigRef = useRef<string | null>(null);
+  const lastFlashRef = useRef(0);
+  const sig = props.sig;
+  useEffect(() => {
+    const prev = prevSigRef.current;
+    prevSigRef.current = sig;
+    if (prev === null || prev === sig) return;
+    const now = performance.now();
+    if (now - lastFlashRef.current < 800) return;
+    const el = ref.current;
+    if (!el) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+      return;
+    const flash = getComputedStyle(el)
+      .getPropertyValue("--flash")
+      .trim();
+    if (!flash) return;
+    lastFlashRef.current = now;
+    el.animate(
+      [{ backgroundColor: flash }, { backgroundColor: "rgba(0, 0, 0, 0)" }],
+      { duration: 1000, easing: "ease" },
+    );
+  }, [sig]);
+  return (
+    <li>
+      <button
+        ref={ref}
+        type="button"
+        aria-pressed={props.selected}
+        onClick={props.onSelect}
+        className={`flex w-full items-center gap-2 rounded-[var(--radius-sm)] border px-2 py-[6px] text-left text-[13.5px] ${
+          props.selected
+            ? "border-[var(--accent)]"
+            : "border-transparent hover:bg-[var(--surface)]"
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`h-[9px] w-[9px] flex-none rounded-full border-2 ${props.dotCls}`}
+        />
+        <span className={`min-w-0 flex-1 truncate ${props.nameCls}`}>
+          {props.name}
+        </span>
+        {props.meta}
+      </button>
+    </li>
   );
 }
 
@@ -3303,8 +3838,6 @@ function SingleResult({
   foodProposalOn,
   skills,
   difficulties,
-  onShowInCopyArea,
-  onLoadToManual,
 }: {
   /** Recipe heading, shown in 個別モード where results are listed. */
   title?: string;
@@ -3326,8 +3859,6 @@ function SingleResult({
   foodProposalOn: boolean;
   skills: SkillDef[];
   difficulties: (DifficultyDef & { id: number })[];
-  onShowInCopyArea: (steps: string[]) => void;
-  onLoadToManual: () => void;
 }) {
   if (!result.found) {
     return (
@@ -3345,14 +3876,6 @@ function SingleResult({
             （必要 {snapshot.requiredQuality}）／{result.closest.steps}手時点
           </p>
         )}
-        <p className="mt-1 text-sm">
-          条件を緩める場合の提案：CP上限を上げる、初期品質（HQ素材）を上げる、
-          作業精度・加工精度を上げる
-          {!allowMeister && "、マイスター専用スキルを許可する"}
-          {!cosmic &&
-            "、コスモステディハンドが使えるレシピなら「使用可」をオンにする"}
-          、最大手数を増やす、のいずれかを試してください。
-        </p>
         {result.closest && (
           <ClosestComboProposal
             sequence={result.closest.sequence}
@@ -3396,35 +3919,74 @@ function SingleResult({
 
   return (
     <div
-      className={`mt-3 rounded-md px-3 py-2 ${
+      className={`mt-4 ${
         provisional
-          ? "border border-dashed border-[var(--border)] bg-[var(--surface-alt)]"
-          : qualityShort
-            ? "bg-[var(--warn-bg)]"
-            : "bg-[var(--buff-bg)]"
+          ? "rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] p-3"
+          : ""
       }`}
     >
       {title && <p className="text-sm font-bold">{title}</p>}
-      <p
-        className={`num text-sm font-bold ${
-          provisional
-            ? "text-[var(--text)]"
-            : qualityShort
-              ? "text-[var(--warn)]"
-              : "text-[var(--good)]"
-        }`}
+      {/* Result detail in the design sample's form (step 2.5): the
+          step count in extra-large type, the remaining figures in
+          a tidy two-column grid. The header block is keyed by the
+          step sequence and carries the flash class, so a replaced
+          result — a provisional update, the final landing, or a
+          selection change — visibly pulses without moving layout.
+          A provisional result keeps its dashed frame so the two
+          states stay distinguishable. */}
+      <div
+        key={`${provisional ? "provisional" : "final"}:${result.steps.join("|")}`}
+        className="result-flash mt-1 flex items-baseline gap-3"
       >
-        {provisional ? "暫定結果（探索中）：" : "見つかりました："}
-        {result.steps.length}手／CP {result.totalCp}
-        （上限 {cpLimit}）／工数 {result.totalProgress}
-        （必要 {snapshot.requiredProgress}）／
-        品質 {reachedQuality}
-        （必要 {snapshot.requiredQuality}
-        {snapshot.initialQuality > 0 &&
-          `、初期品質 ${snapshot.initialQuality} 込み`}
-        ）
-        ／実行時間 約{formatSeconds(result.timeSeconds)}秒
-      </p>
+        <span className="num text-[40px] font-bold leading-[1.1]">
+          {result.steps.length}
+          <span className="text-[17px] font-semibold">手</span>
+        </span>
+        <span
+          className={`text-[13px] ${
+            provisional ? "text-[var(--dim)]" : "text-[var(--good)]"
+          }`}
+        >
+          {provisional ? "暫定結果（探索中）" : "見つかりました"}
+          {result.certified && !provisional && (
+            <>
+              <br />
+              最小手数を認証済み
+            </>
+          )}
+        </span>
+      </div>
+      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5">
+        <div>
+          <dt className="text-xs text-[var(--dim)]">使用CP</dt>
+          <dd className="num text-base font-bold">
+            {result.totalCp} / {cpLimit}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[var(--dim)]">実行時間</dt>
+          <dd className="num text-base font-bold">
+            約{formatSeconds(result.timeSeconds)}秒
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[var(--dim)]">工数</dt>
+          <dd className="num text-base font-bold">
+            {result.totalProgress} / {snapshot.requiredProgress}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[var(--dim)]">品質</dt>
+          <dd className="num text-base font-bold">
+            {reachedQuality} / {snapshot.requiredQuality}
+          </dd>
+        </div>
+      </dl>
+      {snapshot.initialQuality > 0 && (
+        <p className="mt-1.5 text-xs text-[var(--dim)]">
+          品質は初期品質 {snapshot.initialQuality} 込み
+        </p>
+      )}
       {result.certified !== undefined && !provisional && (
         <p className="mt-1 text-xs text-[var(--dim)]">
           {result.certified
@@ -3441,18 +4003,6 @@ function SingleResult({
         {provisional &&
           "深掘りなどの残りの探索で更新されることがあります。"}
       </p>
-      <div className="mt-2 flex flex-wrap gap-2">
-        <button
-          type="button"
-          className={accentBtnCls}
-          onClick={() => onShowInCopyArea(result.steps)}
-        >
-          コピペ欄に反映
-        </button>
-        <button type="button" className={btnCls} onClick={onLoadToManual}>
-          手動構築レシピに送る
-        </button>
-      </div>
     </div>
   );
 }
@@ -3464,6 +4014,7 @@ function RowNum({
   value,
   placeholder,
   field,
+  widthCls,
   onChange,
 }: {
   id: string;
@@ -3472,6 +4023,9 @@ function RowNum({
   value: number | null;
   placeholder?: string;
   field?: Record<string, string | number | boolean | undefined>;
+  /** Replaces inputCls's w-full; recipe figures are sized to their
+   *  digit count instead of the grid cell (2026-12-25). */
+  widthCls?: string;
   onChange: (v: number | null) => void;
 }) {
   return (
@@ -3485,7 +4039,7 @@ function RowNum({
         type="number"
         inputMode="numeric"
         {...field}
-        className={inputCls}
+        className={widthCls ? inputCls.replace("w-full", widthCls) : inputCls}
         value={value === null || Number.isNaN(value) ? "" : value}
         placeholder={placeholder}
         onChange={(e) => {
@@ -3564,8 +4118,6 @@ function GroupResult({
   foodProposalOn,
   skills,
   cosmic,
-  onShowInCopyArea,
-  onLoadToManual,
 }: {
   group: SharedGroupResult;
   groupNumber: number;
@@ -3587,15 +4139,12 @@ function GroupResult({
   foodProposalOn: boolean;
   skills: SkillDef[];
   cosmic: boolean;
-  onShowInCopyArea: (payload: CopyAreaPayload) => void;
-  onLoadToManual: (payload: LoadToManualPayload) => void;
 }) {
   const names = group.recipeIndices.map(
     (i) => recipes[i]?.name ?? `レシピ${i + 1}`,
   );
   const title =
     groupCount > 1 ? `マクロ${groupNumber}：${names.join("＋")}` : names.join("＋");
-  const label = groupLabel(group, recipes, setName);
 
   if (!group.found) {
     return (
@@ -3633,11 +4182,6 @@ function GroupResult({
             );
           })}
         </ul>
-        <p className="mt-1 text-sm">
-          条件を緩める場合の提案：CP上限を上げる、初期品質（HQ素材）を上げる、
-          作業精度・加工精度を上げる、マイスター専用スキルを許可する、
-          最大手数を増やす、のいずれかを試してください。
-        </p>
         {group.closest && (
           <ClosestComboProposal
             sequence={group.closest.sequence}
@@ -3668,54 +4212,53 @@ function GroupResult({
   }
 
   const analysis = group.analysis;
-  // Bottlenecks and waste, for judging 「1つで十分／無駄が多い／分割すべき」.
-  const tightestQuality = analysis.reduce((a, b) =>
-    b.qualityOver < a.qualityOver ? b : a,
-  );
-  const widestQuality = analysis.reduce((a, b) =>
-    b.qualityOver > a.qualityOver ? b : a,
-  );
-  const tightestWindow = analysis.reduce((a, b) =>
-    b.headroomBeforeFinal < a.headroomBeforeFinal ? b : a,
-  );
-  const tightestDurability = analysis.reduce((a, b) =>
-    (b.durabilitySlack ?? Infinity) < (a.durabilitySlack ?? Infinity) ? b : a,
-  );
-  const widestDurability = analysis.reduce((a, b) =>
-    (b.durabilitySlack ?? -Infinity) > (a.durabilitySlack ?? -Infinity)
-      ? b
-      : a,
-  );
-  const maxWasted = Math.max(0, ...analysis.map((a) => a.wastedSteps ?? 0));
-  const widestWasted = analysis.reduce((a, b) =>
-    (b.wastedSteps ?? 0) > (a.wastedSteps ?? 0) ? b : a,
-  );
-  // Step cost of sharing versus each recipe's own macro, for judging
-  // whether this group is worth sharing at all.
-  const stepDiffs = analysis.flatMap((a, k) => {
-    const individual = individualSteps[group.recipeIndices[k] ?? -1] ?? null;
-    return individual === null
-      ? []
-      : [{ name: a.name, diff: group.steps.length - individual }];
-  });
-  const maxStepDiff = stepDiffs.reduce<(typeof stepDiffs)[number] | null>(
-    (a, b) => (a === null || b.diff > a.diff ? b : a),
-    null,
-  );
-  const minStepDiff = stepDiffs.reduce<(typeof stepDiffs)[number] | null>(
-    (a, b) => (a === null || b.diff < a.diff ? b : a),
-    null,
-  );
   // The manual tab simulates one recipe; carry the group's first recipe.
   const firstRecipe = recipes[group.recipeIndices[0] ?? -1];
 
   return (
-    <div className="mt-3 rounded-md bg-[var(--buff-bg)] px-3 py-2">
-      <p className="num text-sm font-bold text-[var(--good)]">
-        {title}：{group.steps.length}手／CP {group.totalCp}（上限 {cpLimit}）
-        ／実行時間 約{formatSeconds(group.timeSeconds)}秒
-      </p>
-      <p className="mt-1 text-sm leading-relaxed">{group.steps.join(" → ")}</p>
+    <div className="mt-4">
+      <p className="text-sm font-bold">{title}</p>
+      {/* Result detail in the design sample's form (step 2.5),
+          same as SingleResult: extra-large step count plus a
+          two-column figure grid; the header flashes when the
+          displayed group changes. The per-recipe analysis blocks
+          below stay as white panels on the supporting pane's
+          washed surface. */}
+      <div
+        key={group.steps.join("|")}
+        className="result-flash mt-1 flex items-baseline gap-3"
+      >
+        <span className="num text-[40px] font-bold leading-[1.1]">
+          {group.steps.length}
+          <span className="text-[17px] font-semibold">手</span>
+        </span>
+        <span className="text-[13px] text-[var(--good)]">見つかりました</span>
+      </div>
+      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5">
+        <div>
+          <dt className="text-xs text-[var(--dim)]">使用CP</dt>
+          <dd className="num text-base font-bold">
+            {group.totalCp} / {cpLimit}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[var(--dim)]">実行時間</dt>
+          <dd className="num text-base font-bold">
+            約{formatSeconds(group.timeSeconds)}秒
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[var(--dim)]">対象レシピ</dt>
+          <dd className="num text-base font-bold">
+            {group.recipeIndices.length}件
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[var(--dim)]">状態</dt>
+          <dd className="text-base font-bold">完了</dd>
+        </div>
+      </dl>
+      <p className="mt-2 text-sm leading-relaxed">{group.steps.join(" → ")}</p>
 
       <div className="mt-2 space-y-1.5">
         {analysis.map((a, k) => {
@@ -3730,31 +4273,6 @@ function GroupResult({
               <span className="font-bold">{a.name}</span>
               <span className="text-[var(--dim)]">
                 （{recipe?.difficulty.label}）
-              </span>
-              <span className="block sm:inline">
-                {" "}
-                工数 {a.reachedProgress}／必要 {a.requiredProgress}
-                （+{a.progressOver}、完成手直前の余裕 {a.headroomBeforeFinal}）
-              </span>
-              {(analysis.length > 1 || (a.wastedSteps ?? 0) > 0) && (
-                <span className="block sm:inline">
-                  {" "}
-                  完成 {a.completeStep ?? "—"}手目／{group.steps.length}手
-                  （空振り {a.wastedSteps ?? "—"}回）
-                </span>
-              )}
-              <span className="block sm:inline">
-                {" "}
-                品質 {a.reachedQuality}／必要 {a.requiredQuality}
-                （+{a.qualityOver}
-                {(recipe?.initialQuality ?? 0) > 0 &&
-                  `、初期品質 ${recipe?.initialQuality} 込み`}
-                ）
-              </span>
-              <span className="block sm:inline">
-                {" "}
-                耐久 必要 {a.requiredDurability ?? "—"}／最大 {a.durabilityMax}
-                （余り {a.durabilitySlack ?? "—"}）
               </span>
               <span className="block">
                 {analysis.length === 1 ? (
@@ -3777,88 +4295,6 @@ function GroupResult({
         })}
       </div>
 
-      {analysis.length > 1 && (
-        <ul className="num mt-2 list-disc space-y-0.5 pl-5 text-sm">
-          <li>
-            品質の余裕が最も小さいレシピ：{tightestQuality.name}（余裕 +{tightestQuality.qualityOver}）
-            ／品質の超過が最大なのは{widestQuality.name}（+{widestQuality.qualityOver}）
-          </li>
-          <li>
-            完成手直前の工数の余裕が最も小さいレシピ：{tightestWindow.name}
-            （完成手直前で必要工数まで残り {tightestWindow.headroomBeforeFinal}）
-            {maxWasted > 0 &&
-              `／末尾はみ出し：空振りの最大は${widestWasted.name}（${widestWasted.wastedSteps}回、${widestWasted.completeStep}手目で完成）`}
-          </li>
-          <li>
-            耐久の余りが最も小さいレシピ：{tightestDurability.name}
-            （余り {tightestDurability.durabilitySlack ?? "—"}）
-            ／耐久の余りの最大は{widestDurability.name}
-            （{widestDurability.durabilitySlack ?? "—"}）
-          </li>
-          {maxStepDiff && minStepDiff && (
-            <li>
-              個別マクロとの手数差：最大は{maxStepDiff.name}（
-              {formatStepDiff(maxStepDiff.diff)}）／最小は{minStepDiff.name}（
-              {formatStepDiff(minStepDiff.diff)}）
-            </li>
-          )}
-        </ul>
-      )}
-
-      <div className="mt-2 flex flex-wrap gap-2">
-        <button
-          type="button"
-          className={accentBtnCls}
-          onClick={() =>
-            onShowInCopyArea({
-              label,
-              name: label,
-              recipes: group.recipeIndices.map((recipeIndex, k) => {
-                const r = recipes[recipeIndex];
-                return {
-                  name: names[k] ?? `レシピ${recipeIndex + 1}`,
-                  recipeLevel: r?.difficulty.label ?? "",
-                  durabilityMax: r?.durabilityMax ?? null,
-                  requiredProgress: r?.requiredProgress ?? null,
-                  requiredQuality: r?.requiredQuality ?? null,
-                  initialQuality: r?.initialQuality || null,
-                };
-              }),
-              steps: group.steps,
-              cosmicSteadyHandAllowed: cosmic,
-              recipe: {
-                recipeLevel: firstRecipe?.difficulty.label ?? "",
-                durabilityMax: firstRecipe?.durabilityMax ?? null,
-                requiredProgress: firstRecipe?.requiredProgress ?? null,
-                requiredQuality: firstRecipe?.requiredQuality ?? null,
-                initialQuality: firstRecipe?.initialQuality || null,
-              },
-            })
-          }
-        >
-          コピペ欄に反映
-        </button>
-        <button
-          type="button"
-          className={btnCls}
-          onClick={() =>
-            onLoadToManual({
-              name: label,
-              steps: group.steps,
-              cosmicSteadyHandAllowed: cosmic,
-              recipe: {
-                recipeLevel: firstRecipe?.difficulty.label ?? "",
-                durabilityMax: firstRecipe?.durabilityMax ?? null,
-                requiredProgress: firstRecipe?.requiredProgress ?? null,
-                requiredQuality: firstRecipe?.requiredQuality ?? null,
-                initialQuality: firstRecipe?.initialQuality || null,
-              },
-            })
-          }
-        >
-          手動構築レシピに送る
-        </button>
-      </div>
     </div>
   );
 }

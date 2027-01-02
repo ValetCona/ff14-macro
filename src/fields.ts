@@ -29,6 +29,7 @@ export const FIELDS = {
     cp: int(0, 9999),
     craftsmanship: int(0, 99999),
     control: int(0, 99999),
+    classLevel: int(1, 100),
   },
   saveStatProfile: {
     food: effectFields,

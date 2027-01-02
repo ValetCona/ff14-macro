@@ -69,6 +69,11 @@ const profileSchema = z.object({
   baseCp: z.number().int().min(0).max(9999),
   baseCraftsmanship: z.number().int().min(0).max(99999),
   baseControl: z.number().int().min(0).max(99999),
+  // Crafter class level: drives the difficulty factor rule (base
+  // factors apply only at or below the recipe's level). Profiles
+  // saved before the field existed read as the level cap, which
+  // reproduces the previous behaviour exactly.
+  classLevel: z.number().int().min(1).max(100).default(100),
   food: effectSchema,
   medicine: effectSchema,
   foodOn: z.boolean(),
@@ -100,11 +105,16 @@ const macroSchema = z.object({
   cp: z.number(),
   craftsmanship: z.number(),
   control: z.number(),
+  // Macros saved before the field existed read as the level cap.
+  classLevel: z.number().int().min(1).max(100).default(100),
   durabilityMax: z.number(),
   requiredProgress: z.number().nullable(),
   requiredQuality: z.number().nullable(),
   initialQuality: z.number().nullable(),
   cosmicSteadyHandAllowed: z.boolean(),
+  // Added after macros already existed; older stored macros and
+  // backups read as Meister skills not allowed.
+  meisterAllowed: z.boolean().default(false),
   foodOn: z.boolean(),
   medicineOn: z.boolean(),
   steps: z.array(z.string()),
@@ -131,6 +141,9 @@ const difficultySchema = z.object({
   progFactor: z.number(),
   qualDiv: z.number(),
   qualFactor: z.number(),
+  // The recipe's 製作Lv: the base factors apply only while the
+  // crafter's class level is at or below it.
+  level: z.number(),
 });
 
 const recipeSetItemSchema = z.object({
@@ -155,6 +168,7 @@ const recipeSetSchema = z.object({
   cp: z.number().int().min(0).max(9999).nullable().default(null),
   craftsmanship: z.number().int().min(0).max(99999).nullable().default(null),
   control: z.number().int().min(0).max(99999).nullable().default(null),
+  classLevel: z.number().int().min(1).max(100).nullable().default(null),
   foodOn: z.boolean().nullable().default(null),
   medicineOn: z.boolean().nullable().default(null),
   items: z.array(recipeSetItemSchema),
@@ -190,11 +204,13 @@ const macroInputSchema = z.object({
   cp: z.number().int().min(0).max(9999),
   craftsmanship: z.number().int().min(0).max(99999),
   control: z.number().int().min(0).max(99999),
+  classLevel: z.number().int().min(1).max(100).default(100),
   durabilityMax: z.number().int().min(0).max(999),
   requiredProgress: z.number().int().min(0).max(999999).nullable(),
   requiredQuality: z.number().int().min(0).max(999999).nullable(),
   initialQuality: z.number().int().min(0).max(999999).nullable(),
   cosmicSteadyHandAllowed: z.boolean(),
+  meisterAllowed: z.boolean().default(false),
   foodOn: z.boolean(),
   medicineOn: z.boolean(),
   steps: z.array(z.string().max(40)).max(60),
@@ -229,6 +245,7 @@ const recipeSetInputSchema = z.object({
   cp: z.number().int().min(0).max(9999).nullable().default(null),
   craftsmanship: z.number().int().min(0).max(99999).nullable().default(null),
   control: z.number().int().min(0).max(99999).nullable().default(null),
+  classLevel: z.number().int().min(1).max(100).nullable().default(null),
   foodOn: z.boolean().nullable().default(null),
   medicineOn: z.boolean().nullable().default(null),
   items: z.array(recipeSetItemSchema).min(1).max(30),
@@ -258,6 +275,13 @@ const importDataSchema = z.object({
           .nullable()
           .default(null),
         control: z.number().int().min(0).max(99999).nullable().default(null),
+        classLevel: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .nullable()
+          .default(null),
         foodOn: z.boolean().nullable().default(null),
         medicineOn: z.boolean().nullable().default(null),
         items: z.array(recipeSetItemSchema).min(1).max(30),
@@ -302,44 +326,77 @@ function defaultDocument(): StoredDocument {
 // Legacy difficulty labels: high-difficulty recipes carried ＋ until
 // 2026-12-14 and now carry ◆ (after the game's expert-recipe diamond
 // mark), and Lv100 / Lv90 normal ★1–★4 were listed per star count
-// until the same day and are now aggregated into 100★〜★★★★ /
+// until the same day and were aggregated into 100★〜★★★★ /
 // 90★〜★★★★ / 80★〜★★★★ / 70★〜★★★★ / 50★〜★★★★ (Lv80 expert ★1–★5◆ likewise into
-// 80◆). Anything stored or imported with an old label is
-// normalized on the way in.
+// 80◆). The 2026-12-30 class-level rework split those aggregates
+// (except at Lv100, where ★1–★4 share one factor set) into ★★〜★★★★
+// and ★ entries, because their base factors differ; an old aggregate
+// label maps to the ★★〜★★★★ side (the conservative direction: it
+// never overstates efficiency). Since 2027-01-02 the canonical
+// labels carry a half-width space after the level (the official
+// notation), so every unspaced label also maps to its spaced form.
+// Anything stored or imported with an old label is normalized on
+// the way in.
 const LEGACY_DIFFICULTY_LABELS: Record<string, string> = {
-  "100★": "100★〜★★★★",
-  "100★★": "100★〜★★★★",
-  "100★★★": "100★〜★★★★",
-  "100★★★★": "100★〜★★★★",
-  "100★★★★＋": "100★★★★◆",
-  "100＋": "100◆",
-  "90★": "90★〜★★★★",
-  "90★★": "90★〜★★★★",
-  "90★★★": "90★〜★★★★",
-  "90★★★★": "90★〜★★★★",
-  "90＋": "90◆",
-  "80★": "80★〜★★★★",
-  "80★★": "80★〜★★★★",
-  "80★★★": "80★〜★★★★",
-  "80★★★★": "80★〜★★★★",
-  "80★◆": "80◆",
-  "80★★◆": "80◆",
-  "80★★★◆": "80◆",
-  "80★★★★◆": "80◆",
-  "80★★★★★◆": "80◆",
-  "80＋": "80◆",
-  "70★": "70★〜★★★★",
-  "70★★": "70★〜★★★★",
-  "70★★★": "70★〜★★★★",
-  "70★★★★": "70★〜★★★★",
-  "50★": "50★〜★★★★",
-  "50★★": "50★〜★★★★",
-  "50★★★": "50★〜★★★★",
-  "50★★★★": "50★〜★★★★",
+  // Per-star labels and ＋ labels from before the 2026-12-30 split:
+  // the aggregate side they belonged to (per-star ★★ and up map to
+  // the ★★〜★★★★ side; ★5 expert labels fold into ◆).
+  "100★": "100 ★〜★★★★",
+  "100★★": "100 ★〜★★★★",
+  "100★★★": "100 ★〜★★★★",
+  "100★★★★": "100 ★〜★★★★",
+  "100★★★★＋": "100 ★★★★◆",
+  "100＋": "100 ◆",
+  "90★★": "90 ★★〜★★★★",
+  "90★★★": "90 ★★〜★★★★",
+  "90★★★★": "90 ★★〜★★★★",
+  "90＋": "90 ◆",
+  "80★★": "80 ★★〜★★★★",
+  "80★★★": "80 ★★〜★★★★",
+  "80★★★★": "80 ★★〜★★★★",
+  "80★◆": "80 ◆",
+  "80★★◆": "80 ◆",
+  "80★★★◆": "80 ◆",
+  "80★★★★◆": "80 ◆",
+  "80★★★★★◆": "80 ◆",
+  "80＋": "80 ◆",
+  "70★★": "70 ★★〜★★★★",
+  "70★★★": "70 ★★〜★★★★",
+  "70★★★★": "70 ★★〜★★★★",
+  "60★★": "60 ★★〜★★★★",
+  "60★★★": "60 ★★〜★★★★",
+  "60★★★★": "60 ★★〜★★★★",
+  "50★★": "50 ★★〜★★★★",
+  "50★★★": "50 ★★〜★★★★",
+  "50★★★★": "50 ★★〜★★★★",
   "50": "50以下",
+  // Pre-split aggregates: the ★★〜★★★★ side (conservative).
+  "90★〜★★★★": "90 ★★〜★★★★",
+  "80★〜★★★★": "80 ★★〜★★★★",
+  "70★〜★★★★": "70 ★★〜★★★★",
+  "60★〜★★★★": "60 ★★〜★★★★",
+  "50★〜★★★★": "50 ★★〜★★★★",
+  // Unspaced labels, replaced 2027-01-02 by the official-style
+  // notation (a half-width space after the level, ◆ after the
+  // stars, as in the Lodestone recipe database).
+  "100★★★★◆": "100 ★★★★◆",
+  "100◆": "100 ◆",
+  "100★〜★★★★": "100 ★〜★★★★",
+  "90◆": "90 ◆",
+  "90★★〜★★★★": "90 ★★〜★★★★",
+  "90★": "90 ★",
+  "80◆": "80 ◆",
+  "80★★〜★★★★": "80 ★★〜★★★★",
+  "80★": "80 ★",
+  "70★★〜★★★★": "70 ★★〜★★★★",
+  "70★": "70 ★",
+  "60★★〜★★★★": "60 ★★〜★★★★",
+  "60★": "60 ★",
+  "50★★〜★★★★": "50 ★★〜★★★★",
+  "50★": "50 ★",
 };
 
-function normalizeDifficultyLabel(label: string): string {
+export function normalizeDifficultyLabel(label: string): string {
   return LEGACY_DIFFICULTY_LABELS[label] ?? label;
 }
 
@@ -349,9 +406,9 @@ function normalizeDifficultyLabel(label: string): string {
  *  null for anything unrecognized, which the caller treats as
  *  "start fresh" rather than guessing. Either way, the skill /
  *  difficulty values are replaced with the fixed ones and legacy
- *  difficulty labels in saved data are normalized (＋ to ◆, Lv100 /
- *  Lv90 / Lv80 / Lv70 / Lv50 per-star labels to 100★〜★★★★ /
- *  90★〜★★★★ / 80★〜★★★★ / 70★〜★★★★ / 50★〜★★★★, Lv80 expert
+ *  difficulty labels in saved data are normalized (＋ to ◆, Lv100
+ *  per-star labels to 100★〜★★★★, the old ★〜★★★★ aggregates and
+ *  per-star ★★–★★★★ labels to the ★★〜★★★★ entries, Lv80 expert
  *  per-star labels to 80◆, plain 50 to 50以下). */
 let stepDiffMigrated = false;
 function migrateStored(raw: unknown): StoredDocument | null {
@@ -529,6 +586,7 @@ export const api = {
       cp: input.cp,
       craftsmanship: input.craftsmanship,
       control: input.control,
+      classLevel: input.classLevel,
       foodOn: input.foodOn,
       medicineOn: input.medicineOn,
       items: input.items.map((item) => ({

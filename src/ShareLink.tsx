@@ -16,16 +16,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  effectiveDifficulty,
   reverseRequirements,
   type DifficultyDef,
   type SkillDef,
 } from "./calc";
 import { copyText } from "./clipboard";
-import { Note } from "./Note";
 import { buildShareUrl, type ShareSnapshot } from "./share";
 
 const btnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-sm text-[var(--text)] disabled:opacity-50";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-50";
 
 // X official Share Button look: black pill, white bold "Post" with
 // the X logo. The pale border in dark mode keeps the black pill
@@ -117,8 +117,11 @@ function requiredStatsLine(
   difficulties: DifficultyDef[],
 ): string | null {
   if (!snapshot.steps.some((s) => s !== "")) return null;
-  const difficulty = difficulties.find((d) => d.label === snapshot.recipeLevel);
-  if (!difficulty) return null;
+  const found = difficulties.find((d) => d.label === snapshot.recipeLevel);
+  if (!found) return null;
+  // The snapshot's own class level decides the factor rule (links
+  // written before the field existed read as the level cap).
+  const difficulty = effectiveDifficulty(found, snapshot.classLevel ?? 100);
   const eff = effectiveStats(snapshot);
   const reverse = reverseRequirements(
     {
@@ -301,7 +304,7 @@ export function ShareLinkButton({
           ref={fallbackRef}
           id={`${idPrefix}-share-url`}
           aria-label="共有リンク"
-          className="w-full min-w-0 rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1.5 font-mono text-xs text-[var(--text)]"
+          className="w-full min-w-0 rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-2 py-1.5 font-mono text-xs text-[var(--text)]"
           readOnly
           value={fallbackUrl}
           onFocus={(e) => e.currentTarget.select()}
@@ -311,15 +314,3 @@ export function ShareLinkButton({
   );
 }
 
-export function ShareLinkNote() {
-  return (
-    <Note label="共有リンクの仕様">
-      ステータス・食事／薬品・レシピ条件・手順を圧縮してリンク末尾（#以降）に埋め込みます。
-      サーバーには保存されず、開いた側では手動構築タブに未保存の新規マクロとして表示されます
-      （保存済みマクロや自分のステータス設定は上書きされません）。
-      黒い「Post」ボタンは、マクロ名・レシピ条件・必要能力値（逆算。逆算できない場合は
-      食事・薬品込みの実効ステータス）と共有リンクを入力済みにしたXの投稿画面を
-      新しいタブで開きます。文字数がはみ出す場合は投稿画面で削ってください。
-    </Note>
-  );
-}

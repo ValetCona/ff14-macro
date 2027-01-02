@@ -8,13 +8,12 @@
 import { useRef, useState, type Ref } from "react";
 import type { SkillDef } from "./calc";
 import { copyText } from "./clipboard";
-import { Note } from "./Note";
 
 const inputCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--text)]";
 
 const smallBtnCls =
-  "rounded-md border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] disabled:opacity-40";
+  "rounded-md border border-[var(--border-strong)] bg-[var(--surface-alt)] px-2 py-1 text-xs text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-40";
 
 // Wait values come from the skill master and may be fractional (e.g. 2.5);
 // trim floating-point noise for <wait.X> and time displays.
@@ -120,33 +119,44 @@ export function MacroTextSection({
       }`}
     >
       <div className="mb-1 flex flex-wrap items-center gap-x-4 gap-y-1">
-        <h2 className="text-base font-bold">
+        <h2 className="text-[13px] font-bold text-[var(--dim)]">
           {title}
           {chunks.length > 1 && `（${chunks.length}個に分割／1マクロ15行まで）`}
         </h2>
-        <span className="flex items-center gap-2">
-          <input
-            id={`${idPrefix}-macro-split-se`}
-            type="checkbox"
-            checked={splitSeOn}
-            onChange={(e) => onSplitSeChange(e.target.checked)}
-          />
-          <label
-            htmlFor={`${idPrefix}-macro-split-se`}
-            className="text-sm font-bold"
+        {/* One switch for the whole macro text (DESIGN.md §11 #6):
+            the setting's unit is the copy-paste area as a whole, not
+            each 15-line frame. A switch is a legitimate --radius-full
+            use (the shape itself carries the meaning). */}
+        <button
+          type="button"
+          role="switch"
+          id={`${idPrefix}-macro-split-se`}
+          aria-checked={splitSeOn}
+          onClick={() => onSplitSeChange(!splitSeOn)}
+          className="flex items-center gap-2"
+        >
+          <span
+            aria-hidden="true"
+            className={`relative h-6 w-11 flex-none rounded-full transition-colors ${
+              splitSeOn
+                ? "bg-[var(--accent)]"
+                : "border border-[var(--border-strong)] bg-[var(--surface-alt)]"
+            }`}
           >
-            マクロ分割SE（効果音）
-          </label>
-        </span>
+            <span
+              className={`absolute top-1/2 h-5 w-5 -translate-y-1/2 rounded-full transition-all ${
+                splitSeOn
+                  ? "left-[22px] bg-[var(--on-accent)]"
+                  : "left-[2px] bg-[var(--dim)]"
+              }`}
+            />
+          </span>
+          <span className="text-sm font-bold">マクロ分割SE（効果音）</span>
+        </button>
       </div>
       {sourceLabel && chunks.length > 0 && (
         <p className="mb-1 text-sm text-[var(--dim)]">{sourceLabel}</p>
       )}
-      <Note label="マクロ分割SE（効果音）の仕様" className="mb-2">
-        オンにすると、各マクロの末尾に効果音を鳴らす「/echo 次へ
-        &lt;se.7&gt;」（最後のマクロは「/echo 終了
-        &lt;se.7&gt;」）を追加し、効果音の行を含めて15行以内になるよう分割します。設定は保存され、手動構築・自動構築で共通です。
-      </Note>
       {chunks.length === 0 && (
         <p className="text-sm text-[var(--dim)]">{emptyText}</p>
       )}
@@ -177,8 +187,9 @@ export function MacroTextSection({
               textareaRefs.current[ci] = el;
             }}
             aria-label={`マクロ${ci + 1}のテキスト`}
-            className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-sm text-[var(--text)]"
+            className="w-full overflow-x-auto whitespace-pre rounded-[var(--radius-sm)] border-[1.5px] border-[var(--border-strong)] bg-[var(--surface)] p-3 font-mono text-[12.5px] leading-[1.7] text-[var(--text)]"
             rows={chunkLines.length}
+            wrap="off"
             readOnly
             value={chunkLines.join("\n")}
             onFocus={(e) => e.currentTarget.select()}
@@ -190,12 +201,10 @@ export function MacroTextSection({
 }
 
 /** 製作計画 for the macro in the copy-paste area: total time for N
- *  crafts and how many fit in one food / medicine duration. The
- *  per-cycle overhead (製作開始 press to next 製作開始 available,
+ *  crafts and how many fit in a given number of minutes. The
+ *  per-cycle interval (製作開始 press to next 製作開始 available,
  *  minus macro execution) defaults to 4s from a measured mean of
- *  about 3.7s (2026-12-18) and is adjustable. Food duration takes
- *  the カンパニーアクション 食事効果時間延長 grade and a refill
- *  (継ぎ足し, doubling) into account; medicine is 15 minutes. */
+ *  about 3.7s (2026-12-18) and is adjustable. */
 export function ProductionPlan({
   steps,
   skills,
@@ -205,95 +214,101 @@ export function ProductionPlan({
 }) {
   const [count, setCount] = useState("10");
   const [overhead, setOverhead] = useState("4");
-  const [extension, setExtension] = useState("0");
-  const [refill, setRefill] = useState(false);
+  const [minutes, setMinutes] = useState("30");
   const byName = new Map(skills.map((sk) => [sk.name, sk]));
   const macroSeconds = steps.reduce(
     (sum, name) => sum + (byName.get(name)?.waitSeconds ?? 2),
     0,
   );
-  const overheadSeconds = Math.max(0, Number(overhead) || 0);
-  const cycleSeconds = macroSeconds + overheadSeconds;
+  const intervalSeconds = Math.max(0, Number(overhead) || 0);
   const n = Math.max(0, Math.floor(Number(count) || 0));
-  const totalSeconds = n * cycleSeconds;
-  const foodMinutes = (30 + Number(extension)) * (refill ? 2 : 1);
-  const perFood = Math.floor((foodMinutes * 60) / cycleSeconds);
-  const perMedicine = Math.floor((15 * 60) / cycleSeconds);
+  // Total time for n crafts: the interval falls BETWEEN crafts, so
+  // it is paid n-1 times, not n (2026-12-31, user).
+  const totalFor = (k: number) =>
+    k <= 0 ? 0 : k * macroSeconds + (k - 1) * intervalSeconds;
+  const totalSeconds = totalFor(n);
+  // How many crafts fit in the given minutes under the same formula.
+  const budgetSeconds = Math.max(0, Number(minutes) || 0) * 60;
+  const fits =
+    macroSeconds > 0
+      ? Math.floor(
+          (budgetSeconds + intervalSeconds) / (macroSeconds + intervalSeconds),
+        )
+      : 0;
   const fmtDuration = (seconds: number) => {
     const m = Math.floor(seconds / 60);
     const sec = Math.round(seconds % 60);
     return m > 0 ? `約${m}分${sec}秒` : `約${sec}秒`;
   };
+  const rowCls =
+    "flex items-baseline justify-between gap-3 border-t border-[var(--border-subtle)] py-1.5";
   return (
-    <section
-      aria-label="製作計画"
-      className="mt-4 rounded-lg border border-[var(--border)] p-3"
-    >
+    <section aria-label="製作計画" className="mt-4">
       <details>
-        <summary className="cursor-pointer text-base font-bold">
+        <summary className="cursor-pointer text-sm font-bold">
           製作計画
         </summary>
-        <div className="num mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-          <label className="flex items-center gap-1">
-            回数
-            <input
-              type="number"
-              min={0}
-              className={`${inputCls} w-20`}
-              value={count}
-              onChange={(e) => setCount(e.target.value)}
-            />
-          </label>
-          <label className="flex items-center gap-1">
-            製作間インターバル（秒）
-            <input
-              type="number"
-              min={0}
-              step="0.5"
-              className={`${inputCls} w-20`}
-              value={overhead}
-              onChange={(e) => setOverhead(e.target.value)}
-            />
-          </label>
-          <label className="flex items-center gap-1">
-            食事効果時間延長
-            <select
-              className={inputCls}
-              value={extension}
-              onChange={(e) => setExtension(e.target.value)}
-            >
-              <option value="0">なし</option>
-              <option value="5">Ⅰ（+5分）</option>
-              <option value="10">Ⅱ（+10分）</option>
-              <option value="15">Ⅲ（+15分）</option>
-            </select>
-          </label>
-          <label className="flex items-center gap-1">
-            <input
-              type="checkbox"
-              checked={refill}
-              onChange={(e) => setRefill(e.target.checked)}
-            />
-            食事を継ぎ足す（2倍）
-          </label>
-        </div>
-        <p className="mt-1 text-xs text-[var(--dim)]">
-          製作間インターバルの初期値は4秒です。
-        </p>
-        <ul className="num mt-2 space-y-0.5 text-sm">
-          <li>
-            1回あたり {formatSeconds(cycleSeconds)}秒（マクロ実行{" "}
-            {formatSeconds(macroSeconds)}秒＋インターバル{" "}
-            {formatSeconds(overheadSeconds)}秒）
-          </li>
-          <li>
-            {n}回で {fmtDuration(totalSeconds)}
-          </li>
-          <li>
-            食事1回分（{foodMinutes}分）で {perFood}回／薬品1回分（15分）で{" "}
-            {perMedicine}回
-          </li>
-        </ul>
+        {/* Inputs live inside the table itself (2026-12-31, user):
+            one glance shows what each figure means and which input
+            drives it. The old food-duration extension / refill
+            controls are gone — the minutes row covers them (type 35
+            / 40 / 45 or 60 for a refilled food). */}
+        <dl className="num mt-2 text-sm">
+          <div className={rowCls}>
+            <dt className="shrink-0 text-[var(--dim)]">製作1回あたり</dt>
+            <dd className="text-right">
+              <strong>{formatSeconds(macroSeconds)}秒</strong>
+            </dd>
+          </div>
+          <div className={rowCls}>
+            <dt className="flex shrink-0 items-baseline gap-1 text-[var(--dim)]">
+              製作
+              <input
+                type="number"
+                min={0}
+                aria-label="製作回数"
+                className={`${inputCls} w-14 py-0.5 text-right`}
+                value={count}
+                onChange={(e) => setCount(e.target.value)}
+              />
+              回
+            </dt>
+            <dd className="text-right">
+              <strong>{fmtDuration(totalSeconds)}</strong>
+            </dd>
+          </div>
+          <div className={rowCls}>
+            <dt className="flex shrink-0 items-baseline gap-1 text-[var(--dim)]">
+              <input
+                type="number"
+                min={0}
+                aria-label="分"
+                className={`${inputCls} w-14 py-0.5 text-right`}
+                value={minutes}
+                onChange={(e) => setMinutes(e.target.value)}
+              />
+              分あたり
+            </dt>
+            <dd className="text-right">
+              <strong>{macroSeconds > 0 ? `${fits}回` : "—"}</strong>
+            </dd>
+          </div>
+          <div className={rowCls}>
+            <dt className="shrink-0 text-[var(--dim)]">設定：インターバル</dt>
+            <dd className="flex items-baseline gap-1 text-right">
+              <input
+                type="number"
+                min={0}
+                step="0.5"
+                aria-label="製作間インターバル（秒）"
+                className={`${inputCls} w-14 py-0.5 text-right`}
+                value={overhead}
+                onChange={(e) => setOverhead(e.target.value)}
+              />
+              秒
+            </dd>
+          </div>
+        </dl>
       </details>
     </section>
   );
