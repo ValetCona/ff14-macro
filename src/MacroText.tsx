@@ -201,12 +201,10 @@ export function MacroTextSection({
 }
 
 /** 製作計画 for the macro in the copy-paste area: total time for N
- *  crafts and how many fit in one food / medicine duration. The
- *  per-cycle overhead (製作開始 press to next 製作開始 available,
+ *  crafts and how many fit in a given number of minutes. The
+ *  per-cycle interval (製作開始 press to next 製作開始 available,
  *  minus macro execution) defaults to 4s from a measured mean of
- *  about 3.7s (2026-12-18) and is adjustable. Food duration takes
- *  the カンパニーアクション 食事効果時間延長 grade and a refill
- *  (継ぎ足し, doubling) into account; medicine is 15 minutes. */
+ *  about 3.7s (2026-12-18) and is adjustable. */
 export function ProductionPlan({
   steps,
   skills,
@@ -245,9 +243,9 @@ export function ProductionPlan({
   const rowCls =
     "flex items-baseline justify-between gap-3 border-t border-[var(--border-subtle)] py-1.5";
   return (
-    <section aria-label="製作計画" className="mt-6">
+    <section aria-label="製作計画" className="mt-4">
       <details>
-        <summary className="cursor-pointer text-[13px] font-bold text-[var(--dim)]">
+        <summary className="cursor-pointer text-sm font-bold">
           製作計画
         </summary>
         {/* Inputs live inside the table itself (2026-12-31, user):

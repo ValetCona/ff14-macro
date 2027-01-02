@@ -332,43 +332,71 @@ function defaultDocument(): StoredDocument {
 // (except at Lv100, where ★1–★4 share one factor set) into ★★〜★★★★
 // and ★ entries, because their base factors differ; an old aggregate
 // label maps to the ★★〜★★★★ side (the conservative direction: it
-// never overstates efficiency), while the old per-star ★ label now
-// matches the ★ entry as-is and needs no mapping. Anything stored
-// or imported with an old label is normalized on the way in.
+// never overstates efficiency). Since 2027-01-02 the canonical
+// labels carry a half-width space after the level (the official
+// notation), so every unspaced label also maps to its spaced form.
+// Anything stored or imported with an old label is normalized on
+// the way in.
 const LEGACY_DIFFICULTY_LABELS: Record<string, string> = {
-  "100★": "100★〜★★★★",
-  "100★★": "100★〜★★★★",
-  "100★★★": "100★〜★★★★",
-  "100★★★★": "100★〜★★★★",
-  "100★★★★＋": "100★★★★◆",
-  "100＋": "100◆",
-  "90★〜★★★★": "90★★〜★★★★",
-  "90★★": "90★★〜★★★★",
-  "90★★★": "90★★〜★★★★",
-  "90★★★★": "90★★〜★★★★",
-  "90＋": "90◆",
-  "80★〜★★★★": "80★★〜★★★★",
-  "80★★": "80★★〜★★★★",
-  "80★★★": "80★★〜★★★★",
-  "80★★★★": "80★★〜★★★★",
-  "80★◆": "80◆",
-  "80★★◆": "80◆",
-  "80★★★◆": "80◆",
-  "80★★★★◆": "80◆",
-  "80★★★★★◆": "80◆",
-  "80＋": "80◆",
-  "70★〜★★★★": "70★★〜★★★★",
-  "70★★": "70★★〜★★★★",
-  "70★★★": "70★★〜★★★★",
-  "70★★★★": "70★★〜★★★★",
-  "50★〜★★★★": "50★★〜★★★★",
-  "50★★": "50★★〜★★★★",
-  "50★★★": "50★★〜★★★★",
-  "50★★★★": "50★★〜★★★★",
+  // Per-star labels and ＋ labels from before the 2026-12-30 split:
+  // the aggregate side they belonged to (per-star ★★ and up map to
+  // the ★★〜★★★★ side; ★5 expert labels fold into ◆).
+  "100★": "100 ★〜★★★★",
+  "100★★": "100 ★〜★★★★",
+  "100★★★": "100 ★〜★★★★",
+  "100★★★★": "100 ★〜★★★★",
+  "100★★★★＋": "100 ★★★★◆",
+  "100＋": "100 ◆",
+  "90★★": "90 ★★〜★★★★",
+  "90★★★": "90 ★★〜★★★★",
+  "90★★★★": "90 ★★〜★★★★",
+  "90＋": "90 ◆",
+  "80★★": "80 ★★〜★★★★",
+  "80★★★": "80 ★★〜★★★★",
+  "80★★★★": "80 ★★〜★★★★",
+  "80★◆": "80 ◆",
+  "80★★◆": "80 ◆",
+  "80★★★◆": "80 ◆",
+  "80★★★★◆": "80 ◆",
+  "80★★★★★◆": "80 ◆",
+  "80＋": "80 ◆",
+  "70★★": "70 ★★〜★★★★",
+  "70★★★": "70 ★★〜★★★★",
+  "70★★★★": "70 ★★〜★★★★",
+  "60★★": "60 ★★〜★★★★",
+  "60★★★": "60 ★★〜★★★★",
+  "60★★★★": "60 ★★〜★★★★",
+  "50★★": "50 ★★〜★★★★",
+  "50★★★": "50 ★★〜★★★★",
+  "50★★★★": "50 ★★〜★★★★",
   "50": "50以下",
+  // Pre-split aggregates: the ★★〜★★★★ side (conservative).
+  "90★〜★★★★": "90 ★★〜★★★★",
+  "80★〜★★★★": "80 ★★〜★★★★",
+  "70★〜★★★★": "70 ★★〜★★★★",
+  "60★〜★★★★": "60 ★★〜★★★★",
+  "50★〜★★★★": "50 ★★〜★★★★",
+  // Unspaced labels, replaced 2027-01-02 by the official-style
+  // notation (a half-width space after the level, ◆ after the
+  // stars, as in the Lodestone recipe database).
+  "100★★★★◆": "100 ★★★★◆",
+  "100◆": "100 ◆",
+  "100★〜★★★★": "100 ★〜★★★★",
+  "90◆": "90 ◆",
+  "90★★〜★★★★": "90 ★★〜★★★★",
+  "90★": "90 ★",
+  "80◆": "80 ◆",
+  "80★★〜★★★★": "80 ★★〜★★★★",
+  "80★": "80 ★",
+  "70★★〜★★★★": "70 ★★〜★★★★",
+  "70★": "70 ★",
+  "60★★〜★★★★": "60 ★★〜★★★★",
+  "60★": "60 ★",
+  "50★★〜★★★★": "50 ★★〜★★★★",
+  "50★": "50 ★",
 };
 
-function normalizeDifficultyLabel(label: string): string {
+export function normalizeDifficultyLabel(label: string): string {
   return LEGACY_DIFFICULTY_LABELS[label] ?? label;
 }
 

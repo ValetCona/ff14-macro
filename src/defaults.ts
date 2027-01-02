@@ -6,39 +6,39 @@
 // waitSeconds is the macro <wait.X> value per skill (作業/加工/耐久回復
 // = 3, バフ/その他 = 2, except 匠の絶技 / クイックイノベーション /
 // 経過観察 / 秘訣 / 一心不乱 at 3, as published macros commonly write
-// them). Difficulties are in descending order (100★★★★◆, 100◆, then
-// Lv100 normal 100★〜★★★★ and 100). At Lv100 the coefficient
+// them). Difficulties are in descending order (100 ★★★★◆, 100 ◆, then
+// Lv100 normal 100 ★〜★★★★ and 100). At Lv100 the coefficient
 // depends on the 「高難易度レシピ」 marking, not the star count
 // (verified in-game, 2026-12-14): normal 100 and ★1–★4 share one
 // set (A17/B0.9, C15/D0.75), the starred ones aggregated into the
-// single 100★〜★★★★ entry (Cosmic Exploration normal included; the
+// single 100 ★〜★★★★ entry (Cosmic Exploration normal included; the
 // per-star labels used until 2026-12-14 are normalized in api.ts;
 // no Lv100 ★5 normal recipe exists, so
-// no 100★★★★★). High-difficulty recipes share A18/B1, C18/D1 and are
-// aggregated into 100◆ regardless of star count (Cosmic EX and the
+// no 100 ★★★★★). High-difficulty recipes share A18/B1, C18/D1 and are
+// aggregated into 100 ◆ regardless of star count (Cosmic EX and the
 // ★5 expert ルインド・アクアダクトの金属材 alike). The exception is
-// 100★★★★◆ (Cosmic EX+ ★4 high-difficulty: A17/B1, C15/D1).
+// 100 ★★★★◆ (Cosmic EX+ ★4 high-difficulty: A17/B1, C15/D1).
 // Lv90 normal recipes likewise share one set across 90 and ★1–★4,
-// aggregated into 90★〜★★★★ (verified in-game 2026-12-14:
+// aggregated into 90 ★〜★★★★ (verified in-game 2026-12-14:
 // 作業精度 5886 / 加工精度 5058 gave progress 454 / quality 474 per
 // 100 efficiency for ★なし〜★★★★ alike, i.e. A13/B1, C11.5/D1 with
-// no attenuation — the B0.9/D0.8 (90) and B0.8/D0.7 (90★★) factors
+// no attenuation — the B0.9/D0.8 (90) and B0.8/D0.7 (90 ★★) factors
 // carried over from the cited source did not match the in-game
-// values and were corrected; 90◆ measured 329 / 316, confirming
+// values and were corrected; 90 ◆ measured 329 / 316, confirming
 // A18/B1, C18/D1). The per-star Lv90 labels are normalized in api.ts
 // like the Lv100 ones.
 // Lv80 likewise: normal recipes share one set across 80 and ★1–★4,
-// aggregated into 80★〜★★★★, and high-difficulty recipes into 80◆
+// aggregated into 80 ★〜★★★★, and high-difficulty recipes into 80 ◆
 // regardless of star count (verified in-game 2026-12-14: 作業精度
 // 5886 / 加工精度 5058 gave progress 537 / quality 597 per 100
 // efficiency for Lv80 ★なし〜★★★★ alike, i.e. A11/B1, C9/D1, and
 // 422 / 424 for the ★4 / ★5 expert recipes — リスプレンデントツール
 // and スカイスチールツール materials — i.e. A14/B1, C13/D1, matching
-// the existing 80 / 80◆ values). The per-star Lv80 labels (normal
+// the existing 80 / 80 ◆ values). The per-star Lv80 labels (normal
 // ★1–★4 and expert ★1–★5◆) are normalized in api.ts like the
 // Lv100 / Lv90 ones.
 // Lv70 normal recipes likewise share one set across 70 and ★1–★4,
-// aggregated into 70★〜★★★★ (verified in-game 2026-12-14:
+// aggregated into 70 ★〜★★★★ (verified in-game 2026-12-14:
 // 作業精度 5886 / 加工精度 5058 gave progress 656 / quality 757 per
 // 100 efficiency for Lv70 ★なし and ★★★★ alike, i.e. A9/B1, C7/D1,
 // matching the existing 70 values). The per-star Lv70 labels are
@@ -47,11 +47,11 @@
 // Lv50 ★1–★4 all measure the same (verified in-game 2026-12-14:
 // 作業精度 5886 / 加工精度 5058 gave progress 1179 / quality 1721 per
 // 100 efficiency, i.e. A5/B1, C3/D1, matching the existing 50
-// values), so the bottom of the list is 50★〜★★★★ and 50以下 (the
+// values), so the bottom of the list is 50 ★〜★★★★ and 50以下 (the
 // old plain 50 label, renamed since it covers every level up to 50).
 // The old 50 and per-star Lv50 labels are normalized in api.ts like
 // the Lv100 / Lv90 / Lv80 / Lv70 ones.
-// High-difficulty labels carry ◆ (100◆ / 90◆ / 80◆), after the
+// High-difficulty labels carry ◆ (100 ◆ / 90 ◆ / 80 ◆), after the
 // game's own expert-recipe diamond mark (they used ＋ until
 // 2026-12-14; stored labels are normalized in api.ts).
 //
@@ -66,12 +66,12 @@
 // in-band measurements on 2026-12-29/30 (Lv85 / Lv90 crafters on
 // Lv90 recipes) confirmed those factors do apply in-band. Star
 // groups whose base factors differ are therefore listed as
-// separate entries (90★★〜★★★★ at 0.8/0.7 vs 90★ / 90 at
+// separate entries (90 ★★〜★★★★ at 0.8/0.7 vs 90 ★ / 90 at
 // 0.9/0.8; ★★〜★★★★ at 0.8/0.7 vs ★ at 1 for Lv80 and below),
 // while Lv100 ★1–★4 share 0.9/0.75 and stay aggregated as
-// 100★〜★★★★. Starless and starred entries are never merged
+// 100 ★〜★★★★. Starless and starred entries are never merged
 // into one 〜 range. Entries whose base factors are 1 (leveling
-// bands, ◆, 100★★★★◆) are unaffected by class level.
+// bands, ◆, 100 ★★★★◆) are unaffected by class level.
 //
 // These are fixed values (the master tabs were removed on
 // 2026-12-14): api.ts always serves them, ignoring any master edits
@@ -121,9 +121,9 @@ export const DEFAULT_SKILLS: Omit<Skill, "id">[] = [
 ];
 
 export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
-  { label: "100★★★★◆", progDiv: 17, progFactor: 1, qualDiv: 15, qualFactor: 1, level: 100 },
-  { label: "100◆", progDiv: 18, progFactor: 1, qualDiv: 18, qualFactor: 1, level: 100 },
-  { label: "100★〜★★★★", progDiv: 17, progFactor: 0.9, qualDiv: 15, qualFactor: 0.75, level: 100 },
+  { label: "100 ★★★★◆", progDiv: 17, progFactor: 1, qualDiv: 15, qualFactor: 1, level: 100 },
+  { label: "100 ◆", progDiv: 18, progFactor: 1, qualDiv: 18, qualFactor: 1, level: 100 },
+  { label: "100 ★〜★★★★", progDiv: 17, progFactor: 0.9, qualDiv: 15, qualFactor: 0.75, level: 100 },
   { label: "100", progDiv: 17, progFactor: 0.9, qualDiv: 15, qualFactor: 0.75, level: 100 },
   { label: "99", progDiv: 16.7, progFactor: 1, qualDiv: 14.7, qualFactor: 1, level: 99 },
   { label: "98", progDiv: 16.4, progFactor: 1, qualDiv: 14.4, qualFactor: 1, level: 98 },
@@ -134,9 +134,9 @@ export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
   { label: "93", progDiv: 14.9, progFactor: 1, qualDiv: 12.9, qualFactor: 1, level: 93 },
   { label: "92", progDiv: 14.6, progFactor: 1, qualDiv: 12.6, qualFactor: 1, level: 92 },
   { label: "91", progDiv: 14.3, progFactor: 1, qualDiv: 12.3, qualFactor: 1, level: 91 },
-  { label: "90◆", progDiv: 18, progFactor: 1, qualDiv: 18, qualFactor: 1, level: 90 },
-  { label: "90★★〜★★★★", progDiv: 13, progFactor: 0.8, qualDiv: 11.5, qualFactor: 0.7, level: 90 },
-  { label: "90★", progDiv: 13, progFactor: 0.9, qualDiv: 11.5, qualFactor: 0.8, level: 90 },
+  { label: "90 ◆", progDiv: 18, progFactor: 1, qualDiv: 18, qualFactor: 1, level: 90 },
+  { label: "90 ★★〜★★★★", progDiv: 13, progFactor: 0.8, qualDiv: 11.5, qualFactor: 0.7, level: 90 },
+  { label: "90 ★", progDiv: 13, progFactor: 0.9, qualDiv: 11.5, qualFactor: 0.8, level: 90 },
   { label: "90", progDiv: 13, progFactor: 0.9, qualDiv: 11.5, qualFactor: 0.8, level: 90 },
   { label: "89", progDiv: 12.9, progFactor: 1, qualDiv: 11.3, qualFactor: 1, level: 89 },
   { label: "88", progDiv: 12.8, progFactor: 1, qualDiv: 11.2, qualFactor: 1, level: 88 },
@@ -147,9 +147,9 @@ export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
   { label: "83", progDiv: 12.3, progFactor: 1, qualDiv: 10.7, qualFactor: 1, level: 83 },
   { label: "82", progDiv: 12.2, progFactor: 1, qualDiv: 10.6, qualFactor: 1, level: 82 },
   { label: "81", progDiv: 12.1, progFactor: 1, qualDiv: 10.5, qualFactor: 1, level: 81 },
-  { label: "80◆", progDiv: 14, progFactor: 1, qualDiv: 13, qualFactor: 1, level: 80 },
-  { label: "80★★〜★★★★", progDiv: 11, progFactor: 0.8, qualDiv: 9, qualFactor: 0.7, level: 80 },
-  { label: "80★", progDiv: 11, progFactor: 1, qualDiv: 9, qualFactor: 1, level: 80 },
+  { label: "80 ◆", progDiv: 14, progFactor: 1, qualDiv: 13, qualFactor: 1, level: 80 },
+  { label: "80 ★★〜★★★★", progDiv: 11, progFactor: 0.8, qualDiv: 9, qualFactor: 0.7, level: 80 },
+  { label: "80 ★", progDiv: 11, progFactor: 1, qualDiv: 9, qualFactor: 1, level: 80 },
   { label: "80", progDiv: 11, progFactor: 1, qualDiv: 9, qualFactor: 1, level: 80 },
   { label: "79", progDiv: 10.9, progFactor: 1, qualDiv: 8.9, qualFactor: 1, level: 79 },
   { label: "78", progDiv: 10.8, progFactor: 1, qualDiv: 8.8, qualFactor: 1, level: 78 },
@@ -160,8 +160,8 @@ export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
   { label: "73", progDiv: 10.3, progFactor: 1, qualDiv: 8.3, qualFactor: 1, level: 73 },
   { label: "72", progDiv: 10.2, progFactor: 1, qualDiv: 8.2, qualFactor: 1, level: 72 },
   { label: "71", progDiv: 10.1, progFactor: 1, qualDiv: 8.1, qualFactor: 1, level: 71 },
-  { label: "70★★〜★★★★", progDiv: 9, progFactor: 0.8, qualDiv: 7, qualFactor: 0.7, level: 70 },
-  { label: "70★", progDiv: 9, progFactor: 1, qualDiv: 7, qualFactor: 1, level: 70 },
+  { label: "70 ★★〜★★★★", progDiv: 9, progFactor: 0.8, qualDiv: 7, qualFactor: 0.7, level: 70 },
+  { label: "70 ★", progDiv: 9, progFactor: 1, qualDiv: 7, qualFactor: 1, level: 70 },
   { label: "70", progDiv: 9, progFactor: 1, qualDiv: 7, qualFactor: 1, level: 70 },
   { label: "69", progDiv: 8.9, progFactor: 1, qualDiv: 6.8, qualFactor: 1, level: 69 },
   { label: "68", progDiv: 8.8, progFactor: 1, qualDiv: 6.8, qualFactor: 1, level: 68 },
@@ -172,8 +172,8 @@ export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
   { label: "63", progDiv: 8.3, progFactor: 1, qualDiv: 6.4, qualFactor: 1, level: 63 },
   { label: "62", progDiv: 8.2, progFactor: 1, qualDiv: 6.1, qualFactor: 1, level: 62 },
   { label: "61", progDiv: 8.1, progFactor: 1, qualDiv: 5.8, qualFactor: 1, level: 61 },
-  { label: "60★★〜★★★★", progDiv: 7, progFactor: 0.8, qualDiv: 5, qualFactor: 0.7, level: 60 },
-  { label: "60★", progDiv: 7, progFactor: 1, qualDiv: 5, qualFactor: 1, level: 60 },
+  { label: "60 ★★〜★★★★", progDiv: 7, progFactor: 0.8, qualDiv: 5, qualFactor: 0.7, level: 60 },
+  { label: "60 ★", progDiv: 7, progFactor: 1, qualDiv: 5, qualFactor: 1, level: 60 },
   { label: "60", progDiv: 7, progFactor: 1, qualDiv: 5, qualFactor: 1, level: 60 },
   { label: "59", progDiv: 6.9, progFactor: 1, qualDiv: 4.9, qualFactor: 1, level: 59 },
   { label: "58", progDiv: 6.8, progFactor: 1, qualDiv: 4.8, qualFactor: 1, level: 58 },
@@ -184,8 +184,8 @@ export const DEFAULT_DIFFICULTIES: Omit<Difficulty, "id">[] = [
   { label: "53", progDiv: 6.3, progFactor: 1, qualDiv: 4.3, qualFactor: 1, level: 53 },
   { label: "52", progDiv: 6.2, progFactor: 1, qualDiv: 4.3, qualFactor: 1, level: 52 },
   { label: "51", progDiv: 6.1, progFactor: 1, qualDiv: 3.9, qualFactor: 1, level: 51 },
-  { label: "50★★〜★★★★", progDiv: 5, progFactor: 0.8, qualDiv: 3, qualFactor: 0.7, level: 50 },
-  { label: "50★", progDiv: 5, progFactor: 1, qualDiv: 3, qualFactor: 1, level: 50 },
+  { label: "50 ★★〜★★★★", progDiv: 5, progFactor: 0.8, qualDiv: 3, qualFactor: 0.7, level: 50 },
+  { label: "50 ★", progDiv: 5, progFactor: 1, qualDiv: 3, qualFactor: 1, level: 50 },
   { label: "50以下", progDiv: 5, progFactor: 1, qualDiv: 3, qualFactor: 1, level: 50 },
 ];
 

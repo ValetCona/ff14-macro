@@ -7,7 +7,11 @@ import {
   useState,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type ApiResponse } from "./api";
+import {
+  api,
+  normalizeDifficultyLabel,
+  type ApiResponse,
+} from "./api";
 import { FIELDS } from "./fields";
 import {
 effectiveDifficulty,
@@ -45,13 +49,13 @@ import {
 import fcLogo from "./assets/fc-logo.svg";
 
 // Display-only annotations for the difficulty dropdown. Lv100 normal
-// recipes pick 100 / 100★〜★★★★ as marked (one shared coefficient,
+// recipes pick 100 / 100 ★〜★★★★ as marked (one shared coefficient,
 // Cosmic Exploration normal included), so only the ◆ entries — the
 // aggregated high-difficulty set and the Cosmic EX+ exception — need
 // explaining.
 const DIFFICULTY_NOTES: Record<string, string> = {
-  "100◆": "高難易度レシピ",
-  "100★★★★◆": "コスモエクスプローラーEX+高難易度",
+  "100 ◆": "高難易度レシピ",
+  "100 ★★★★◆": "コスモエクスプローラーEX+高難易度",
 };
 
 type State = ApiResponse<typeof api, "getState">;
@@ -337,7 +341,7 @@ function draftFromShare(
   return {
     id: null,
     name: snapshot.name,
-    recipeLevel: snapshot.recipeLevel,
+    recipeLevel: normalizeDifficultyLabel(snapshot.recipeLevel),
     cp: snapshot.cp,
     craftsmanship: snapshot.craftsmanship,
     control: snapshot.control,
@@ -2101,7 +2105,8 @@ export function App() {
                 </span>
               </div>
 
-              <div className="mt-6 space-y-8">
+              <div className="mt-8 space-y-8">
+                <div className="border-t border-[var(--border-subtle)] pt-6">
                 <StatsSection
                   idPrefix="manual"
                   cp={draft.cp}
@@ -2121,6 +2126,7 @@ export function App() {
                   onMedicineOn={updateMedicineOn}
                   onProfileChange={(patch) => handleProfileChange(patch, false)}
                 />
+                </div>
 
                 <section
                   aria-label="レシピ"
@@ -2209,22 +2215,6 @@ export function App() {
                     <div className="mt-2">
                   <div className="flex items-start gap-2">
                     <input
-                      id="cosmic-steady-hand"
-                      type="checkbox"
-                      className="mt-1"
-                      checked={draft.cosmicSteadyHandAllowed}
-                      onChange={(e) =>
-                        update({ cosmicSteadyHandAllowed: e.target.checked })
-                      }
-                    />
-                    <div className="text-sm">
-                      <label htmlFor="cosmic-steady-hand" className="font-bold">
-                        コスモステディハンド使用可
-                      </label>
-                    </div>
-                  </div>
-                  <div className="mt-2 flex items-start gap-2">
-                    <input
                       id="meister-allowed"
                       type="checkbox"
                       className="mt-1"
@@ -2236,6 +2226,22 @@ export function App() {
                     <div className="text-sm">
                       <label htmlFor="meister-allowed" className="font-bold">
                         マイスター専用スキルを許可
+                      </label>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex items-start gap-2">
+                    <input
+                      id="cosmic-steady-hand"
+                      type="checkbox"
+                      className="mt-1"
+                      checked={draft.cosmicSteadyHandAllowed}
+                      onChange={(e) =>
+                        update({ cosmicSteadyHandAllowed: e.target.checked })
+                      }
+                    />
+                    <div className="text-sm">
+                      <label htmlFor="cosmic-steady-hand" className="font-bold">
+                        コスモステディハンド使用可
                       </label>
                     </div>
                   </div>
@@ -2706,11 +2712,9 @@ export function App() {
                 />
               </div>
 
-              <ProductionPlan steps={draft.steps} skills={data.skills} />
-
               {/* Reverse calculation: sharing-oriented ("what stats does
-                  this recipe + macro need"), so it sits below the macro
-                  text at the very bottom, folded by default. Always
+                  this recipe + macro need"), folded by default, above
+                  the 製作計画 (order swapped 2027-01-02, user). Always
                   rendered (placeholder while there are no steps) so
                   adding the first step does not suddenly insert a big
                   block into the page. */}
@@ -2736,7 +2740,7 @@ export function App() {
                             <>
                               <strong>{craftRangeLabel}</strong>
                               <br />
-                              <span className="text-[13px]">
+                              <span className="text-xs text-[var(--dim)]">
                                 （作業アクション効率：100 → 工数：{reverse.craftsmanship.unitAtMin}進む）
                               </span>
                             </>
@@ -2752,7 +2756,7 @@ export function App() {
                             <>
                               <strong>{reverse.control.min}</strong>
                               <br />
-                              <span className="text-[13px]">
+                              <span className="text-xs text-[var(--dim)]">
                                 （加工アクション効率：100 → 品質：{reverse.control.unitAtMin}上昇）
                               </span>
                             </>
@@ -2815,6 +2819,8 @@ export function App() {
                   )}
                 </details>
               </section>
+
+              <ProductionPlan steps={draft.steps} skills={data.skills} />
 
               {manualGuideStep !== null && (
                 <GuideOverlay
@@ -3187,14 +3193,6 @@ function StatsSection({
               </label>
             </span>
           </div>
-          {showEffective && (
-            <p className="num mt-2 text-sm">
-              <span className="text-[var(--dim)]">実効ステータス：</span>
-              <strong>CP {effStats.cp}</strong>／
-              <strong>作業精度 {effStats.craftsmanship}</strong>／
-              <strong>加工精度 {effStats.control}</strong>
-            </p>
-          )}
           <details className="mt-3 rounded-[var(--radius-md)] bg-[var(--surface-alt)]">
             <summary className="cursor-pointer px-3 py-2 text-sm font-bold">
               食事・薬品のアイテム選択・効果量編集
@@ -3245,6 +3243,30 @@ function StatsSection({
               )}
             </p>
           </details>
+          {showEffective && (
+            <p className="num mt-3 text-sm">
+              <span className="text-[var(--dim)]">実効ステータス：</span>
+              <strong>CP {effStats.cp}</strong>
+              {cp !== null && effStats.cp > cp && (
+                <span className="text-[var(--dim)]">
+                  （+{effStats.cp - cp}）
+                </span>
+              )}
+              ／<strong>作業精度 {effStats.craftsmanship}</strong>
+              {craftsmanship !== null &&
+                effStats.craftsmanship > craftsmanship && (
+                  <span className="text-[var(--dim)]">
+                    （+{effStats.craftsmanship - craftsmanship}）
+                  </span>
+                )}
+              ／<strong>加工精度 {effStats.control}</strong>
+              {control !== null && effStats.control > control && (
+                <span className="text-[var(--dim)]">
+                  （+{effStats.control - control}）
+                </span>
+              )}
+            </p>
+          )}
         </>
       )}
     </section>

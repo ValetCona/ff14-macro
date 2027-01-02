@@ -72,8 +72,6 @@ const btnCls =
   "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-50";
 const smallBtnCls =
   "rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-40";
-const accentBtnCls =
-  "rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-bold text-[var(--on-accent)] hover:bg-[var(--accent-hover)] active:bg-[var(--accent-active)] disabled:opacity-50";
 
 /** Numeric count input that can be emptied while editing (e.g. 8 -> ""
  *  -> 4). Empty/invalid text stays a local draft; a valid number is
@@ -119,8 +117,8 @@ function CountInput(props: {
 
 // Same display-only difficulty annotations as the manual recipe form.
 const DIFFICULTY_NOTES: Record<string, string> = {
-  "100◆": "高難易度レシピ",
-  "100★★★★◆": "コスモエクスプローラーEX+高難易度",
+  "100 ◆": "高難易度レシピ",
+  "100 ★★★★◆": "コスモエクスプローラーEX+高難易度",
 };
 
 interface RowDraft {
@@ -415,9 +413,6 @@ export function AutoBuild({
   // persisted, so this initial value is the only default. With a single
   // row both modes run the same single-recipe search.
   const [mode, setMode] = useState<"shared" | "individual">("individual");
-  const [sortCriterion, setSortCriterion] = useState<
-    "difficulty" | "name" | "durability" | "progress" | "quality"
-  >("difficulty");
   const [allowMeister, setAllowMeister] = useState(false);
   // 末尾はみ出し許容 (shared search only): recipes may complete at
   // different points of the final progress-action run, wasting up to
@@ -471,9 +466,9 @@ export function AutoBuild({
     null,
   );
   const [sharedRecipes, setSharedRecipes] = useState<SharedRecipeInput[]>([]);
-  // 詳細設定 (探索の強さ) lives in a non-modal drawer (DESIGN.md
-  // §9.2); the guide force-opens it on its 探索の強さ step (see
-  // guideOnStrengthStep below).
+  // 詳細設定 lives in a non-modal drawer (DESIGN.md §9.2); the
+  // guide force-opens it on its 最大手数 / 探索の強さ steps (see
+  // guideOnDrawerStep below).
   const [drawerOpen, setDrawerOpen] = useState(false);
   // Recipe rows: only the selected row expands its inputs (DESIGN.md
   // §9.3); the rest are name + summary rows. Null falls back to the
@@ -494,8 +489,7 @@ export function AutoBuild({
   const [error, setError] = useState("");
   // Copy-paste area in the side pane: the sequence of the currently
   // selected result (row / result-list selection drives it; a run
-  // selects its first found result), or the one picked with
-  // 「コピペ欄に反映」.
+  // selects its first found result).
   const [copyArea, setCopyArea] = useState<
     (CopyAreaPayload & { shareBase: AutoBuildProps["shareBase"] }) | null
   >(null);
@@ -557,7 +551,7 @@ export function AutoBuild({
     // run. The pre-guide rows are in the snapshot and come back when
     // the guide ends.
     const trialRow: RowDraft = {
-      ...blankRow("100★〜★★★★"),
+      ...blankRow("100 ★〜★★★★"),
       name: "お試しレシピ（IL770新式装備）",
       durabilityMax: 70,
       requiredProgress: 10040,
@@ -738,70 +732,6 @@ export function AutoBuild({
     setSaveStatus("");
   };
 
-  const sortRows = () => {
-    const difficultyRank = (label: string) => {
-      const index = difficulties.findIndex((d) => d.label === label);
-      // The difficulty list runs high to low; sorting is low to high.
-      return index < 0 ? Number.POSITIVE_INFINITY : difficulties.length - index;
-    };
-    const numberRank = (value: number | null) =>
-      value === null ? Number.POSITIVE_INFINITY : value;
-    const compareRank = (a: number, b: number) =>
-      a === b ? 0 : a < b ? -1 : 1;
-    const compareName = (a: RowDraft, b: RowDraft) =>
-      a.name.localeCompare(b.name, "ja");
-    const sorted = [...rows].sort((a, b) => {
-      let primary = 0;
-      if (sortCriterion === "difficulty") {
-        primary = compareRank(
-          difficultyRank(a.recipeLevel),
-          difficultyRank(b.recipeLevel),
-        );
-      } else if (sortCriterion === "name") {
-        primary = compareName(a, b);
-      } else if (sortCriterion === "durability") {
-        primary = compareRank(
-          numberRank(a.durabilityMax),
-          numberRank(b.durabilityMax),
-        );
-      } else if (sortCriterion === "progress") {
-        primary = compareRank(
-          numberRank(a.requiredProgress),
-          numberRank(b.requiredProgress),
-        );
-      } else {
-        primary = compareRank(
-          numberRank(a.requiredQuality),
-          numberRank(b.requiredQuality),
-        );
-      }
-      if (primary !== 0) return primary;
-      // Stable, predictable tie-breaks: difficulty, durability,
-      // progress, quality, then name. This keeps e.g. Lv93中間素材
-      // (durability 40) before Lv93完成品 (durability 80).
-      return (
-        compareRank(
-          difficultyRank(a.recipeLevel),
-          difficultyRank(b.recipeLevel),
-        ) ||
-        compareRank(numberRank(a.durabilityMax), numberRank(b.durabilityMax)) ||
-        compareRank(
-          numberRank(a.requiredProgress),
-          numberRank(b.requiredProgress),
-        ) ||
-        compareRank(
-          numberRank(a.requiredQuality),
-          numberRank(b.requiredQuality),
-        ) ||
-        compareName(a, b)
-      );
-    });
-    if (sorted.some((row, i) => row.key !== rows[i]?.key)) {
-      markDirty();
-      setRows(sorted);
-    }
-  };
-
   // Base stats and food/medicine toggles are part of the set, but
   // they are edited in the common ステータス section outside this
   // component. Compare them with the loaded set so editing them
@@ -832,6 +762,18 @@ export function AutoBuild({
     setRows((prev) =>
       prev.map((r) => (r.key === key ? { ...r, ...patch } : r)),
     );
+  };
+
+  const moveRow = (index: number, delta: number) => {
+    const target = index + delta;
+    if (target < 0 || target >= rows.length) return;
+    markDirty();
+    setRows((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      if (moved !== undefined) next.splice(target, 0, moved);
+      return next;
+    });
   };
 
   const loadSet = (set: RecipeSet) => {
@@ -1598,7 +1540,7 @@ export function AutoBuild({
         <>
           <p>見つかった手順はこのコピペ欄に表示されます。</p>
           <p className="mt-1">
-            1マクロ15行までに分割されているので、「コピー」してゲーム内のマクロに貼り付けます。自分で手順を調整したい場合は、結果の「手動構築レシピに送る」を使います。「共有リンクをコピー」で、ステータスやレシピ条件ごとこのマクロを開けるリンクも作れます。
+            1マクロ15行までに分割されているので、「コピー」してゲーム内のマクロに貼り付けます。自分で手順を調整したい場合は、「手動構築レシピに送る」を使います。「共有リンクをコピー」で、ステータスやレシピ条件ごとこのマクロを開けるリンクも作れます。
           </p>
           <p className="mt-1">
             手順が見つからなかった場合は、ステータスや食事・薬品、最大手数を見直して再実行してください（「戻る」で自動構築のステップに戻れます）。
@@ -1608,16 +1550,16 @@ export function AutoBuild({
     },
   ];
 
-  // 探索の強さ lives in the drawer, but the guide's 探索の強さ step
-  // explains these very options, so the drawer opens for that step
+  // 最大手数 and 探索の強さ live in the drawer, but the guide's
+  // steps explain these very options, so the drawer opens for them
   // (the pre-guide open/closed state is restored when the guide
   // ends, via the snapshot). The drawer's content carries
   // data-guide="strength", and the guide overlay re-measures its
   // target every frame, so the spotlight lands once the drawer has
   // mounted.
   //
-  // While the guide runs, the drawer is open on the strength step
-  // only: it closes again as soon as the guide moves off that step.
+  // While the guide runs, the drawer is open on the drawer steps
+  // only: it closes again as soon as the guide moves off them.
   // Since step 2.5 the drawer docks inside the app frame, over the
   // side pane — left open, it would sit on top of the next step's
   // target (the 自動構築する button heads the side pane, right
@@ -1625,14 +1567,16 @@ export function AutoBuild({
   // run step. The guide-end restore is not affected: once
   // guideStep is null this effect stays out of the way and
   // endGuide's snapshot value stands.
-  const guideOnStrengthStep =
+  const guideOnDrawerStep =
     guideStep !== null &&
-    guideSteps[guideStep]?.target === '[data-guide="strength"]';
+    (guideSteps[guideStep]?.target === '[data-guide="strength"]' ||
+      guideSteps[guideStep]?.target === '[data-guide="objective"]');
   useEffect(() => {
     if (guideStep === null) return;
-    setDrawerOpen(guideOnStrengthStep);
-  }, [guideStep, guideOnStrengthStep]);
+    setDrawerOpen(guideOnDrawerStep);
+  }, [guideStep, guideOnDrawerStep]);
   const strengthSummary = [
+    `最大手数${maxSteps}手`,
     `深掘り${effectiveDeepSearchOn ? "オン" : "オフ"}`,
     `積極評価${effectiveAggressiveEvalOn ? "オン" : "オフ"}`,
     `並列実行数引き上げ${effectiveParallelBoostOn ? "オン" : "オフ"}`,
@@ -2215,43 +2159,6 @@ export function AutoBuild({
 
         <div className="mt-2 flex flex-wrap gap-2">
           {renderSaveButtons()}
-          <span className="flex items-center gap-1">
-            <label id="auto-sort-criterion-label" htmlFor="auto-sort-criterion" className="text-xs text-[var(--dim)]">
-              並び替え
-            </label>
-            <Dropdown
-              id="auto-sort-criterion"
-              ariaLabelledBy="auto-sort-criterion-label"
-              fieldClassName="px-2 py-1.5 text-sm"
-              listSize="sm"
-              value={sortCriterion}
-              onChange={(v) =>
-                setSortCriterion(
-                  v as
-                    | "difficulty"
-                    | "name"
-                    | "durability"
-                    | "progress"
-                    | "quality",
-                )
-              }
-              options={[
-                { value: "difficulty", label: "製作Lv順" },
-                { value: "name", label: "名前順" },
-                { value: "durability", label: "耐久順" },
-                { value: "progress", label: "必要工数順" },
-                { value: "quality", label: "最大品質順" },
-              ]}
-            />
-            <button
-              type="button"
-              className={btnCls}
-              disabled={rows.length < 2}
-              onClick={sortRows}
-            >
-              並び替え
-            </button>
-          </span>
           {rows.length >= MAX_RECIPE_SET_ITEMS && (
             <span className="self-center text-xs text-[var(--dim)]">
               レシピは最大{MAX_RECIPE_SET_ITEMS}件までです
@@ -2310,11 +2217,12 @@ export function AutoBuild({
                   — 2026-12-26, user report). A full-width row
                   header needs no tap-target floor; with min-h-0
                   both states put the title at the same 13px. */}
+              <div className="flex items-start">
               <button
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => toggleRow(row)}
-                className={`block w-full min-h-0 px-3 pt-3 text-left sm:px-4 ${
+                className={`block min-h-0 min-w-0 flex-1 px-3 pt-3 text-left sm:px-4 ${
                   expanded ? "" : "pb-3"
                 }`}
               >
@@ -2341,11 +2249,31 @@ export function AutoBuild({
                 </span>
                 {!expanded && (
                   <span className="num mt-1 block truncate pl-6 text-[13px] text-[var(--dim)]">
-                    {row.recipeLevel || "製作Lv 未選択"}
-                    {`／耐久 ${row.durabilityMax ?? "—"}／必要工数 ${row.requiredProgress ?? "—"}／最大品質 ${row.requiredQuality ?? "—"}／初期品質 ${row.initialQuality ?? 0}`}
+                    {`製作Lv ${row.recipeLevel || "未選択"}／耐久 ${row.durabilityMax ?? "—"}／必要工数 ${row.requiredProgress ?? "—"}／最大品質 ${row.requiredQuality ?? "—"}／初期品質 ${row.initialQuality ?? 0}`}
                   </span>
                 )}
               </button>
+              <div className="flex shrink-0 gap-1 pr-3 pt-3 sm:pr-4">
+                <button
+                  type="button"
+                  className={smallBtnCls}
+                  aria-label={`レシピ${i + 1}を上へ移動`}
+                  disabled={i === 0}
+                  onClick={() => moveRow(i, -1)}
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  className={smallBtnCls}
+                  aria-label={`レシピ${i + 1}を下へ移動`}
+                  disabled={i === rows.length - 1}
+                  onClick={() => moveRow(i, 1)}
+                >
+                  ↓
+                </button>
+              </div>
+              </div>
               {expanded && (
                 <div className="px-3 pb-3 sm:px-4">
               <div className="mt-2 flex items-center gap-2">
@@ -2360,22 +2288,6 @@ export function AutoBuild({
                   placeholder={`レシピ${i + 1}の名前（任意）`}
                   onChange={(e) => updateRow(row.key, { name: e.target.value })}
                 />
-                <button
-                  type="button"
-                  className={smallBtnCls}
-                  aria-label={`レシピ${i + 1}を複製`}
-                  disabled={rows.length >= MAX_RECIPE_SET_ITEMS}
-                  onClick={() => {
-                    markDirty();
-                    setRows((prev) => {
-                      const next = [...prev];
-                      next.splice(i + 1, 0, { ...row, key: blankRow().key });
-                      return next;
-                    });
-                  }}
-                >
-                  複製
-                </button>
                 <button
                   type="button"
                   className={smallBtnCls}
@@ -2611,28 +2523,7 @@ export function AutoBuild({
           </div>
         </div>
 
-        <div data-guide="objective">
-          <h3 className="text-sm font-bold">手数の設定</h3>
-          <div className="mt-2 flex flex-wrap items-end gap-3">
-            <div>
-              <label
-                htmlFor="auto-max-steps"
-                className="mb-1 block text-xs text-[var(--dim)]"
-              >
-                最大手数
-              </label>
-              <CountInput
-                id="auto-max-steps"
-                min={5}
-                max={60}
-                className={`${inputCls} w-24`}
-                value={maxSteps}
-                disabled={searching || guideActive}
-                onCommit={onMaxStepsChange}
-              />
-            </div>
-          </div>
-
+        <div>
           {sharedSearch && (
             <div className="mt-3 flex items-start gap-2">
               <input
@@ -2746,15 +2637,15 @@ export function AutoBuild({
 
         </div>
 
-        {/* 詳細設定 (探索の強さ・最小手数保証) lives in a non-modal
-            drawer (DESIGN.md §9.2): these settings stay at their
-            defaults in normal use, so they leave the settings flow;
-            the trigger keeps an information scent (what is inside,
-            and the current values as a summary). */}
-        <div className="mt-4 border-t border-[var(--border-subtle)] pt-3">
+        {/* 詳細設定 lives in a non-modal drawer (DESIGN.md §9.2):
+            these settings stay at their defaults in normal use, so
+            they leave the settings flow; the trigger keeps an
+            information scent (what is inside, and the current
+            values as a summary). */}
+        <div className="mt-4">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-bold">
-              詳細設定（探索の強さ・最小手数保証）
+              詳細設定
             </span>
             <button
               type="button"
@@ -2784,12 +2675,12 @@ export function AutoBuild({
           <div className="pointer-events-none absolute inset-0 z-40">
           <div
             role="complementary"
-            aria-label="詳細設定（探索の強さ・最小手数保証）"
+            aria-label="詳細設定"
             className="drawer-panel pointer-events-auto sticky top-0 ml-auto h-[100dvh] w-[min(360px,92%)] overflow-y-auto rounded-l-[var(--radius-lg)] bg-[var(--surface)] p-5 shadow-2xl"
           >
             <div className="mb-2 flex items-center justify-between gap-2">
               <h3 className="text-base font-bold">
-                詳細設定（探索の強さ・最小手数保証）
+                詳細設定
               </h3>
               <button
                 type="button"
@@ -2798,6 +2689,25 @@ export function AutoBuild({
               >
                 閉じる
               </button>
+            </div>
+            <div data-guide="objective" className="mb-5">
+              <label
+                htmlFor="auto-max-steps"
+                className="text-sm font-bold"
+              >
+                最大手数
+              </label>
+              <div className="mt-1.5">
+                <CountInput
+                  id="auto-max-steps"
+                  min={5}
+                  max={60}
+                  className={`${inputCls} w-24`}
+                  value={maxSteps}
+                  disabled={searching || guideActive}
+                  onCommit={onMaxStepsChange}
+                />
+              </div>
             </div>
             <div data-guide="strength">
           <div className="mt-2 flex items-start gap-2">
@@ -2918,11 +2828,6 @@ export function AutoBuild({
                   ? "個別マクロを自動構築する"
                   : "自動構築する"}
             </button>
-          )}
-          {statsMissing && (
-            <p role="status" className="mt-2 text-sm text-[var(--warn)]">
-              まず上の「ステータス」に最大CP・作業精度・加工精度を入力してください。
-            </p>
           )}
         </div>
 
@@ -3175,51 +3080,6 @@ export function AutoBuild({
                   foodProposalOn={effectiveFoodProposalOn}
                   skills={skills}
                   difficulties={difficulties}
-                  onShowInCopyArea={(steps) => {
-                    const label = singleResultLabel(entry.snapshot);
-                    showInCopyArea({
-                      label,
-                      name: entry.snapshot.name || label,
-                      recipes: [
-                        {
-                          name: entry.snapshot.name || label,
-                          recipeLevel: entry.snapshot.recipeLevel,
-                          durabilityMax: entry.snapshot.durabilityMax,
-                          requiredProgress:
-                            entry.snapshot.requiredProgress,
-                          requiredQuality: entry.snapshot.requiredQuality,
-                          initialQuality:
-                            entry.snapshot.initialQuality || null,
-                        },
-                      ],
-                      steps,
-                      cosmicSteadyHandAllowed: cosmic,
-                      recipe: {
-                        recipeLevel: entry.snapshot.recipeLevel,
-                        durabilityMax: entry.snapshot.durabilityMax,
-                        requiredProgress: entry.snapshot.requiredProgress,
-                        requiredQuality: entry.snapshot.requiredQuality,
-                        initialQuality:
-                          entry.snapshot.initialQuality || null,
-                      },
-                    });
-                  }}
-                  onLoadToManual={() =>
-                    onLoadToManual({
-                      name:
-                        entry.snapshot.name ||
-singleResultLabel(entry.snapshot),
-                      steps: entry.result.steps,
-                      cosmicSteadyHandAllowed: cosmic,
-                      recipe: {
-                        recipeLevel: entry.snapshot.recipeLevel,
-                        durabilityMax: entry.snapshot.durabilityMax,
-                        requiredProgress: entry.snapshot.requiredProgress,
-                        requiredQuality: entry.snapshot.requiredQuality,
-                        initialQuality: entry.snapshot.initialQuality || null,
-                      },
-                    })
-                  }
                 />
               );
             })()}
@@ -3353,8 +3213,6 @@ singleResultLabel(entry.snapshot),
                   foodProposalOn={effectiveFoodProposalOn}
                   skills={skills}
                   cosmic={cosmic}
-                  onShowInCopyArea={(payload) => showInCopyArea(payload)}
-                  onLoadToManual={onLoadToManual}
                 />
               );
             })()}
@@ -3396,9 +3254,6 @@ singleResultLabel(entry.snapshot),
         </div>
       )}
       {copyArea && (
-        <ProductionPlan steps={copyArea.steps} skills={skills} />
-      )}
-      {copyArea && (
         <CopyAreaReverse
           copyArea={copyArea}
           difficulties={difficulties}
@@ -3408,6 +3263,20 @@ singleResultLabel(entry.snapshot),
           cosmic={cosmic}
           splitSeOn={splitSeOn}
         />
+      )}
+      {copyArea && (
+        <ProductionPlan steps={copyArea.steps} skills={skills} />
+      )}
+      {copyArea && (
+        <div className="mt-4">
+          <button
+            type="button"
+            className={btnCls}
+            onClick={() => onLoadToManual(copyArea)}
+          >
+            手動構築レシピに送る
+          </button>
+        </div>
       )}
           </div>
         </div>
@@ -3702,7 +3571,7 @@ function CopyAreaReverse({
                 {!multi && craft.max !== null && !craftImpossible && (
                   <>
                     <br />
-                    <span className="text-[var(--dim)]">
+                    <span className="text-xs text-[var(--dim)]">
                       （{craft.max + 1}以上は品質作業の途中で完成）
                     </span>
                   </>
@@ -4022,8 +3891,6 @@ function SingleResult({
   foodProposalOn,
   skills,
   difficulties,
-  onShowInCopyArea,
-  onLoadToManual,
 }: {
   /** Recipe heading, shown in 個別モード where results are listed. */
   title?: string;
@@ -4045,8 +3912,6 @@ function SingleResult({
   foodProposalOn: boolean;
   skills: SkillDef[];
   difficulties: (DifficultyDef & { id: number })[];
-  onShowInCopyArea: (steps: string[]) => void;
-  onLoadToManual: () => void;
 }) {
   if (!result.found) {
     return (
@@ -4191,18 +4056,6 @@ function SingleResult({
         {provisional &&
           "深掘りなどの残りの探索で更新されることがあります。"}
       </p>
-      <div className="mt-2 flex flex-wrap gap-2">
-        <button
-          type="button"
-          className={accentBtnCls}
-          onClick={() => onShowInCopyArea(result.steps)}
-        >
-          コピペ欄に反映
-        </button>
-        <button type="button" className={btnCls} onClick={onLoadToManual}>
-          手動構築レシピに送る
-        </button>
-      </div>
     </div>
   );
 }
@@ -4318,8 +4171,6 @@ function GroupResult({
   foodProposalOn,
   skills,
   cosmic,
-  onShowInCopyArea,
-  onLoadToManual,
 }: {
   group: SharedGroupResult;
   groupNumber: number;
@@ -4341,15 +4192,12 @@ function GroupResult({
   foodProposalOn: boolean;
   skills: SkillDef[];
   cosmic: boolean;
-  onShowInCopyArea: (payload: CopyAreaPayload) => void;
-  onLoadToManual: (payload: LoadToManualPayload) => void;
 }) {
   const names = group.recipeIndices.map(
     (i) => recipes[i]?.name ?? `レシピ${i + 1}`,
   );
   const title =
     groupCount > 1 ? `マクロ${groupNumber}：${names.join("＋")}` : names.join("＋");
-  const label = groupLabel(group, recipes, setName);
 
   if (!group.found) {
     return (
@@ -4591,60 +4439,6 @@ function GroupResult({
         </ul>
       )}
 
-      <div className="mt-2 flex flex-wrap gap-2">
-        <button
-          type="button"
-          className={accentBtnCls}
-          onClick={() =>
-            onShowInCopyArea({
-              label,
-              name: label,
-              recipes: group.recipeIndices.map((recipeIndex, k) => {
-                const r = recipes[recipeIndex];
-                return {
-                  name: names[k] ?? `レシピ${recipeIndex + 1}`,
-                  recipeLevel: r?.difficulty.label ?? "",
-                  durabilityMax: r?.durabilityMax ?? null,
-                  requiredProgress: r?.requiredProgress ?? null,
-                  requiredQuality: r?.requiredQuality ?? null,
-                  initialQuality: r?.initialQuality || null,
-                };
-              }),
-              steps: group.steps,
-              cosmicSteadyHandAllowed: cosmic,
-              recipe: {
-                recipeLevel: firstRecipe?.difficulty.label ?? "",
-                durabilityMax: firstRecipe?.durabilityMax ?? null,
-                requiredProgress: firstRecipe?.requiredProgress ?? null,
-                requiredQuality: firstRecipe?.requiredQuality ?? null,
-                initialQuality: firstRecipe?.initialQuality || null,
-              },
-            })
-          }
-        >
-          コピペ欄に反映
-        </button>
-        <button
-          type="button"
-          className={btnCls}
-          onClick={() =>
-            onLoadToManual({
-              name: label,
-              steps: group.steps,
-              cosmicSteadyHandAllowed: cosmic,
-              recipe: {
-                recipeLevel: firstRecipe?.difficulty.label ?? "",
-                durabilityMax: firstRecipe?.durabilityMax ?? null,
-                requiredProgress: firstRecipe?.requiredProgress ?? null,
-                requiredQuality: firstRecipe?.requiredQuality ?? null,
-                initialQuality: firstRecipe?.initialQuality || null,
-              },
-            })
-          }
-        >
-          手動構築レシピに送る
-        </button>
-      </div>
     </div>
   );
 }
